@@ -22,6 +22,7 @@ import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid, DeltaBadge } from '@/components/dashboard/BentoCard';
 import {
   CategoryPerformanceChart,
+  MiniSparkline,
   PaymentDonutChart,
   ProfitLossChart,
   SemiGaugeChart,
@@ -946,39 +947,42 @@ export function DashboardPage() {
           </div>
         </div>
 
-        {/* BLOQUE A: KPIs Financieros y de Ventas (4 tarjetas Bento) */}
+        {/* BLOQUE A: KPIs Financieros y de Ventas (Hero Card + 3 tarjetas Bento con micro-indicadores) */}
         <BentoGrid className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {/* 1. Ventas Totales */}
-          <BentoCard className="flex flex-col justify-between p-5">
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Ventas Totales (Facturadas)
+          {/* 1. Ventas Totales (Signature Hero Card) */}
+          <BentoCard hero className="relative flex flex-col justify-between overflow-hidden p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--hero-muted)' }}>
+                Ventas Facturadas
               </span>
               <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-blue)' }}
+                className="flex h-7 w-7 items-center justify-center rounded-lg"
+                style={{ backgroundColor: 'rgba(255,255,255,0.1)', color: '#34d399' }}
               >
-                <DollarSign size={16} />
+                <DollarSign size={15} />
               </div>
             </div>
 
-            <div className="my-2.5">
-              <div className="text-2xl font-bold tracking-tight">
-                <AnimatedCounter value={analytics.current.billedTotal} format="currency" />
+            <div className="my-2.5 flex items-end justify-between gap-2">
+              <div>
+                <div className="text-[26px] leading-none font-bold tracking-tight">
+                  <AnimatedCounter value={analytics.current.billedTotal} format="currency" />
+                </div>
+                <div className="mt-2 text-[11px] tabular-nums" style={{ color: 'var(--hero-muted)' }}>
+                  Netas <strong className="text-white">{formatMoney(analytics.current.netSalesExTax)}</strong> · IVA{' '}
+                  {formatMoney(analytics.current.taxTotal)}
+                </div>
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Netas s/IVA: <strong style={{ color: 'var(--ink)' }}>{formatMoney(analytics.current.netSalesExTax)}</strong> · IVA:{' '}
-                {formatMoney(analytics.current.taxTotal)}
-                {analytics.current.discountTotal > 0
-                  ? ` · Desc: -${formatMoney(analytics.current.discountTotal)}`
-                  : ''}
-              </div>
+              <MiniSparkline data={analytics.timeSeries} color="#34d399" />
             </div>
 
             {filters.comparePrevious && (
-              <div className="flex items-center justify-between pt-1 text-[11px]">
+              <div
+                className="flex items-center justify-between border-t pt-2.5 text-[11px]"
+                style={{ borderColor: 'rgba(255,255,255,0.1)' }}
+              >
                 <DeltaBadge deltaPct={analytics.deltas.billed} />
-                <span className="tabular-nums" style={{ color: 'var(--ink-subtle)' }}>
+                <span className="tabular-nums" style={{ color: 'var(--hero-muted)' }}>
                   Prev: {formatMoney(analytics.previous.billedTotal)}
                 </span>
               </div>
@@ -987,37 +991,46 @@ export function DashboardPage() {
 
           {/* 2. Utilidad Bruta y Margen % */}
           <BentoCard className="flex flex-col justify-between p-5">
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Utilidad Bruta y Margen
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Utilidad Bruta
               </span>
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-emerald)' }}
+              <span
+                className="rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums"
+                style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
               >
-                <TrendingUp size={16} />
-              </div>
+                <AnimatedCounter value={analytics.current.marginPct} format="percent" decimals={1} /> margen
+              </span>
             </div>
 
             <div className="my-2.5">
-              <div className="flex items-baseline gap-2">
-                <div className="text-2xl font-bold tracking-tight">
-                  <AnimatedCounter value={analytics.current.profitTotal} format="currency" />
-                </div>
-                <span
-                  className="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums"
-                  style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
-                >
-                  <AnimatedCounter value={analytics.current.marginPct} format="percent" decimals={1} />
-                </span>
+              <div className="text-[26px] leading-none font-bold tracking-tight">
+                <AnimatedCounter value={analytics.current.profitTotal} format="currency" />
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Costo mercancía vendida: {formatMoney(analytics.current.costTotal)}
+              <div className="mt-2.5 space-y-1">
+                <div
+                  className="flex h-1.5 w-full overflow-hidden rounded-full"
+                  style={{ backgroundColor: 'var(--surface-muted)' }}
+                >
+                  <div
+                    className="h-full transition-all duration-500"
+                    style={{
+                      width: `${Math.min(100, Math.max(0, analytics.current.marginPct))}%`,
+                      backgroundColor: 'var(--brand-emerald)',
+                    }}
+                  />
+                </div>
+                <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                  <span>Costo vendido</span>
+                  <span className="font-medium" style={{ color: 'var(--ink)' }}>
+                    {formatMoney(analytics.current.costTotal)}
+                  </span>
+                </div>
               </div>
             </div>
 
             {filters.comparePrevious && (
-              <div className="flex items-center justify-between pt-1 text-[11px]">
+              <div className="flex items-center justify-between border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border)' }}>
                 <DeltaBadge deltaPct={analytics.deltas.profit} />
                 <span className="tabular-nums" style={{ color: 'var(--ink-subtle)' }}>
                   Prev: {formatMoney(analytics.previous.profitTotal)}
@@ -1028,33 +1041,37 @@ export function DashboardPage() {
 
           {/* 3. Volumen de Operaciones y Ticket Promedio */}
           <BentoCard className="flex flex-col justify-between p-5">
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Operaciones y Ticket Promedio
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Volumen y Ticket Prom.
               </span>
               <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
+                className="flex h-7 w-7 items-center justify-center rounded-lg"
                 style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-indigo)' }}
               >
-                <Receipt size={16} />
+                <Receipt size={15} />
               </div>
             </div>
 
             <div className="my-2.5">
-              <div className="flex items-baseline gap-2">
-                <div className="text-2xl font-bold tracking-tight">
-                  <AnimatedCounter value={analytics.current.ticketsCount} format="integer" suffix=" tickets" />
-                </div>
+              <div className="text-[26px] leading-none font-bold tracking-tight">
+                <AnimatedCounter value={analytics.current.avgTicket} format="currency" />
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Ticket prom:{' '}
-                <strong style={{ color: 'var(--ink)' }}>{formatMoney(analytics.current.avgTicket)}</strong> ·{' '}
-                {analytics.current.avgUnitsPerTicket} u./ticket
+              <div
+                className="mt-2.5 flex items-center justify-between rounded-xl px-2.5 py-1.5 text-[11px] tabular-nums"
+                style={{ backgroundColor: 'var(--surface-muted)' }}
+              >
+                <span style={{ color: 'var(--ink-muted)' }}>
+                  Emitidos: <strong style={{ color: 'var(--ink)' }}>{analytics.current.ticketsCount} tickets</strong>
+                </span>
+                <span style={{ color: 'var(--ink-muted)' }}>
+                  <strong style={{ color: 'var(--ink)' }}>{analytics.current.avgUnitsPerTicket}</strong> u./ticket
+                </span>
               </div>
             </div>
 
             {filters.comparePrevious && (
-              <div className="flex items-center justify-between pt-1 text-[11px]">
+              <div className="flex items-center justify-between border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border)' }}>
                 <DeltaBadge deltaPct={analytics.deltas.tickets} />
                 <span className="tabular-nums" style={{ color: 'var(--ink-subtle)' }}>
                   Prev: {analytics.previous.ticketsCount} tickets
@@ -1068,203 +1085,191 @@ export function DashboardPage() {
             className="flex flex-col justify-between p-5"
             onClick={() => navigate('/customers')}
           >
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Flujo Contado vs. Por Cobrar
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Liquidez vs. Cartera
               </span>
               <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
+                className="flex h-7 w-7 items-center justify-center rounded-lg"
                 style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-amber)' }}
               >
-                <Wallet size={16} />
+                <Wallet size={15} />
               </div>
             </div>
 
             <div className="my-2.5">
-              <div className="text-2xl font-bold tracking-tight">
+              <div className="text-[26px] leading-none font-bold tracking-tight">
                 <AnimatedCounter value={analytics.current.cashCollected} format="currency" />
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Créditos activos:{' '}
-                <strong style={{ color: 'var(--ink)' }}>{formatMoney(analytics.receivablesActive)}</strong>
-                {analytics.receivablesOverdue > 0 && (
-                  <span className="ml-1 font-semibold" style={{ color: 'var(--danger-ink)' }}>
-                    ({formatMoney(analytics.receivablesOverdue)} vencidos)
-                  </span>
-                )}
-              </div>
+              {(() => {
+                const denom = analytics.current.cashCollected + analytics.receivablesActive;
+                const cashPct = denom > 0 ? Math.round((analytics.current.cashCollected / denom) * 100) : 100;
+                return (
+                  <div className="mt-2.5 space-y-1">
+                    <div
+                      className="flex h-1.5 w-full overflow-hidden rounded-full"
+                      style={{ backgroundColor: 'var(--surface-muted)' }}
+                    >
+                      <div
+                        className="h-full"
+                        style={{ width: `${cashPct}%`, backgroundColor: 'var(--brand-emerald)' }}
+                      />
+                      <div
+                        className="h-full"
+                        style={{ width: `${100 - cashPct}%`, backgroundColor: 'var(--brand-amber)' }}
+                      />
+                    </div>
+                    <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                      <span>Por cobrar: {formatMoney(analytics.receivablesActive)}</span>
+                      {analytics.receivablesOverdue > 0 && (
+                        <span className="font-semibold" style={{ color: 'var(--danger-ink)' }}>
+                          Mora: {formatMoney(analytics.receivablesOverdue)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
 
             {filters.comparePrevious && (
-              <div className="flex items-center justify-between pt-1 text-[11px]">
+              <div className="flex items-center justify-between border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border)' }}>
                 <DeltaBadge deltaPct={analytics.deltas.cashCollected} />
                 <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink-muted)' }}>
-                  Cartera <ArrowUpRight size={11} />
+                  Ver cartera <ArrowUpRight size={11} />
                 </span>
               </div>
             )}
           </BentoCard>
         </BentoGrid>
 
-        {/* BLOQUE B: KPIs de Salud de Inventario y Compras (4 tarjetas Bento) */}
+        {/* BLOQUE B: KPIs de Salud de Inventario y Compras (4 tarjetas Bento compactas) */}
         <BentoGrid className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {/* 5. Valorización Total del Inventario */}
-          <BentoCard className="flex flex-col justify-between p-5">
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Valorización del Inventario
+          <BentoCard className="flex flex-col justify-between p-4.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Capital en Inventario
               </span>
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink)' }}
-              >
-                <Boxes size={16} />
-              </div>
+              <Boxes size={15} style={{ color: 'var(--ink-subtle)' }} />
             </div>
 
             <div className="my-2">
-              <div className="text-2xl font-bold tracking-tight">
+              <div className="text-xl font-bold tracking-tight">
                 <AnimatedCounter value={analytics.inventoryCostValue} format="currency" />
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Valor PVP est:{' '}
-                <strong style={{ color: 'var(--ink)' }}>{formatMoney(analytics.inventoryRetailValue)}</strong>
+              <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                <span>PVP: {formatMoney(analytics.inventoryRetailValue)}</span>
+                <span className="font-semibold" style={{ color: 'var(--ok-ink)' }}>
+                  +{formatMoney(Math.max(0, analytics.inventoryRetailValue - analytics.inventoryCostValue))} est.
+                </span>
               </div>
-            </div>
-
-            <div className="text-[11px] tabular-nums" style={{ color: 'var(--ok-ink)' }}>
-              Margen proyectado en bodega:{' '}
-              <strong>{formatMoney(Math.max(0, analytics.inventoryRetailValue - analytics.inventoryCostValue))}</strong>
             </div>
           </BentoCard>
 
           {/* 6. Catálogo Activo */}
           <BentoCard
-            className="flex flex-col justify-between p-5"
+            className="flex flex-col justify-between p-4.5"
             onClick={() => navigate('/products')}
           >
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Catálogo Activo y Existencias
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Catálogo y Unidades
               </span>
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-indigo)' }}
-              >
-                <Layers size={16} />
-              </div>
+              <Layers size={15} style={{ color: 'var(--brand-indigo)' }} />
             </div>
 
             <div className="my-2">
-              <div className="text-2xl font-bold tracking-tight">
-                <AnimatedCounter value={analytics.activeSkusCount} format="integer" suffix=" SKUs" />
+              <div className="flex items-baseline gap-2">
+                <div className="text-xl font-bold tracking-tight">
+                  <AnimatedCounter value={analytics.activeSkusCount} format="integer" suffix=" SKUs" />
+                </div>
+                <span className="text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                  · {formatQty(analytics.totalPhysicalUnits)} u. físicas
+                </span>
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Unidades físicas en tienda/bodega:{' '}
-                <strong style={{ color: 'var(--ink)' }}>{formatQty(analytics.totalPhysicalUnits)}</strong>
+              <div className="mt-1 flex items-center justify-between text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                <span>{catalog.categories.length} departamentos</span>
+                <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink)' }}>
+                  Catálogo <ArrowUpRight size={11} />
+                </span>
               </div>
-            </div>
-
-            <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-              <span>{catalog.categories.length} departamentos activos</span>
-              <span className="inline-flex items-center gap-0.5 font-medium">
-                Catálogo <ArrowUpRight size={11} />
-              </span>
             </div>
           </BentoCard>
 
           {/* 7. Alertas de Reposición (Stock Crítico) */}
           <BentoCard
-            className="flex flex-col justify-between p-5"
+            className="flex flex-col justify-between p-4.5"
             onClick={() => {
               setOpsTab('reorder');
               tablesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
             }}
           >
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Alertas de Reposición Crítica
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Reposición Crítica
               </span>
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
+              <AlertTriangle
+                size={15}
                 style={{
-                  backgroundColor:
-                    analytics.outOfStockSkus + analytics.lowStockSkus > 0
-                      ? 'var(--warn-bg)'
-                      : 'var(--surface-muted)',
                   color:
                     analytics.outOfStockSkus + analytics.lowStockSkus > 0
                       ? 'var(--warn-ink)'
                       : 'var(--brand-emerald)',
                 }}
-              >
-                <AlertTriangle size={16} />
-              </div>
+              />
             </div>
 
             <div className="my-2">
-              <div className="text-2xl font-bold tracking-tight">
-                <AnimatedCounter
-                  value={analytics.lowStockSkus + analytics.outOfStockSkus}
-                  format="integer"
-                  suffix=" críticos"
-                />
-              </div>
-              <div className="mt-1 flex items-center gap-2 text-[11px] tabular-nums">
-                <span style={{ color: 'var(--warn-ink)' }}>
-                  <strong>{analytics.lowStockSkus}</strong> bajo mínimo
-                </span>
-                <span style={{ color: 'var(--ink-subtle)' }}>·</span>
-                <span style={{ color: 'var(--danger-ink)' }}>
-                  <strong>{analytics.outOfStockSkus}</strong> agotados (0)
+              <div className="flex items-baseline justify-between">
+                <div className="text-xl font-bold tracking-tight">
+                  <AnimatedCounter
+                    value={analytics.lowStockSkus + analytics.outOfStockSkus}
+                    format="integer"
+                    suffix=" alertas"
+                  />
+                </div>
+                <span className="text-[11px] tabular-nums">
+                  <strong style={{ color: 'var(--warn-ink)' }}>{analytics.lowStockSkus} bajo</strong> ·{' '}
+                  <strong style={{ color: 'var(--danger-ink)' }}>{analytics.outOfStockSkus} agot.</strong>
                 </span>
               </div>
-            </div>
-
-            <div className="inline-flex items-center gap-1 text-[11px] font-semibold" style={{ color: 'var(--ink)' }}>
-              <span>Ver monitor urgente abajo</span>
-              <ArrowUpRight size={12} />
+              {(() => {
+                const tot = Math.max(1, analytics.healthySkus + analytics.lowStockSkus + analytics.outOfStockSkus);
+                return (
+                  <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--surface-muted)' }}>
+                    <div style={{ width: `${(analytics.healthySkus / tot) * 100}%`, backgroundColor: 'var(--brand-emerald)' }} />
+                    <div style={{ width: `${(analytics.lowStockSkus / tot) * 100}%`, backgroundColor: 'var(--brand-amber)' }} />
+                    <div style={{ width: `${(analytics.outOfStockSkus / tot) * 100}%`, backgroundColor: 'var(--brand-rose)' }} />
+                  </div>
+                );
+              })()}
             </div>
           </BentoCard>
 
           {/* 8. Compras y Egresos del Período */}
           <BentoCard
-            className="flex flex-col justify-between p-5"
+            className="flex flex-col justify-between p-4.5"
             onClick={() => navigate('/purchases')}
           >
-            <div className="flex items-start justify-between gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Compras y Egresos del Período
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Compras y Egresos
               </span>
-              <div
-                className="flex h-8 w-8 items-center justify-center rounded-xl"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-rose)' }}
-              >
-                <Truck size={16} />
-              </div>
+              <Truck size={15} style={{ color: 'var(--brand-rose)' }} />
             </div>
 
             <div className="my-2">
-              <div className="text-2xl font-bold tracking-tight">
+              <div className="text-xl font-bold tracking-tight">
                 <AnimatedCounter value={analytics.current.totalOutflows} format="currency" />
               </div>
-              <div className="mt-1 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                Proveedores ({analytics.current.purchasesCount}):{' '}
-                <strong style={{ color: 'var(--ink)' }}>{formatMoney(analytics.current.purchasesTotal)}</strong>
-                {analytics.current.cashOutflows > 0
-                  ? ` · Retiros caja: ${formatMoney(analytics.current.cashOutflows)}`
-                  : ''}
-              </div>
-            </div>
-
-            {filters.comparePrevious && (
-              <div className="flex items-center justify-between pt-1 text-[11px]">
-                <DeltaBadge deltaPct={analytics.deltas.outflows} invert />
-                <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink-muted)' }}>
-                  Compras <ArrowUpRight size={11} />
+              <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                <span>{analytics.current.purchasesCount} factura(s) proveedor</span>
+                <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink)' }}>
+                  Registrar <ArrowUpRight size={11} />
                 </span>
               </div>
-            )}
+            </div>
           </BentoCard>
         </BentoGrid>
 

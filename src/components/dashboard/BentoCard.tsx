@@ -109,6 +109,7 @@ interface BentoCardProps {
   children: ReactNode;
   className?: string;
   largeRadius?: boolean;
+  hero?: boolean;
   onClick?: () => void;
 }
 
@@ -116,8 +117,10 @@ export function BentoCard({
   children,
   className = '',
   largeRadius = false,
+  hero = false,
   onClick,
 }: BentoCardProps) {
+  const baseClass = hero ? 'bento-hero' : largeRadius ? 'bento-card-lg' : 'bento-card';
   return (
     <motion.div
       variants={bentoItemVariants}
@@ -135,7 +138,7 @@ export function BentoCard({
             }
           : undefined
       }
-      className={`${largeRadius ? 'bento-card-lg' : 'bento-card'} ${
+      className={`${baseClass} ${
         onClick ? 'cursor-pointer transition-colors hover:border-[var(--border-strong)]' : ''
       } ${className}`}
     >

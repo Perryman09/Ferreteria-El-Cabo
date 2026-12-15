@@ -1,5 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, CheckCircle2, ClipboardList, Download, Plus, Sliders } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownUp,
+  CheckCircle2,
+  ClipboardList,
+  Download,
+  Layers,
+  Plus,
+  Sliders,
+} from 'lucide-react';
+import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
+import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
+import { PillTabs, type PillTabOption } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round3 } from '@/lib/money';
@@ -20,6 +32,8 @@ import type {
   ReorderRow,
 } from '@/types/database';
 
+type InventoryTab = 'kardex' | 'reorder' | 'adjust' | 'counts';
+
 const KARDEX_LABELS: Record<KardexType, string> = {
   initial: 'Saldo inicial',
   sale: 'Venta POS',
@@ -34,7 +48,7 @@ const KARDEX_LABELS: Record<KardexType, string> = {
 export function InventoryPage() {
   const { ctx, catalog, hasPermission, refreshCatalog, notify } = useApp();
 
-  const [tab, setTab] = useState<'kardex' | 'reorder' | 'adjust' | 'counts'>('kardex');
+  const [tab, setTab] = useState<InventoryTab>('kardex');
   const [selectedProductId, setSelectedProductId] = useState('');
   const [kardexRows, setKardexRows] = useState<KardexMovementRow[]>([]);
   const [reorderRows, setReorderRows] = useState<ReorderRow[]>([]);
@@ -80,6 +94,33 @@ export function InventoryPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  const kpiStats = useMemo(() => {
+    let costValuation = 0;
+    let nonKitCount = 0;
+    for (const p of catalog.products) {
+      if (!p.is_kit && p.active) {
+        nonKitCount += 1;
+        costValuation += Math.max(0, p.stock) * p.cost;
+      }
+    }
+    const inflows = kardexRows.filter((k) => k.quantity > 0).length;
+    const outflows = kardexRows.filter((k) => k.quantity < 0).length;
+    const reorderInvestment = reorderRows.reduce((acc, r) => acc + r.suggested_qty * r.cost, 0);
+    const openCounts = counts.filter((c) => c.status === 'open').length;
+    return { costValuation, nonKitCount, inflows, outflows, reorderInvestment, openCounts };
+  }, [catalog.products, kardexRows, reorderRows, counts]);
+
+  const reorderGrouped = useMemo(() => {
+    const groups = new Map<string, ReorderRow[]>();
+    for (const r of reorderRows) {
+      const key = r.supplier_name ?? 'Sin proveedor habitual';
+      const list = groups.get(key) ?? [];
+      list.push(r);
+      groups.set(key, list);
+    }
+    return [...groups.entries()];
+  }, [reorderRows]);
 
   if (!ctx) return null;
 
@@ -153,75 +194,112 @@ export function InventoryPage() {
     }
   };
 
-  const reorderGrouped = useMemo(() => {
-    const groups = new Map<string, ReorderRow[]>();
-    for (const r of reorderRows) {
-      const key = r.supplier_name ?? 'Sin proveedor habitual';
-      const list = groups.get(key) ?? [];
-      list.push(r);
-      groups.set(key, list);
-    }
-    return [...groups.entries()];
-  }, [reorderRows]);
+  const tabOptions: PillTabOption<InventoryTab>[] = [
+    { value: 'kardex', label: 'Kardex inmutable', icon: <ArrowDownUp size={13} />, count: kardexRows.length },
+    { value: 'reorder', label: 'Punto de reorden', icon: <AlertTriangle size={13} />, count: reorderRows.length },
+    ...(canAdjust ? [{ value: 'adjust' as const, label: 'Ajuste / Merma', icon: <Sliders size={13} /> }] : []),
+    ...(canCount
+      ? [{ value: 'counts' as const, label: 'Conteo físico', icon: <ClipboardList size={13} />, count: counts.length }]
+      : []),
+  ];
 
   const activeCount = counts.find((c) => c.id === activeCountId) ?? null;
   const activeCountRows = countItems.filter((i) => i.count_id === activeCountId);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 p-5">
+    <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Inventario, Kardex y Conteo Físico</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Inventario, Kardex y Conteo Físico</h1>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Trazabilidad por movimiento, lista de reposición por proveedor y arqueo físico de bodega
+            Trazabilidad atómica por movimiento, lista de reposición por proveedor y arqueo físico de bodega
           </p>
         </div>
 
-        <div className="pill-track">
-          <button
-            type="button"
-            className={`pill-tab ${tab === 'kardex' ? 'pill-tab-active' : ''}`}
-            onClick={() => setTab('kardex')}
-          >
-            Kardex
-          </button>
-          <button
-            type="button"
-            className={`pill-tab ${tab === 'reorder' ? 'pill-tab-active' : ''}`}
-            onClick={() => setTab('reorder')}
-          >
-            Reorden ({reorderRows.length})
-          </button>
-          {canAdjust && (
-            <button
-              type="button"
-              className={`pill-tab ${tab === 'adjust' ? 'pill-tab-active' : ''}`}
-              onClick={() => setTab('adjust')}
+        <PillTabs layoutId="inventory-module-tabs" value={tab} onChange={setTab} options={tabOptions} />
+      </div>
+
+      {/* Franja ejecutiva Bento de 4 tarjetas */}
+      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        <BentoCard hero className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium" style={{ color: 'var(--hero-muted)' }}>
+              Valorización en bodega (Costo)
+            </span>
+            <Layers size={15} style={{ color: 'var(--hero-muted)' }} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={kpiStats.costValuation} format="currency" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
+            {kpiStats.nonKitCount} SKUs inventariables activos
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Movimientos Kardex en vista</span>
+            <ArrowDownUp size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={kardexRows.length} format="integer" />
+          </div>
+          <div className="mt-2 flex items-center gap-2 text-[11px] tabular-nums">
+            <span style={{ color: 'var(--ok-ink)' }}>+{kpiStats.inflows} entradas</span>
+            <span style={{ color: 'var(--ink-muted)' }}>·</span>
+            <span style={{ color: 'var(--danger-ink)' }}>-{kpiStats.outflows} salidas</span>
+          </div>
+        </BentoCard>
+
+        <BentoCard
+          className="flex flex-col justify-between p-4"
+          onClick={() => setTab('reorder')}
+        >
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Artículos en reorden (RF-29)</span>
+            <AlertTriangle size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={reorderRows.length} format="integer" />
+          </div>
+          <div className="mt-2 text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+            Reposición sugerida: {formatMoney(kpiStats.reorderInvestment)}
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Jornadas de conteo físico</span>
+            <ClipboardList size={15} />
+          </div>
+          <div className="mt-2 flex items-baseline justify-between gap-2 tabular-nums">
+            <span className="text-2xl font-bold">{counts.length}</span>
+            <span
+              className="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+              style={{
+                backgroundColor: kpiStats.openCounts > 0 ? 'var(--warn-bg)' : 'var(--ok-bg)',
+                borderColor: kpiStats.openCounts > 0 ? 'var(--warn-border)' : 'var(--ok-border)',
+                color: kpiStats.openCounts > 0 ? 'var(--warn-ink)' : 'var(--ok-ink)',
+              }}
             >
-              <Sliders size={13} /> Ajuste / Merma
-            </button>
-          )}
-          {canCount && (
-            <button
-              type="button"
-              className={`pill-tab ${tab === 'counts' ? 'pill-tab-active' : ''}`}
-              onClick={() => setTab('counts')}
-            >
-              <ClipboardList size={13} /> Conteo físico
-            </button>
-          )}
-        </div>
+              {kpiStats.openCounts > 0 ? `${kpiStats.openCounts} abierto(s)` : 'Al día'}
+            </span>
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            Auditoría con motivo por diferencia
+          </div>
+        </BentoCard>
       </div>
 
       {loading ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          Cargando movimientos e indicadores de inventario...
-        </div>
+        <BentoCard largeRadius className="p-8 text-center text-sm" >
+          <span style={{ color: 'var(--ink-muted)' }}>Cargando movimientos e indicadores de inventario...</span>
+        </BentoCard>
       ) : (
         <>
           {tab === 'kardex' && (
             <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <BentoCard className="flex flex-wrap items-center justify-between gap-2 p-3.5">
                 <select
                   className="field-input max-w-sm text-xs"
                   value={selectedProductId}
@@ -237,7 +315,7 @@ export function InventoryPage() {
                     ))}
                 </select>
 
-                <div className="flex gap-1.5">
+                <div className="flex flex-wrap gap-1.5">
                   <button
                     type="button"
                     className="btn text-xs"
@@ -270,57 +348,77 @@ export function InventoryPage() {
                     <Download size={14} /> PDF
                   </button>
                 </div>
-              </div>
+              </BentoCard>
 
               {kardexRows.length === 0 ? (
-                <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
-                  No hay movimientos registrados en el Kardex para el filtro actual.
-                </div>
+                <BentoCard largeRadius className="p-8 text-center text-xs" >
+                  <span style={{ color: 'var(--ink-muted)' }}>
+                    No hay movimientos registrados en el Kardex para el filtro actual.
+                  </span>
+                </BentoCard>
               ) : (
-                <div className="surface-card overflow-x-auto">
-                  <table className="data-table">
-                    <thead>
-                      <tr className="text-left">
-                        <th>Fecha y hora</th>
-                        <th>Producto</th>
-                        <th>Tipo</th>
-                        <th className="text-right">Saldo ant.</th>
-                        <th className="text-right">Movimiento</th>
-                        <th className="text-right">Saldo nuevo</th>
-                        <th className="text-right">Costo unit.</th>
-                        <th>Observación</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {kardexRows.map((k) => (
-                        <tr key={k.id}>
-                          <td className="p-2.5 whitespace-nowrap">{new Date(k.created_at).toLocaleString('es-NI')}</td>
-                          <td className="p-2.5 font-bold">{productMap.get(k.product_id)?.name ?? k.product_id}</td>
-                          <td className="p-2.5">{KARDEX_LABELS[k.movement_type] ?? k.movement_type}</td>
-                          <td className="p-2.5 text-right">{formatQty(k.balance_before)}</td>
-                          <td
-                            className="p-2.5 text-right font-bold"
-                            style={{ color: k.quantity >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
-                          >
-                            {k.quantity > 0 ? `+${formatQty(k.quantity)}` : formatQty(k.quantity)}
-                          </td>
-                          <td className="p-2.5 text-right font-bold">{formatQty(k.balance_after)}</td>
-                          <td className="p-2.5 text-right">{formatMoney(k.unit_cost)}</td>
-                          <td className="p-2.5" style={{ color: 'var(--ink-muted)' }}>
-                            {k.notes ?? '-'}
-                          </td>
+                <BentoCard largeRadius className="overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="data-table">
+                      <thead>
+                        <tr className="text-left">
+                          <th>Fecha y hora</th>
+                          <th>Producto</th>
+                          <th>Tipo</th>
+                          <th className="text-right">Saldo ant.</th>
+                          <th className="text-right">Movimiento</th>
+                          <th className="text-right">Saldo nuevo</th>
+                          <th className="text-right">Costo unit.</th>
+                          <th>Observación</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </thead>
+                      <tbody>
+                        {kardexRows.map((k) => {
+                          const positive = k.quantity >= 0;
+                          return (
+                            <tr key={k.id}>
+                              <td className="whitespace-nowrap tabular-nums">
+                                {new Date(k.created_at).toLocaleString('es-NI')}
+                              </td>
+                              <td className="font-semibold">
+                                {productMap.get(k.product_id)?.name ?? k.product_id}
+                              </td>
+                              <td>
+                                <span
+                                  className="inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                                  style={{
+                                    backgroundColor: positive ? 'var(--ok-bg)' : 'var(--surface-muted)',
+                                    borderColor: positive ? 'var(--ok-border)' : 'var(--border)',
+                                    color: positive ? 'var(--ok-ink)' : 'var(--ink)',
+                                  }}
+                                >
+                                  {KARDEX_LABELS[k.movement_type] ?? k.movement_type}
+                                </span>
+                              </td>
+                              <td className="text-right tabular-nums">{formatQty(k.balance_before)}</td>
+                              <td
+                                className="text-right font-bold tabular-nums"
+                                style={{ color: positive ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+                              >
+                                {k.quantity > 0 ? `+${formatQty(k.quantity)}` : formatQty(k.quantity)}
+                              </td>
+                              <td className="text-right font-bold tabular-nums">{formatQty(k.balance_after)}</td>
+                              <td className="text-right tabular-nums">{formatMoney(k.unit_cost)}</td>
+                              <td style={{ color: 'var(--ink-muted)' }}>{k.notes ?? '-'}</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </BentoCard>
               )}
             </div>
           )}
 
           {tab === 'reorder' && (
-            <div className="space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-3.5">
+              <BentoCard className="flex flex-wrap items-center justify-between gap-2 p-3.5">
                 <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                   Artículos con stock menor o igual a su mínimo configurado, agrupados por proveedor habitual (RF-29).
                 </p>
@@ -349,176 +447,188 @@ export function InventoryPage() {
                     <Download size={14} /> PDF reposición
                   </button>
                 </div>
-              </div>
+              </BentoCard>
 
               {reorderGrouped.length === 0 ? (
-                <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-                  Ningún artículo está por debajo de su stock mínimo en este momento.
-                </div>
+                <BentoCard largeRadius className="p-8 text-center text-xs">
+                  <span style={{ color: 'var(--ink-muted)' }}>
+                    Ningún artículo está por debajo de su stock mínimo en este momento.
+                  </span>
+                </BentoCard>
               ) : (
                 reorderGrouped.map(([supplierName, items]) => (
-                  <div
-                    key={supplierName}
-                    className="rounded border"
-                    style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-                  >
+                  <BentoCard key={supplierName} largeRadius className="overflow-hidden">
                     <div
-                      className="flex items-center justify-between border-b px-3 py-2 text-xs font-bold"
+                      className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 text-xs font-semibold"
                       style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--divider)' }}
                     >
-                      <span className="flex items-center gap-1.5">
-                        <AlertTriangle size={14} /> {supplierName}
+                      <span className="inline-flex items-center gap-1.5">
+                        <AlertTriangle size={14} style={{ color: 'var(--warn-ink)' }} /> {supplierName}
                       </span>
-                      <span>
+                      <span className="tabular-nums">
                         Inversión estimada:{' '}
-                        {formatMoney(items.reduce((a, i) => a + i.suggested_qty * i.cost, 0))}
+                        <strong>{formatMoney(items.reduce((a, i) => a + i.suggested_qty * i.cost, 0))}</strong>
                       </span>
                     </div>
-                    <table className="w-full border-collapse text-xs">
-                      <thead>
-                        <tr className="border-b text-left" style={{ borderColor: 'var(--divider)' }}>
-                          <th className="p-2">Producto</th>
-                          <th className="p-2 text-right">Stock actual</th>
-                          <th className="p-2 text-right">Mínimo</th>
-                          <th className="p-2 text-right">Pedido sugerido</th>
-                          <th className="p-2 text-right">Costo est.</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
-                        {items.map((r) => (
-                          <tr key={r.product_id}>
-                            <td className="p-2 font-bold">{r.name}</td>
-                            <td className="p-2 text-right font-semibold" style={{ color: 'var(--danger-ink)' }}>
-                              {formatQty(r.stock)} {r.unit ?? ''}
-                            </td>
-                            <td className="p-2 text-right">{formatQty(r.min_stock)}</td>
-                            <td className="p-2 text-right font-bold">{formatQty(r.suggested_qty)}</td>
-                            <td className="p-2 text-right">{formatMoney(r.suggested_qty * r.cost)}</td>
+                    <div className="overflow-x-auto">
+                      <table className="data-table">
+                        <thead>
+                          <tr className="text-left">
+                            <th>Producto</th>
+                            <th className="text-right">Stock actual</th>
+                            <th className="text-right">Mínimo</th>
+                            <th className="text-right">Pedido sugerido</th>
+                            <th className="text-right">Costo est.</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody>
+                          {items.map((r) => (
+                            <tr key={r.product_id}>
+                              <td className="font-semibold">{r.name}</td>
+                              <td className="text-right font-semibold tabular-nums" style={{ color: 'var(--danger-ink)' }}>
+                                {formatQty(r.stock)} {r.unit ?? ''}
+                              </td>
+                              <td className="text-right tabular-nums">{formatQty(r.min_stock)}</td>
+                              <td className="text-right font-bold tabular-nums">{formatQty(r.suggested_qty)}</td>
+                              <td className="text-right font-medium tabular-nums">
+                                {formatMoney(r.suggested_qty * r.cost)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </BentoCard>
                 ))
               )}
             </div>
           )}
 
           {tab === 'adjust' && canAdjust && (
-            <form
-              onSubmit={handleAdjust}
-              className="max-w-xl space-y-3 rounded border p-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              <h2 className="text-base font-bold">Ajuste manual de existencias o merma (RF-30)</h2>
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Producto *</label>
-                <select
-                  required
-                  className="field-input text-xs"
-                  value={adjProductId}
-                  onChange={(e) => setAdjProductId(e.target.value)}
-                >
-                  <option value="">Seleccione un producto...</option>
-                  {catalog.products
-                    .filter((p) => !p.is_kit)
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name} (Stock actual: {formatQty(p.stock)})
-                      </option>
-                    ))}
-                </select>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
+            <BentoCard largeRadius className="max-w-xl p-5">
+              <form onSubmit={handleAdjust} className="space-y-3.5">
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">Tipo de movimiento</label>
+                  <h2 className="text-base font-semibold">Ajuste manual de existencias o merma (RF-30)</h2>
+                  <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                    Impacta existencias de inmediato y genera un asiento inmutable en el Kardex y bitácora.
+                  </p>
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Producto *</label>
                   <select
+                    required
                     className="field-input text-xs"
-                    value={adjType}
-                    onChange={(e) => setAdjType(e.target.value as typeof adjType)}
+                    value={adjProductId}
+                    onChange={(e) => setAdjProductId(e.target.value)}
                   >
-                    <option value="adjustment_in">Entrada por ajuste (+)</option>
-                    <option value="adjustment_out">Salida por ajuste (-)</option>
-                    <option value="shrinkage">Baja por merma o daño (-)</option>
+                    <option value="">Seleccione un producto...</option>
+                    {catalog.products
+                      .filter((p) => !p.is_kit)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name} (Stock actual: {formatQty(p.stock)})
+                        </option>
+                      ))}
                   </select>
                 </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Tipo de movimiento</label>
+                    <select
+                      className="field-input text-xs"
+                      value={adjType}
+                      onChange={(e) => setAdjType(e.target.value as typeof adjType)}
+                    >
+                      <option value="adjustment_in">Entrada por ajuste (+)</option>
+                      <option value="adjustment_out">Salida por ajuste (-)</option>
+                      <option value="shrinkage">Baja por merma o daño (-)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-xs font-semibold">Cantidad en unidad base *</label>
+                    <input
+                      required
+                      type="number"
+                      min={0.001}
+                      step="0.001"
+                      className="field-input text-xs"
+                      value={adjQty}
+                      onChange={(e) => setAdjQty(Number(e.target.value))}
+                    />
+                  </div>
+                </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">Cantidad en unidad base *</label>
+                  <label className="mb-1 block text-xs font-semibold">Motivo obligatorio *</label>
                   <input
                     required
-                    type="number"
-                    min={0.001}
-                    step="0.001"
                     className="field-input text-xs"
-                    value={adjQty}
-                    onChange={(e) => setAdjQty(Number(e.target.value))}
+                    value={adjReason}
+                    onChange={(e) => setAdjReason(e.target.value)}
+                    placeholder="Ej. Bolsa rota en bodega / Sobrante detectado en recepción"
                   />
                 </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Motivo obligatorio *</label>
-                <input
-                  required
-                  className="field-input text-xs"
-                  value={adjReason}
-                  onChange={(e) => setAdjReason(e.target.value)}
-                  placeholder="Ej. Bolsa rota en bodega / Sobrante detectado en recepción"
-                />
-              </div>
-              <div className="flex justify-end">
-                <button type="submit" disabled={busy} className="btn btn-primary text-xs">
-                  {busy ? 'Aplicando...' : 'Registrar ajuste en Kardex'}
-                </button>
-              </div>
-            </form>
+                <div className="flex justify-end">
+                  <button type="submit" disabled={busy} className="btn btn-primary text-xs">
+                    {busy ? 'Aplicando...' : 'Registrar ajuste en Kardex'}
+                  </button>
+                </div>
+              </form>
+            </BentoCard>
           )}
 
           {tab === 'counts' && canCount && (
             <div className="grid gap-4 lg:grid-cols-12">
               <div className="space-y-3 lg:col-span-4">
-                <form
-                  onSubmit={handleCreateCount}
-                  className="space-y-2.5 rounded border p-3"
-                  style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-                >
-                  <div className="text-sm font-bold">Nuevo conteo físico cíclico / general</div>
-                  <input
-                    required
-                    className="field-input text-xs"
-                    placeholder="Nombre (ej. Conteo Tornillería Dic)"
-                    value={newCountName}
-                    onChange={(e) => setNewCountName(e.target.value)}
-                  />
-                  <input
-                    className="field-input text-xs"
-                    placeholder="Motivo general del arqueo de bodega"
-                    value={newCountNotes}
-                    onChange={(e) => setNewCountNotes(e.target.value)}
-                  />
-                  <button type="submit" disabled={busy} className="btn btn-primary w-full text-xs">
-                    <Plus size={14} /> Iniciar jornada de conteo
-                  </button>
-                </form>
+                <BentoCard className="p-4">
+                  <form onSubmit={handleCreateCount} className="space-y-2.5">
+                    <div className="text-sm font-semibold">Nuevo conteo físico cíclico / general</div>
+                    <input
+                      required
+                      className="field-input text-xs"
+                      placeholder="Nombre (ej. Conteo Tornillería Dic)"
+                      value={newCountName}
+                      onChange={(e) => setNewCountName(e.target.value)}
+                    />
+                    <input
+                      className="field-input text-xs"
+                      placeholder="Motivo general del arqueo de bodega"
+                      value={newCountNotes}
+                      onChange={(e) => setNewCountNotes(e.target.value)}
+                    />
+                    <button type="submit" disabled={busy} className="btn btn-primary w-full text-xs">
+                      <Plus size={14} /> Iniciar jornada de conteo
+                    </button>
+                  </form>
+                </BentoCard>
 
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   {counts.map((c) => (
                     <button
                       key={c.id}
                       type="button"
                       onClick={() => setActiveCountId(c.id)}
-                      className="flex w-full items-center justify-between rounded border px-3 py-2 text-left text-xs"
+                      className="bento-card flex w-full cursor-pointer items-center justify-between px-4 py-3 text-left text-xs transition-colors"
                       style={{
+                        borderColor: c.id === activeCountId ? 'var(--accent)' : 'var(--border)',
                         backgroundColor: c.id === activeCountId ? 'var(--surface-muted)' : 'var(--surface)',
-                        borderColor: c.id === activeCountId ? 'var(--accent)' : 'var(--divider)',
                       }}
                     >
                       <div>
-                        <div className="font-bold">{c.name}</div>
+                        <div className="font-semibold">{c.name}</div>
                         <div style={{ color: 'var(--ink-muted)' }}>
                           {new Date(c.created_at).toLocaleDateString('es-NI')}
                         </div>
                       </div>
-                      <span className="font-semibold">{c.status === 'applied' ? 'Aplicado' : 'Abierto'}</span>
+                      <span
+                        className="rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                        style={{
+                          backgroundColor: c.status === 'applied' ? 'var(--ok-bg)' : 'var(--warn-bg)',
+                          borderColor: c.status === 'applied' ? 'var(--ok-border)' : 'var(--warn-border)',
+                          color: c.status === 'applied' ? 'var(--ok-ink)' : 'var(--warn-ink)',
+                        }}
+                      >
+                        {c.status === 'applied' ? 'Aplicado' : 'Abierto'}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -526,14 +636,19 @@ export function InventoryPage() {
 
               <div className="lg:col-span-8">
                 {!activeCount ? (
-                  <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-                    Cree o seleccione una jornada de conteo físico a la izquierda.
-                  </div>
+                  <BentoCard largeRadius className="p-8 text-center text-xs">
+                    <span style={{ color: 'var(--ink-muted)' }}>
+                      Cree o seleccione una jornada de conteo físico en la columna izquierda.
+                    </span>
+                  </BentoCard>
                 ) : (
-                  <div className="rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b p-3" style={{ borderColor: 'var(--divider)' }}>
+                  <BentoCard largeRadius className="overflow-hidden">
+                    <div
+                      className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3.5"
+                      style={{ borderColor: 'var(--divider)' }}
+                    >
                       <div>
-                        <div className="text-sm font-bold">{activeCount.name}</div>
+                        <div className="text-sm font-semibold">{activeCount.name}</div>
                         <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                           Compare stock teórico vs conteo físico; toda diferencia exige motivo antes de aplicar.
                         </div>
@@ -551,17 +666,17 @@ export function InventoryPage() {
                     </div>
 
                     <div className="max-h-[60vh] overflow-y-auto">
-                      <table className="w-full border-collapse text-xs">
+                      <table className="data-table">
                         <thead>
-                          <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                            <th className="p-2">Producto</th>
-                            <th className="p-2 text-right">Teórico</th>
-                            <th className="p-2 text-right">Físico contado</th>
-                            <th className="p-2 text-right">Diferencia</th>
-                            <th className="p-2">Motivo de diferencia</th>
+                          <tr className="text-left">
+                            <th>Producto</th>
+                            <th className="text-right">Teórico</th>
+                            <th className="text-right">Físico contado</th>
+                            <th className="text-right">Diferencia</th>
+                            <th>Motivo de diferencia</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                        <tbody>
                           {activeCountRows.map((row) => {
                             const prod = productMap.get(row.product_id);
                             const currentStock = prod?.stock ?? row.expected;
@@ -569,16 +684,20 @@ export function InventoryPage() {
                             const isOpen = activeCount.status === 'open';
                             return (
                               <tr key={row.id}>
-                                <td className="p-2 font-semibold">{prod?.name ?? row.product_id}</td>
-                                <td className="p-2 text-right">{formatQty(currentStock)}</td>
-                                <td className="p-2 text-right">
+                                <td className="font-semibold">{prod?.name ?? row.product_id}</td>
+                                <td className="text-right tabular-nums">{formatQty(currentStock)}</td>
+                                <td className="text-right">
                                   <input
                                     type="number"
                                     step="0.001"
                                     disabled={!isOpen}
                                     aria-label={`Conteo físico de ${prod?.name ?? 'producto'}`}
-                                    className="h-7 w-24 rounded border px-2 text-right font-semibold"
-                                    style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+                                    className="h-8 w-24 rounded-lg border px-2 text-right text-xs font-semibold tabular-nums"
+                                    style={{
+                                      borderColor: 'var(--border)',
+                                      backgroundColor: 'var(--surface)',
+                                      color: 'var(--ink)',
+                                    }}
                                     value={row.counted ?? ''}
                                     placeholder="-"
                                     onChange={(e) => {
@@ -591,7 +710,7 @@ export function InventoryPage() {
                                   />
                                 </td>
                                 <td
-                                  className="p-2 text-right font-bold"
+                                  className="text-right font-bold tabular-nums"
                                   style={{
                                     color:
                                       diff === 0
@@ -603,11 +722,15 @@ export function InventoryPage() {
                                 >
                                   {row.counted === null ? '-' : diff > 0 ? `+${formatQty(diff)}` : formatQty(diff)}
                                 </td>
-                                <td className="p-2">
+                                <td>
                                   <input
                                     disabled={!isOpen}
-                                    className="h-7 w-full rounded border px-2 text-xs"
-                                    style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+                                    className="h-8 w-full rounded-lg border px-2.5 text-xs"
+                                    style={{
+                                      borderColor: 'var(--border)',
+                                      backgroundColor: 'var(--surface)',
+                                      color: 'var(--ink)',
+                                    }}
                                     placeholder={diff !== 0 ? 'Motivo obligatorio *' : 'Opcional'}
                                     value={row.reason ?? ''}
                                     onChange={(e) => {
@@ -625,13 +748,13 @@ export function InventoryPage() {
                         </tbody>
                       </table>
                     </div>
-                  </div>
+                  </BentoCard>
                 )}
               </div>
             </div>
           )}
         </>
       )}
-    </div>
+    </BentoGrid>
   );
 }

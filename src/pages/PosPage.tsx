@@ -1,22 +1,29 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   ChevronDown,
   ChevronUp,
   Database,
   FileText,
+  LayoutGrid,
   Lock,
+  MapPin,
   PauseCircle,
   PlayCircle,
   Plus,
   ScanBarcode,
   Search,
+  ShoppingCart,
   Trash2,
   Unlock,
   Vault,
   X,
 } from 'lucide-react';
+import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
+import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
+import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { useApp } from '@/context/AppContext';
@@ -54,6 +61,14 @@ const METHOD_NAMES: Record<PaymentMethod, string> = {
   credit: 'Crédito',
   store_credit: 'Nota cr.',
 };
+
+const PAYMENT_TAB_OPTIONS: ReadonlyArray<{ value: PaymentMethod; label: string }> = [
+  { value: 'cash', label: 'Efectivo' },
+  { value: 'transfer', label: 'Transf.' },
+  { value: 'card', label: 'Tarjeta' },
+  { value: 'credit', label: 'Crédito' },
+  { value: 'store_credit', label: 'Nota cr.' },
+];
 
 export function PosPage() {
   const {
@@ -96,6 +111,8 @@ export function PosPage() {
   const paymentSectionRef = useRef<HTMLDivElement | null>(null);
 
   const [query, setQuery] = useState('');
+  const [leftView, setLeftView] = useState<'cart' | 'catalog'>('cart');
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
   const [unlockedPrices, setUnlockedPrices] = useState<Record<string, boolean>>({});
   const [qtyDrafts, setQtyDrafts] = useState<Record<string, string>>({});
@@ -121,6 +138,23 @@ export function PosPage() {
   }, [denominations, receivedCounts]);
 
   const searchOut = useMemo(() => searchIndex.search(query, 24), [searchIndex, query]);
+
+  const quickCatalogItems = useMemo(() => {
+    const allActive = catalog.products
+      .filter((p) => p.active)
+      .map((p) => searchIndex.getById(p.id))
+      .filter((item): item is NonNullable<typeof item> => Boolean(item));
+    const filtered =
+      selectedCategoryId === 'all'
+        ? allActive
+        : allActive.filter((item) => item.product.category_id === selectedCategoryId);
+    return filtered.slice(0, 24);
+  }, [catalog.products, searchIndex, selectedCategoryId]);
+
+  const activeCategories = useMemo(
+    () => catalog.categories,
+    [catalog.categories],
+  );
 
   const pricedLines = useMemo(
     () =>
@@ -342,6 +376,7 @@ export function PosPage() {
       }
 
       clearCart(false);
+      setLeftView('cart');
       setReceivedCounts(emptyDenominationCounts(denominations));
       setMixedMode(false);
       setUnlockedPrices({});
@@ -431,18 +466,257 @@ export function PosPage() {
     const barcodeHit = searchIndex.findByBarcode(trimmed);
     if (barcodeHit) {
       addProductToCart(barcodeHit.item.product.id, barcodeHit.presentation?.id ?? null, 1);
+      setLeftView('cart');
       setQuery('');
       return;
     }
     if (searchOut.results.length === 1) {
       addProductToCart(searchOut.results[0].product.id, null, 1);
+      setLeftView('cart');
       setQuery('');
     }
   };
 
+  const showQuickCatalog = cartLines.length === 0 || leftView === 'catalog';
+
+  const renderQuickCatalogGrid = () => (
+    <div className="flex flex-1 flex-col overflow-hidden">
+      {/* Encabezado compacto de estado de lector y filtro por departamentos */}
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+        style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
+      >
+        <div className="flex items-center gap-2 text-xs">
+          <span
+            className="inline-flex h-6 w-6 items-center justify-center rounded-lg"
+            style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
+          >
+            <ScanBarcode size={14} />
+          </span>
+          <span className="font-semibold">Catálogo táctil rápido</span>
+          <span className="hidden sm:inline" style={{ color: 'var(--ink-muted)' }}>
+            · Lector 3nStar activo o toque un artículo para agregar
+          </span>
+        </div>
+
+        {cartLines.length > 0 && (
+          <button
+            type="button"
+            className="btn btn-primary min-h-0 px-3 py-1 text-xs tabular-nums"
+            onClick={() => setLeftView('cart')}
+          >
+            <ShoppingCart size={13} />
+            <span>
+              Ver carrito ({cartLines.length}) · {formatMoney(totals.total)}
+            </span>
+          </button>
+        )}
+      </div>
+
+      {activeCategories.length > 0 && (
+        <div
+          className="flex items-center gap-1.5 overflow-x-auto border-b px-4 py-2"
+          style={{ borderColor: 'var(--border)' }}
+        >
+          <button
+            type="button"
+            onClick={() => setSelectedCategoryId('all')}
+            className="shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition-colors"
+            style={{
+              backgroundColor: selectedCategoryId === 'all' ? 'var(--accent)' : 'var(--surface)',
+              borderColor: selectedCategoryId === 'all' ? 'var(--accent)' : 'var(--border)',
+              color: selectedCategoryId === 'all' ? 'var(--accent-ink)' : 'var(--ink-muted)',
+            }}
+          >
+            Todos ({catalog.products.filter((p) => p.active).length})
+          </button>
+          {activeCategories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setSelectedCategoryId(cat.id)}
+              className="shrink-0 cursor-pointer rounded-full border px-3 py-1 text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: selectedCategoryId === cat.id ? 'var(--accent)' : 'var(--surface)',
+                borderColor: selectedCategoryId === cat.id ? 'var(--accent)' : 'var(--border)',
+                color: selectedCategoryId === cat.id ? 'var(--accent-ink)' : 'var(--ink-muted)',
+              }}
+            >
+              {cat.name}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {catalog.products.length === 0 ? (
+        <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+          <div
+            className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl"
+            style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink-muted)' }}
+          >
+            <ScanBarcode size={22} strokeWidth={1.75} />
+          </div>
+          <h2 className="text-sm font-semibold">Catálogo vacío · Listo para iniciar</h2>
+          <p className="mt-1 max-w-sm text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+            Cree su primer artículo ferretero o cargue el catálogo demostrativo para probar facturación y gaveta CAJA 3.
+          </p>
+          <div className="mt-5 flex flex-wrap justify-center gap-2">
+            {canQuickCreate && (
+              <button
+                type="button"
+                className="btn btn-primary text-xs"
+                onClick={() => setQuickCreateOpen(true)}
+              >
+                <Plus size={14} /> Crear primer producto
+              </button>
+            )}
+            {ctx.isLocalMode && (
+              <button
+                type="button"
+                className="btn text-xs"
+                onClick={async () => {
+                  await seedDemoHardwareCatalog();
+                  await refreshCatalog();
+                  notify('Artículos de prueba [DEMO] cargados.', 'ok');
+                }}
+              >
+                <Database size={14} /> Cargar catálogo de prueba [DEMO]
+              </button>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="flex-1 overflow-y-auto p-3.5">
+          <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+            {quickCatalogItems.map((item) => {
+              const p = item.product;
+              const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
+              const outOfStock = !p.is_kit && p.stock <= 0;
+              const lowStock = !p.is_kit && p.stock > 0 && p.stock <= p.min_stock;
+              const blocked = outOfStock && !ctx.branch.allow_negative_stock;
+              const inCartQty = cartLines
+                .filter((l) => l.productId === p.id)
+                .reduce((acc, l) => acc + l.quantity * l.factor, 0);
+
+              return (
+                <motion.div
+                  key={p.id}
+                  whileHover={blocked ? undefined : { y: -2 }}
+                  className="flex flex-col justify-between rounded-2xl border p-3 transition-colors"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: inCartQty > 0 ? 'var(--brand-emerald)' : 'var(--border)',
+                    boxShadow: 'var(--shadow-xs)',
+                  }}
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      <span
+                        className="truncate rounded-md px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink-muted)' }}
+                      >
+                        {item.categoryName ?? 'General'}
+                      </span>
+                      <span
+                        className="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums"
+                        style={{
+                          backgroundColor: p.is_kit
+                            ? 'var(--surface-muted)'
+                            : outOfStock
+                              ? 'var(--danger-bg)'
+                              : lowStock
+                                ? 'var(--warn-bg)'
+                                : 'var(--ok-bg)',
+                          borderColor: p.is_kit
+                            ? 'var(--border)'
+                            : outOfStock
+                              ? 'var(--danger-border)'
+                              : lowStock
+                                ? 'var(--warn-border)'
+                                : 'var(--ok-border)',
+                          color: p.is_kit
+                            ? 'var(--ink)'
+                            : outOfStock
+                              ? 'var(--danger-ink)'
+                              : lowStock
+                                ? 'var(--warn-ink)'
+                                : 'var(--ok-ink)',
+                        }}
+                      >
+                        {p.is_kit
+                          ? 'Kit'
+                          : outOfStock
+                            ? 'Agotado'
+                            : `${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 line-clamp-2 text-xs font-semibold leading-snug">
+                      {p.name}
+                    </div>
+
+                    <div
+                      className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      {p.sku && <span className="font-mono">{p.sku}</span>}
+                      {p.aisle && (
+                        <span className="inline-flex items-center gap-0.5">
+                          <MapPin size={10} /> P-{p.aisle}
+                          {p.shelf ? `/${p.shelf}` : ''}
+                        </span>
+                      )}
+                      {inCartQty > 0 && (
+                        <span className="font-semibold" style={{ color: 'var(--ok-ink)' }}>
+                          · En carrito: {formatQty(inCartQty)}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-1.5 border-t pt-2.5" style={{ borderColor: 'var(--border)' }}>
+                    <div className="tabular-nums">
+                      <div className="text-sm font-bold">{formatMoney(snap.finalPrice)}</div>
+                      <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                        por {item.unitAbbr ?? 'und'} {p.is_taxable ? 'c/IVA' : 'Exento'}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1">
+                      <button
+                        type="button"
+                        disabled={blocked}
+                        onClick={() => addProductToCart(p.id, null, 1)}
+                        className="btn btn-primary min-h-0 px-2.5 py-1.5 text-[11px]"
+                      >
+                        <Plus size={12} /> {item.unitAbbr ?? 'Und'}
+                      </button>
+                      {item.presentations.slice(0, 1).map((pr) => (
+                        <button
+                          key={pr.id}
+                          type="button"
+                          disabled={blocked}
+                          onClick={() => addProductToCart(p.id, pr.id, 1)}
+                          className="btn min-h-0 px-2 py-1.5 text-[11px] tabular-nums"
+                          title={`${pr.name} (x${pr.factor})`}
+                        >
+                          +{pr.name}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </motion.div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
   return (
-    <div className="flex min-h-[calc(100vh-49px)] w-full flex-col overflow-x-hidden lg:flex-row">
-      {/* Área izquierda ~65%: búsqueda predictiva y carrito */}
+    <BentoGrid className="flex min-h-[calc(100vh-49px)] w-full flex-col overflow-x-hidden lg:flex-row">
+      {/* Área izquierda ~65%: barra comando, búsqueda predictiva, catálogo táctil y carrito */}
       <section className="flex min-w-0 flex-col gap-3 p-3.5 lg:w-[65%] lg:basis-[65%] lg:p-4">
         {/* Buscador y alta rápida */}
         <div className="flex items-center gap-2">
@@ -454,7 +728,7 @@ export function PosPage() {
             />
             <input
               ref={searchInputRef}
-              className="field-input h-11 pr-14 pl-10 text-sm"
+              className="field-input h-11 rounded-xl pr-14 pl-10 text-sm"
               style={{ boxShadow: 'var(--shadow-xs)' }}
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -480,7 +754,7 @@ export function PosPage() {
           {canQuickCreate && (
             <button
               type="button"
-              className="btn h-11 shrink-0 px-3.5 text-xs"
+              className="btn h-11 shrink-0 rounded-xl px-3.5 text-xs"
               onClick={() => setQuickCreateOpen(true)}
               title="Registrar nuevo artículo sin salir del POS"
             >
@@ -490,10 +764,35 @@ export function PosPage() {
           )}
         </div>
 
-        {/* Barra compacta de opciones de escáner y ventas en espera */}
+        {/* Barra de modos (Carrito vs Catálogo táctil), escáner directo y ventas en espera */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-3" style={{ color: 'var(--ink-muted)' }}>
-            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
+          <div className="flex flex-wrap items-center gap-3">
+            {cartLines.length > 0 && (
+              <PillTabs
+                layoutId="pos-left-workspace"
+                size="sm"
+                value={leftView}
+                onChange={setLeftView}
+                options={[
+                  {
+                    value: 'cart',
+                    label: 'Carrito activo',
+                    icon: <ShoppingCart size={12} />,
+                    count: cartLines.length,
+                  },
+                  {
+                    value: 'catalog',
+                    label: 'Catálogo táctil',
+                    icon: <LayoutGrid size={12} />,
+                  },
+                ]}
+              />
+            )}
+
+            <label
+              className="inline-flex cursor-pointer items-center gap-1.5 font-medium"
+              style={{ color: 'var(--ink-muted)' }}
+            >
               <input
                 type="checkbox"
                 className="rounded"
@@ -508,12 +807,15 @@ export function PosPage() {
             {heldCarts.map((h) => (
               <div
                 key={h.id}
-                className="surface-card inline-flex items-center overflow-hidden rounded-full text-xs"
+                className="bento-card inline-flex items-center overflow-hidden rounded-full text-xs"
               >
                 <button
                   type="button"
                   className="inline-flex items-center gap-1.5 px-3 py-1 font-medium hover:opacity-80"
-                  onClick={() => resumeHeldCart(h.id)}
+                  onClick={() => {
+                    resumeHeldCart(h.id);
+                    setLeftView('cart');
+                  }}
                   title="Retomar venta en espera"
                 >
                   <PlayCircle size={13} />
@@ -549,7 +851,7 @@ export function PosPage() {
 
         {/* Resultados predictivos y sugerencias RF-24 */}
         {query.trim() !== '' && (
-          <div className="surface-card max-h-64 overflow-y-auto p-2.5" style={{ boxShadow: 'var(--shadow-sm)' }}>
+          <div className="bento-card max-h-64 overflow-y-auto p-2.5">
             {searchOut.results.length === 0 ? (
               <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 text-xs">
                 <span style={{ color: 'var(--ink-muted)' }}>
@@ -603,6 +905,7 @@ export function PosPage() {
                           className="btn btn-primary min-h-0 px-2.5 py-1.5 text-xs tabular-nums"
                           onClick={() => {
                             addProductToCart(p.id, null, 1);
+                            setLeftView('cart');
                             setQuery('');
                           }}
                         >
@@ -623,6 +926,7 @@ export function PosPage() {
                               className="btn min-h-0 px-2.5 py-1.5 text-xs tabular-nums"
                               onClick={() => {
                                 addProductToCart(p.id, pr.id, 1);
+                                setLeftView('cart');
                                 setQuery('');
                               }}
                             >
@@ -655,6 +959,7 @@ export function PosPage() {
                           className="btn min-h-0 px-2 py-1 text-[11px]"
                           onClick={() => {
                             addProductToCart(s.product.id, null, 1);
+                            setLeftView('cart');
                             setQuery('');
                           }}
                         >
@@ -677,6 +982,7 @@ export function PosPage() {
                           className="btn min-h-0 px-2 py-1 text-[11px]"
                           onClick={() => {
                             addProductToCart(c.product.id, null, 1);
+                            setLeftView('cart');
                             setQuery('');
                           }}
                         >
@@ -691,48 +997,10 @@ export function PosPage() {
           </div>
         )}
 
-        {/* Contenedor principal del carrito */}
-        <div className="surface-card flex flex-1 flex-col overflow-hidden">
-          {pricedLines.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
-              <div
-                className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink-muted)' }}
-              >
-                <ScanBarcode size={22} strokeWidth={1.75} />
-              </div>
-              <h2 className="text-sm font-semibold">Listo para facturar</h2>
-              <p className="mt-1 max-w-sm text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
-                Escanee con el lector 3nStar o pulse <span className="kbd-hint">F2</span> para buscar por nombre, SKU, sinónimo o medida.
-              </p>
-
-              {catalog.products.length === 0 && (
-                <div className="mt-5 flex flex-wrap justify-center gap-2">
-                  {canQuickCreate && (
-                    <button
-                      type="button"
-                      className="btn btn-primary text-xs"
-                      onClick={() => setQuickCreateOpen(true)}
-                    >
-                      <Plus size={14} /> Crear primer producto
-                    </button>
-                  )}
-                  {ctx.isLocalMode && (
-                    <button
-                      type="button"
-                      className="btn text-xs"
-                      onClick={async () => {
-                        await seedDemoHardwareCatalog();
-                        await refreshCatalog();
-                        notify('Artículos de prueba [DEMO] cargados.', 'ok');
-                      }}
-                    >
-                      <Database size={14} /> Cargar catálogo de prueba [DEMO]
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
+        {/* Contenedor principal Bento: Catálogo táctil o Carrito activo */}
+        <BentoCard largeRadius className="flex flex-1 flex-col overflow-hidden">
+          {showQuickCatalog ? (
+            renderQuickCatalogGrid()
           ) : (
             <>
               <div className="flex-1 overflow-y-auto">
@@ -819,7 +1087,6 @@ export function PosPage() {
                               </span>
                             </div>
 
-                            {/* Selector segmentado minimalista para fracciones RF-06 */}
                             {line.allowFraction && (
                               <div
                                 className="mt-1.5 inline-flex rounded-lg p-0.5"
@@ -988,19 +1255,66 @@ export function PosPage() {
               </div>
             </>
           )}
-        </div>
+        </BentoCard>
       </section>
 
-      {/* Panel derecho ~35%: cliente, métodos de pago, denominaciones y cobro */}
+      {/* Panel derecho ~35%: Tarjeta Hero de cobro, cliente, métodos de pago, denominaciones y confirmación */}
       <aside
         ref={paymentSectionRef}
-        className="flex min-w-0 flex-col justify-between border-t p-4 lg:w-[35%] lg:basis-[35%] lg:border-t-0 lg:border-l"
+        className="flex min-w-0 flex-col justify-between border-t p-3.5 lg:w-[35%] lg:basis-[35%] lg:border-t-0 lg:border-l lg:p-4"
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
       >
-        <div className="space-y-3.5">
+        <div className="space-y-3">
+          {/* Tarjeta Hero Fintech: Visor de Total a Cobrar */}
+          <BentoCard hero className="p-4">
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span className="font-semibold tracking-wider uppercase" style={{ color: 'var(--hero-muted)' }}>
+                Total a cobrar
+              </span>
+              <span
+                className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-medium tabular-nums"
+                style={{
+                  borderColor: 'rgba(255,255,255,0.14)',
+                  backgroundColor: 'rgba(255,255,255,0.07)',
+                  color: 'var(--hero-ink)',
+                }}
+              >
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: activeSession ? '#10b981' : '#f59e0b' }}
+                />
+                {selectedRegister?.code ?? 'CAJA'} · {cartLines.length} {cartLines.length === 1 ? 'línea' : 'líneas'}
+              </span>
+            </div>
+
+            <div className="mt-1.5 text-3xl font-bold tracking-tight">
+              <AnimatedCounter value={totals.total} format="currency" />
+            </div>
+
+            <div
+              className="mt-3 grid grid-cols-3 gap-2 border-t pt-2.5 text-[11px] tabular-nums"
+              style={{ borderColor: 'rgba(255,255,255,0.1)' }}
+            >
+              <div>
+                <div style={{ color: 'var(--hero-muted)' }}>Subtotal s/IVA</div>
+                <div className="font-semibold">{formatMoney(totals.subtotal)}</div>
+              </div>
+              <div>
+                <div style={{ color: 'var(--hero-muted)' }}>Descuento</div>
+                <div className="font-semibold">
+                  {totals.discount > 0 ? `-${formatMoney(totals.discount)}` : 'C$ 0.00'}
+                </div>
+              </div>
+              <div className="text-right">
+                <div style={{ color: 'var(--hero-muted)' }}>IVA</div>
+                <div className="font-semibold">{formatMoney(totals.tax)}</div>
+              </div>
+            </div>
+          </BentoCard>
+
           {!activeSession && (
             <div
-              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium"
+              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs font-medium"
               style={{
                 backgroundColor: 'var(--warn-bg)',
                 borderColor: 'var(--warn-border)',
@@ -1049,13 +1363,13 @@ export function PosPage() {
 
           {/* Selector de cliente */}
           <div>
-            <div className="mb-1.5 flex items-center justify-between text-xs">
+            <div className="mb-1 flex items-center justify-between text-xs">
               <label htmlFor="pos-customer" className="font-medium" style={{ color: 'var(--ink-muted)' }}>
                 Cliente
               </label>
               {selectedCustomer && (
-                <span className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  Crédito disp: {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
+                <span className="text-[11px] font-medium tabular-nums" style={{ color: 'var(--ok-ink)' }}>
+                  Cupo disp: {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
                   {selectedCustomer.store_credit > 0
                     ? ` · A favor: ${formatMoney(selectedCustomer.store_credit)}`
                     : ''}
@@ -1079,7 +1393,7 @@ export function PosPage() {
             </select>
           </div>
 
-          {/* Método de pago segmentado y pagos mixtos RF-07 */}
+          {/* Método de pago segmentado con Motion layoutId y pagos mixtos RF-07 */}
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs">
               <span className="font-medium" style={{ color: 'var(--ink-muted)' }}>
@@ -1087,7 +1401,7 @@ export function PosPage() {
               </span>
               <button
                 type="button"
-                className="text-xs font-medium hover:underline"
+                className="text-xs font-semibold hover:underline"
                 style={{ color: 'var(--ink)' }}
                 onClick={() => {
                   if (!mixedMode) {
@@ -1108,23 +1422,16 @@ export function PosPage() {
 
             {!mixedMode ? (
               <div className="space-y-2">
-                <div className="pill-track grid w-full grid-cols-5">
-                  {(['cash', 'transfer', 'card', 'credit', 'store_credit'] as PaymentMethod[]).map((m) => {
-                    const active = payments[0]?.method === m;
-                    return (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() =>
-                          setPayments([{ id: 'primary', method: m, amount: totals.total, reference: '' }])
-                        }
-                        className={`pill-tab justify-center px-1.5 py-1.5 text-[11px] ${active ? 'pill-tab-active' : ''}`}
-                      >
-                        {METHOD_NAMES[m]}
-                      </button>
-                    );
-                  })}
-                </div>
+                <PillTabs
+                  layoutId="pos-pay-method"
+                  size="sm"
+                  className="grid w-full grid-cols-5"
+                  value={payments[0]?.method ?? 'cash'}
+                  onChange={(m) =>
+                    setPayments([{ id: 'primary', method: m, amount: totals.total, reference: '' }])
+                  }
+                  options={PAYMENT_TAB_OPTIONS}
+                />
                 {payments[0] && (payments[0].method === 'transfer' || payments[0].method === 'card') && (
                   <input
                     className="field-input h-9 text-xs"
@@ -1220,7 +1527,7 @@ export function PosPage() {
           {/* Efectivo recibido y vuelto óptimo RF-12 */}
           {cashPaymentAmount > 0 && (
             <div
-              className="space-y-2.5 rounded-xl border p-3 text-xs"
+              className="space-y-2 rounded-2xl border p-3 text-xs"
               style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
             >
               <div className="flex items-center justify-between">
@@ -1252,7 +1559,7 @@ export function PosPage() {
               <div className="grid grid-cols-5 gap-1.5">
                 <button
                   type="button"
-                  className="btn min-h-0 px-2 py-1.5 text-xs font-semibold"
+                  className="btn btn-primary min-h-0 px-2 py-1.5 text-xs font-semibold"
                   onClick={fillExactCashDenominations}
                 >
                   Exacto
@@ -1289,7 +1596,9 @@ export function PosPage() {
                 </div>
                 <div className="flex justify-between">
                   <span style={{ color: 'var(--ink-muted)' }}>Vuelto a entregar</span>
-                  <span className="font-semibold">{formatMoney(rawChangeNeeded)}</span>
+                  <span className="font-bold" style={{ color: rawChangeNeeded > 0 ? 'var(--ok-ink)' : 'var(--ink)' }}>
+                    {formatMoney(rawChangeNeeded)}
+                  </span>
                 </div>
 
                 {rawChangeNeeded > 0 && changePlan.exact && (
@@ -1363,34 +1672,8 @@ export function PosPage() {
           )}
         </div>
 
-        {/* Resumen final y botón ejecutivo de cobro */}
-        <div className="mt-4 space-y-3 border-t pt-3.5" style={{ borderColor: 'var(--divider)' }}>
-          <div className="space-y-1 text-xs tabular-nums">
-            <div className="flex justify-between">
-              <span style={{ color: 'var(--ink-muted)' }}>Subtotal sin IVA</span>
-              <span>{formatMoney(totals.subtotal)}</span>
-            </div>
-            {totals.discount > 0 && (
-              <div className="flex justify-between">
-                <span style={{ color: 'var(--ink-muted)' }}>Descuento</span>
-                <span>-{formatMoney(totals.discount)}</span>
-              </div>
-            )}
-            <div className="flex justify-between">
-              <span style={{ color: 'var(--ink-muted)' }}>IVA</span>
-              <span>{formatMoney(totals.tax)}</span>
-            </div>
-            <div
-              className="flex items-baseline justify-between border-t pt-2.5"
-              style={{ borderColor: 'var(--divider)' }}
-            >
-              <span className="text-xs font-semibold tracking-wide uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Total a cobrar
-              </span>
-              <span className="text-2xl font-bold tracking-tight">{formatMoney(totals.total)}</span>
-            </div>
-          </div>
-
+        {/* Botón ejecutivo de cobro */}
+        <div className="mt-3 space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--divider)' }}>
           <label className="flex cursor-pointer items-center gap-2 text-xs" style={{ color: 'var(--ink-muted)' }}>
             <input
               type="checkbox"
@@ -1405,7 +1688,7 @@ export function PosPage() {
             type="button"
             disabled={submitting || cartLines.length === 0}
             onClick={() => void handleConfirmSale()}
-            className="btn btn-charge h-12 w-full justify-between px-4 text-sm"
+            className="btn btn-charge h-12 w-full justify-between rounded-xl px-4 text-sm"
           >
             <span>{submitting ? 'Procesando cobro...' : `Confirmar cobro · ${formatMoney(totals.total)}`}</span>
             <span
@@ -1431,9 +1714,12 @@ export function PosPage() {
           setQuickCreateOpen(false);
           setQuery('');
           notify(`"${product.name}" creado y añadido a la venta.`, 'ok');
-          setTimeout(() => addProductToCart(product.id, null, 1), 60);
+          setTimeout(() => {
+            addProductToCart(product.id, null, 1);
+            setLeftView('cart');
+          }, 60);
         }}
       />
-    </div>
+    </BentoGrid>
   );
 }

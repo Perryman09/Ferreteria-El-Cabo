@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Download, RefreshCw } from 'lucide-react';
+import { AlertCircle, Download, RefreshCw, ShieldAlert, Vault } from 'lucide-react';
+import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
+import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { fetchAuditLogs } from '@/services/posBackend';
@@ -28,6 +30,17 @@ const ACTION_LABELS: Record<string, string> = {
   'customer.credit_change': 'Cambio de cupo o plazo de crédito',
 };
 
+const SENSITIVE_ACTIONS = new Set([
+  'cash.close_difference',
+  'cash.drawer_manual_open',
+  'pos.price_override',
+  'pos.discount_over_cap',
+  'pos.drawer_failed',
+  'sales.void',
+  'sales.return',
+  'inventory.adjust',
+]);
+
 export function AuditPage() {
   const { notify } = useApp();
   const [logs, setLogs] = useState<AuditLogRow[]>([]);
@@ -54,6 +67,12 @@ export function AuditPage() {
     [logs, actionFilter],
   );
 
+  const stats = useMemo(() => {
+    const cashEvents = logs.filter((l) => l.action.startsWith('cash.')).length;
+    const sensitiveEvents = logs.filter((l) => SENSITIVE_ACTIONS.has(l.action)).length;
+    return { cashEvents, sensitiveEvents };
+  }, [logs]);
+
   const cols: ExportColumn<AuditLogRow>[] = [
     { header: 'Fecha y hora', value: (r) => new Date(r.created_at).toLocaleString('es-NI') },
     { header: 'Evento', value: (r) => ACTION_LABELS[r.action] ?? r.action },
@@ -64,12 +83,12 @@ export function AuditPage() {
   ];
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 p-5">
+    <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Bitácora de Auditoría</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Bitácora Inmutable de Auditoría</h1>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Registro inmutable de anulaciones, cambios de precios, bajas de carrito, aperturas de CAJA 3 y arqueos Z
+            Trazabilidad de anulaciones, cambios de precios, bajas de carrito, aperturas de CAJA 3 y arqueos Z
           </p>
         </div>
 
@@ -108,42 +127,105 @@ export function AuditPage() {
         </div>
       </div>
 
+      <div className="grid gap-3.5 sm:grid-cols-3">
+        <BentoCard hero className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium" style={{ color: 'var(--hero-muted)' }}>
+              Eventos registrados en bitácora
+            </span>
+            <ShieldAlert size={15} style={{ color: 'var(--hero-muted)' }} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={filtered.length} format="integer" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
+            Protegidos contra borrado o modificación (RNF-07)
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Operaciones de caja y gaveta CAJA 3</span>
+            <Vault size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={stats.cashEvents} format="integer" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            Turnos, entradas/retiros y pulsos RJ11
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Acciones sensibles supervisadas</span>
+            <AlertCircle size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={stats.sensitiveEvents} format="integer" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            Anulaciones, cambios de precio, diferencias Z y mermas
+          </div>
+        </BentoCard>
+      </div>
+
       {loading ? (
-        <div className="surface-card p-6 text-sm">
-          Cargando eventos de auditoría...
-        </div>
+        <BentoCard largeRadius className="p-8 text-center text-xs">
+          <span style={{ color: 'var(--ink-muted)' }}>Cargando eventos de auditoría...</span>
+        </BentoCard>
       ) : filtered.length === 0 ? (
-        <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
-          No hay eventos registrados para el filtro seleccionado.
-        </div>
+        <BentoCard largeRadius className="p-8 text-center text-xs">
+          <span style={{ color: 'var(--ink-muted)' }}>No hay eventos registrados para el filtro seleccionado.</span>
+        </BentoCard>
       ) : (
-        <div className="surface-card overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr className="text-left">
-                <th>Fecha y hora</th>
-                <th>Acción auditada</th>
-                <th>Entidad</th>
-                <th>Usuario</th>
-                <th>Detalles</th>
-              </tr>
-            </thead>
-            <tbody>
-              {filtered.map((log) => (
-                <tr key={log.id}>
-                  <td className="p-2.5 whitespace-nowrap">{new Date(log.created_at).toLocaleString('es-NI')}</td>
-                  <td className="p-2.5 font-bold">{ACTION_LABELS[log.action] ?? log.action}</td>
-                  <td className="p-2.5">{log.entity ?? '-'}</td>
-                  <td className="p-2.5 font-mono text-[11px]">{log.user_id?.slice(0, 12) ?? '-'}</td>
-                  <td className="p-2.5 font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                    {JSON.stringify(log.details)}
-                  </td>
+        <BentoCard largeRadius className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr className="text-left">
+                  <th>Fecha y hora</th>
+                  <th>Acción auditada</th>
+                  <th>Entidad</th>
+                  <th>Usuario</th>
+                  <th>Detalles</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {filtered.map((log) => {
+                  const sensitive = SENSITIVE_ACTIONS.has(log.action);
+                  return (
+                    <tr key={log.id}>
+                      <td className="whitespace-nowrap tabular-nums">
+                        {new Date(log.created_at).toLocaleString('es-NI')}
+                      </td>
+                      <td>
+                        <span
+                          className="inline-flex rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            backgroundColor: sensitive ? 'var(--warn-bg)' : 'var(--surface-muted)',
+                            borderColor: sensitive ? 'var(--warn-border)' : 'var(--border)',
+                            color: sensitive ? 'var(--warn-ink)' : 'var(--ink)',
+                          }}
+                        >
+                          {ACTION_LABELS[log.action] ?? log.action}
+                        </span>
+                      </td>
+                      <td>
+                        <span className="status-pill">{log.entity ?? '-'}</span>
+                      </td>
+                      <td className="font-mono text-[11px]">{log.user_id?.slice(0, 12) ?? '-'}</td>
+                      <td className="max-w-md truncate font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {JSON.stringify(log.details)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </BentoCard>
       )}
-    </div>
+    </BentoGrid>
   );
 }

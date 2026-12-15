@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Plus, Save, ShieldCheck } from 'lucide-react';
+import { Building2, Plus, Save, ShieldCheck, Users, Vault } from 'lucide-react';
+import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
+import { PillTabs, type PillTabOption } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
 import {
   createCashRegister,
@@ -11,6 +13,8 @@ import {
 } from '@/services/posBackend';
 import type { AppRole, ProfileRow } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
+
+type SettingsTab = 'branch' | 'cash' | 'roles' | 'users';
 
 const PERMISSION_MATRIX: ReadonlyArray<{ key: PermissionKey; label: string }> = [
   { key: 'pos.sell', label: 'Facturar en Punto de Venta' },
@@ -38,7 +42,7 @@ const PERMISSION_MATRIX: ReadonlyArray<{ key: PermissionKey; label: string }> = 
 export function SettingsPage() {
   const { ctx, hasPermission, refreshAll, notify } = useApp();
 
-  const [tab, setTab] = useState<'branch' | 'roles' | 'users' | 'cash'>('branch');
+  const [tab, setTab] = useState<SettingsTab>('branch');
   const [profiles, setProfiles] = useState<ProfileRow[]>([]);
   const [rolePerms, setRolePerms] = useState<Record<AppRole, PermissionKey[]>>({
     admin: [],
@@ -140,158 +144,148 @@ export function SettingsPage() {
     }
   };
 
+  const tabOptions: PillTabOption<SettingsTab>[] = [
+    { value: 'branch', label: 'Sucursal y ticket 80 mm', icon: <Building2 size={13} /> },
+    { value: 'cash', label: 'Multi-caja y sencillo', icon: <Vault size={13} />, count: ctx.registers.length },
+    ...(canManageUsers
+      ? [
+          { value: 'roles' as const, label: 'Permisos por rol', icon: <ShieldCheck size={13} /> },
+          { value: 'users' as const, label: 'Usuarios y topes', icon: <Users size={13} />, count: profiles.length },
+        ]
+      : []),
+  ];
+
   return (
-    <div className="mx-auto max-w-6xl space-y-5 p-5">
+    <BentoGrid className="mx-auto max-w-[1320px] space-y-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Configuración, Multi-Caja y Roles</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Configuración, Multi-Caja y Roles</h1>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Sucursal, pie térmico 80 mm, puntos de caja, umbrales de sencillo y matriz de permisos por rol
+            Sucursal, pie térmico 80 mm, puntos de caja RJ11, umbrales de sencillo y matriz de permisos por rol
           </p>
         </div>
 
-        <div className="pill-track">
-          <button
-            type="button"
-            className={`pill-tab ${tab === 'branch' ? 'pill-tab-active' : ''}`}
-            onClick={() => setTab('branch')}
-          >
-            Sucursal y ticket
-          </button>
-          <button
-            type="button"
-            className={`pill-tab ${tab === 'cash' ? 'pill-tab-active' : ''}`}
-            onClick={() => setTab('cash')}
-          >
-            Multi-caja y sencillo
-          </button>
-          {canManageUsers && (
-            <>
-              <button
-                type="button"
-                className={`pill-tab ${tab === 'roles' ? 'pill-tab-active' : ''}`}
-                onClick={() => setTab('roles')}
-              >
-                <ShieldCheck size={13} /> Permisos por rol
-              </button>
-              <button
-                type="button"
-                className={`pill-tab ${tab === 'users' ? 'pill-tab-active' : ''}`}
-                onClick={() => setTab('users')}
-              >
-                Usuarios y topes
-              </button>
-            </>
-          )}
-        </div>
+        <PillTabs layoutId="settings-module-tabs" value={tab} onChange={setTab} options={tabOptions} />
       </div>
 
       {tab === 'branch' && (
-        <form onSubmit={handleSaveBranch} className="surface-card space-y-3 p-5">
-          <div className="grid gap-3 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-xs font-semibold">Nombre comercial *</label>
-              <input
-                required
-                className="field-input text-xs"
-                value={branchForm.name}
-                onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold">Razón social</label>
-              <input
-                className="field-input text-xs"
-                value={branchForm.legal_name}
-                onChange={(e) => setBranchForm({ ...branchForm, legal_name: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold">RUC / Identificación fiscal</label>
-              <input
-                className="field-input text-xs"
-                value={branchForm.tax_id}
-                onChange={(e) => setBranchForm({ ...branchForm, tax_id: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold">Teléfono para ticket</label>
-              <input
-                className="field-input text-xs"
-                value={branchForm.phone}
-                onChange={(e) => setBranchForm({ ...branchForm, phone: e.target.value })}
-              />
-            </div>
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold">Dirección física</label>
-              <input
-                className="field-input text-xs"
-                value={branchForm.address}
-                onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs font-semibold">Tasa de IVA predeterminada (%)</label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                className="field-input text-xs"
-                value={branchForm.default_tax_rate}
-                onChange={(e) => setBranchForm({ ...branchForm, default_tax_rate: Number(e.target.value) })}
-              />
-            </div>
-            <div className="flex items-end pb-2">
-              <label className="flex items-center gap-2 text-xs font-semibold">
+        <BentoCard largeRadius className="p-6">
+          <form onSubmit={handleSaveBranch} className="space-y-4">
+            <div className="grid gap-3.5 sm:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Nombre comercial *</label>
                 <input
-                  type="checkbox"
-                  checked={branchForm.allow_negative_stock}
-                  onChange={(e) => setBranchForm({ ...branchForm, allow_negative_stock: e.target.checked })}
+                  required
+                  className="field-input text-xs"
+                  value={branchForm.name}
+                  onChange={(e) => setBranchForm({ ...branchForm, name: e.target.value })}
                 />
-                Permitir facturar con inventario negativo
-              </label>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Razón social</label>
+                <input
+                  className="field-input text-xs"
+                  value={branchForm.legal_name}
+                  onChange={(e) => setBranchForm({ ...branchForm, legal_name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">RUC / Identificación fiscal</label>
+                <input
+                  className="field-input text-xs"
+                  value={branchForm.tax_id}
+                  onChange={(e) => setBranchForm({ ...branchForm, tax_id: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Teléfono para ticket</label>
+                <input
+                  className="field-input text-xs"
+                  value={branchForm.phone}
+                  onChange={(e) => setBranchForm({ ...branchForm, phone: e.target.value })}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold">Dirección física</label>
+                <input
+                  className="field-input text-xs"
+                  value={branchForm.address}
+                  onChange={(e) => setBranchForm({ ...branchForm, address: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Tasa de IVA predeterminada (%)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  className="field-input text-xs tabular-nums"
+                  value={branchForm.default_tax_rate}
+                  onChange={(e) => setBranchForm({ ...branchForm, default_tax_rate: Number(e.target.value) })}
+                />
+              </div>
+              <div className="flex items-end pb-2">
+                <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold">
+                  <input
+                    type="checkbox"
+                    checked={branchForm.allow_negative_stock}
+                    onChange={(e) => setBranchForm({ ...branchForm, allow_negative_stock: e.target.checked })}
+                  />
+                  Permitir facturar con inventario negativo
+                </label>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold">
+                  Política de cambios en pie de ticket térmico 80 mm (RF-18)
+                </label>
+                <textarea
+                  rows={2}
+                  className="field-input text-xs"
+                  value={branchForm.receipt_footer}
+                  onChange={(e) => setBranchForm({ ...branchForm, receipt_footer: e.target.value })}
+                />
+              </div>
             </div>
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold">
-                Política de cambios en pie de ticket térmico 80 mm (RF-18)
-              </label>
-              <textarea
-                rows={2}
-                className="field-input text-xs"
-                value={branchForm.receipt_footer}
-                onChange={(e) => setBranchForm({ ...branchForm, receipt_footer: e.target.value })}
-              />
-            </div>
-          </div>
 
-          <div className="flex justify-end">
-            <button type="submit" disabled={busy} className="btn btn-primary text-xs">
-              <Save size={14} /> Guardar configuración
-            </button>
-          </div>
-        </form>
+            <div className="flex justify-end">
+              <button type="submit" disabled={busy} className="btn btn-primary text-xs">
+                <Save size={14} /> Guardar configuración
+              </button>
+            </div>
+          </form>
+        </BentoCard>
       )}
 
       {tab === 'cash' && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <div className="surface-card space-y-3 p-5">
-            <h2 className="text-sm font-bold">Puntos de caja habilitados (RNF-13)</h2>
-            <div className="space-y-1.5 text-xs">
+          <BentoCard largeRadius className="space-y-4 p-5">
+            <div>
+              <h2 className="text-sm font-semibold">Puntos de caja habilitados (RNF-13)</h2>
+              <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                Cada estación opera con su propia gaveta CAJA 3 y sesión independiente.
+              </p>
+            </div>
+
+            <div className="space-y-2 text-xs">
               {ctx.registers.map((r) => (
                 <div
                   key={r.id}
-                  className="flex items-center justify-between rounded border px-3 py-2"
-                  style={{ borderColor: 'var(--divider)' }}
+                  className="flex items-center justify-between rounded-xl border px-3.5 py-2.5"
+                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
                 >
-                  <span className="font-bold">
+                  <span className="font-semibold">
                     {r.name} ({r.code})
                   </span>
-                  <span>CAJA 3 · Pin RJ11 #{r.drawer_pin}</span>
+                  <span className="status-pill">CAJA 3 · Pin RJ11 #{r.drawer_pin}</span>
                 </div>
               ))}
             </div>
 
-            <form onSubmit={handleAddRegister} className="grid grid-cols-12 gap-2 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
+            <form
+              onSubmit={handleAddRegister}
+              className="grid grid-cols-12 gap-2 border-t pt-4 text-xs"
+              style={{ borderColor: 'var(--divider)' }}
+            >
               <input
                 required
                 className="field-input col-span-5 text-xs"
@@ -318,23 +312,29 @@ export function SettingsPage() {
                 <Plus size={14} />
               </button>
             </form>
-          </div>
+          </BentoCard>
 
-          <div className="surface-card space-y-3 p-5">
-            <h2 className="text-sm font-semibold">Umbral mínimo de sencillo en gaveta</h2>
-            <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-              Si las piezas caen debajo de este mínimo, el POS muestra una alerta visual de reposición.
-            </p>
-            <div className="space-y-1.5 text-xs">
+          <BentoCard largeRadius className="space-y-3.5 p-5">
+            <div>
+              <h2 className="text-sm font-semibold">Umbral mínimo de sencillo en gaveta (RF-13)</h2>
+              <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                Si las piezas caen debajo de este mínimo, el POS muestra una alerta visual de reposición.
+              </p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 text-xs">
               {ctx.denominations.map((d) => (
-                <div key={d.value} className="flex items-center justify-between gap-2">
-                  <span className="font-bold">{d.label}</span>
+                <div
+                  key={d.value}
+                  className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
+                  style={{ borderColor: 'var(--border)' }}
+                >
+                  <span className="font-semibold tabular-nums">{d.label}</span>
                   <input
                     type="number"
                     min={0}
                     step={1}
                     aria-label={`Umbral mínimo para ${d.label}`}
-                    className="field-input h-8 w-24 text-right text-xs"
+                    className="field-input h-8 w-20 text-right text-xs tabular-nums"
                     defaultValue={d.low_threshold}
                     onBlur={async (e) => {
                       await updateDenominationThreshold(d.value, Number(e.target.value));
@@ -345,126 +345,132 @@ export function SettingsPage() {
                 </div>
               ))}
             </div>
-          </div>
+          </BentoCard>
         </div>
       )}
 
       {tab === 'roles' && canManageUsers && (
-        <div className="surface-card overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr className="text-left">
-                <th>Permiso operativo</th>
-                <th className="text-center">Administrador</th>
-                <th className="text-center">Cajero</th>
-                <th className="text-center">Bodeguero</th>
-              </tr>
-            </thead>
-            <tbody>
-              {PERMISSION_MATRIX.map((p) => (
-                <tr key={p.key}>
-                  <td className="p-2.5 font-semibold">{p.label}</td>
-                  <td className="p-2.5 text-center">Siempre</td>
-                  <td className="p-2.5 text-center">
-                    <input
-                      type="checkbox"
-                      aria-label={`${p.label} para Cajero`}
-                      checked={rolePerms.cashier.includes(p.key)}
-                      onChange={(e) => void handleTogglePerm('cashier', p.key, e.target.checked)}
-                    />
-                  </td>
-                  <td className="p-2.5 text-center">
-                    <input
-                      type="checkbox"
-                      aria-label={`${p.label} para Bodeguero`}
-                      checked={rolePerms.warehouse.includes(p.key)}
-                      onChange={(e) => void handleTogglePerm('warehouse', p.key, e.target.checked)}
-                    />
-                  </td>
+        <BentoCard largeRadius className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr className="text-left">
+                  <th>Permiso operativo</th>
+                  <th className="text-center">Administrador</th>
+                  <th className="text-center">Cajero</th>
+                  <th className="text-center">Bodeguero</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {PERMISSION_MATRIX.map((p) => (
+                  <tr key={p.key}>
+                    <td className="font-semibold">{p.label}</td>
+                    <td className="text-center">
+                      <span className="status-pill">Siempre</span>
+                    </td>
+                    <td className="text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`${p.label} para Cajero`}
+                        checked={rolePerms.cashier.includes(p.key)}
+                        onChange={(e) => void handleTogglePerm('cashier', p.key, e.target.checked)}
+                      />
+                    </td>
+                    <td className="text-center">
+                      <input
+                        type="checkbox"
+                        aria-label={`${p.label} para Bodeguero`}
+                        checked={rolePerms.warehouse.includes(p.key)}
+                        onChange={(e) => void handleTogglePerm('warehouse', p.key, e.target.checked)}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </BentoCard>
       )}
 
       {tab === 'users' && canManageUsers && (
-        <div className="surface-card overflow-x-auto">
-          <table className="data-table">
-            <thead>
-              <tr className="text-left">
-                <th>Operador</th>
-                <th>Rol</th>
-                <th className="text-right">Tope descuento (%)</th>
-                <th className="text-center">Activo</th>
-              </tr>
-            </thead>
-            <tbody>
-              {profiles.map((pr) => (
-                <tr key={pr.id}>
-                  <td className="p-2.5 font-bold">{pr.full_name}</td>
-                  <td className="p-2.5">
-                    <select
-                      className="field-input h-8 w-36 py-1 text-xs"
-                      value={pr.role}
-                      onChange={async (e) => {
-                        await updateUserProfile(pr.id, {
-                          full_name: pr.full_name,
-                          role: e.target.value as AppRole,
-                          active: pr.active,
-                          max_discount_pct: pr.max_discount_pct,
-                        });
-                        await loadUsers();
-                        await refreshAll();
-                      }}
-                    >
-                      <option value="admin">Administrador</option>
-                      <option value="cashier">Cajero</option>
-                      <option value="warehouse">Bodeguero</option>
-                    </select>
-                  </td>
-                  <td className="p-2.5 text-right">
-                    <input
-                      type="number"
-                      min={0}
-                      max={100}
-                      step="0.5"
-                      className="field-input ml-auto h-8 w-24 text-right text-xs"
-                      defaultValue={pr.max_discount_pct}
-                      onBlur={async (e) => {
-                        await updateUserProfile(pr.id, {
-                          full_name: pr.full_name,
-                          role: pr.role,
-                          active: pr.active,
-                          max_discount_pct: Number(e.target.value),
-                        });
-                        await loadUsers();
-                        await refreshAll();
-                        notify(`Tope de descuento actualizado para ${pr.full_name}.`, 'info');
-                      }}
-                    />
-                  </td>
-                  <td className="p-2.5 text-center">
-                    <input
-                      type="checkbox"
-                      checked={pr.active}
-                      onChange={async (e) => {
-                        await updateUserProfile(pr.id, {
-                          full_name: pr.full_name,
-                          role: pr.role,
-                          active: e.target.checked,
-                          max_discount_pct: pr.max_discount_pct,
-                        });
-                        await loadUsers();
-                      }}
-                    />
-                  </td>
+        <BentoCard largeRadius className="overflow-hidden">
+          <div className="overflow-x-auto">
+            <table className="data-table">
+              <thead>
+                <tr className="text-left">
+                  <th>Operador</th>
+                  <th>Rol</th>
+                  <th className="text-right">Tope descuento (%)</th>
+                  <th className="text-center">Activo</th>
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
+              </thead>
+              <tbody>
+                {profiles.map((pr) => (
+                  <tr key={pr.id}>
+                    <td className="font-semibold">{pr.full_name}</td>
+                    <td>
+                      <select
+                        className="field-input h-8 w-36 py-1 text-xs"
+                        value={pr.role}
+                        onChange={async (e) => {
+                          await updateUserProfile(pr.id, {
+                            full_name: pr.full_name,
+                            role: e.target.value as AppRole,
+                            active: pr.active,
+                            max_discount_pct: pr.max_discount_pct,
+                          });
+                          await loadUsers();
+                          await refreshAll();
+                        }}
+                      >
+                        <option value="admin">Administrador</option>
+                        <option value="cashier">Cajero</option>
+                        <option value="warehouse">Bodeguero</option>
+                      </select>
+                    </td>
+                    <td className="text-right">
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step="0.5"
+                        className="field-input ml-auto h-8 w-24 text-right text-xs tabular-nums"
+                        defaultValue={pr.max_discount_pct}
+                        onBlur={async (e) => {
+                          await updateUserProfile(pr.id, {
+                            full_name: pr.full_name,
+                            role: pr.role,
+                            active: pr.active,
+                            max_discount_pct: Number(e.target.value),
+                          });
+                          await loadUsers();
+                          await refreshAll();
+                          notify(`Tope de descuento actualizado para ${pr.full_name}.`, 'info');
+                        }}
+                      />
+                    </td>
+                    <td className="text-center">
+                      <input
+                        type="checkbox"
+                        checked={pr.active}
+                        onChange={async (e) => {
+                          await updateUserProfile(pr.id, {
+                            full_name: pr.full_name,
+                            role: pr.role,
+                            active: e.target.checked,
+                            max_discount_pct: pr.max_discount_pct,
+                          });
+                          await loadUsers();
+                        }}
+                      />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </BentoCard>
       )}
-    </div>
+    </BentoGrid>
   );
 }

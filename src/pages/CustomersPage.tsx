@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Banknote, Download, Edit3, FileText, Plus, Search, X } from 'lucide-react';
+import { Banknote, CreditCard, Download, Edit3, FileText, Plus, Search, Users, Wallet, X } from 'lucide-react';
+import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
+import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { useApp } from '@/context/AppContext';
 import { breakdownTotal, mergeBreakdown, planChange } from '@/lib/coinChange';
@@ -65,6 +67,16 @@ export function CustomersPage() {
         (c.phone ?? '').toLowerCase().includes(q),
     );
   }, [customers, query]);
+
+  const portfolioStats = useMemo(() => {
+    const totalReceivable = customers.reduce((acc, c) => acc + c.balance, 0);
+    const totalLimit = customers.reduce((acc, c) => acc + c.credit_limit, 0);
+    const totalAvailable = customers.reduce((acc, c) => acc + Math.max(0, c.credit_limit - c.balance), 0);
+    const totalStoreCredit = customers.reduce((acc, c) => acc + c.store_credit, 0);
+    const activeDebtors = customers.filter((c) => c.balance > 0).length;
+    const utilizationPct = totalLimit > 0 ? Math.min(100, Math.round((totalReceivable / totalLimit) * 100)) : 0;
+    return { totalReceivable, totalLimit, totalAvailable, totalStoreCredit, activeDebtors, utilizationPct };
+  }, [customers]);
 
   const loadStatement = useCallback(
     async (customer: CustomerRow) => {
@@ -157,7 +169,6 @@ export function CustomersPage() {
       setPayModalOpen(false);
       await Promise.all([refreshCustomers(), refreshSession(), loadStatement(res.customer)]);
 
-      // Emitir recibo formal de abono en PDF (RF-33)
       exportToPdf({
         filename: `recibo-abono-${res.customer.name.replace(/\s+/g, '-')}-${res.payment.id.slice(0, 6)}`,
         title: 'Recibo Oficial de Abono a Cuenta',
@@ -197,16 +208,16 @@ export function CustomersPage() {
   const today = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-5 p-5">
+    <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold">Clientes, Crédito y Estado de Cuenta</h1>
+          <h1 className="text-xl font-semibold tracking-tight">Clientes, Crédito y Estado de Cuenta</h1>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Límites y plazos de crédito con bloqueo por mora, abonos parciales/totales y estado de cuenta
+            Límites y plazos de crédito con bloqueo por mora, abonos parciales/totales y recibos formales en PDF
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <div className="relative w-60">
             <Search
               size={15}
@@ -242,91 +253,191 @@ export function CustomersPage() {
         </div>
       </div>
 
+      {/* Franja ejecutiva Bento de 4 tarjetas */}
+      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+        <BentoCard hero className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs">
+            <span className="font-medium" style={{ color: 'var(--hero-muted)' }}>
+              Cartera total por cobrar
+            </span>
+            <Wallet size={15} style={{ color: 'var(--hero-muted)' }} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={portfolioStats.totalReceivable} format="currency" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
+            {portfolioStats.activeDebtors} cuenta(s) con saldo activo
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Cupo total disponible</span>
+            <CreditCard size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={portfolioStats.totalAvailable} format="currency" />
+          </div>
+          <div className="mt-2.5 space-y-1">
+            <div
+              className="h-1.5 w-full overflow-hidden rounded-full"
+              style={{ backgroundColor: 'var(--surface-muted)' }}
+            >
+              <div
+                className="h-full rounded-full transition-all"
+                style={{
+                  width: `${portfolioStats.utilizationPct}%`,
+                  backgroundColor:
+                    portfolioStats.utilizationPct > 80 ? 'var(--brand-amber)' : 'var(--brand-blue)',
+                }}
+              />
+            </div>
+            <div className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+              Uso de línea: {portfolioStats.utilizationPct}% de {formatMoney(portfolioStats.totalLimit)}
+            </div>
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Notas de crédito a favor</span>
+            <Banknote size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={portfolioStats.totalStoreCredit} format="currency" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            Redimibles en mostrador POS
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+            <span>Directorio de clientes</span>
+            <Users size={15} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight">
+            <AnimatedCounter value={customers.length} format="integer" />
+          </div>
+          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            Contratistas, maestros de obra y frecuentes
+          </div>
+        </BentoCard>
+      </div>
+
       <div className="grid gap-4 lg:grid-cols-12">
-        <div className="surface-card overflow-x-auto lg:col-span-7">
+        <BentoCard largeRadius className="overflow-hidden lg:col-span-7">
           {filtered.length === 0 ? (
-            <div className="p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
+            <div className="p-8 text-center text-xs" style={{ color: 'var(--ink-muted)' }}>
               No hay clientes registrados. Cree contratistas o clientes frecuentes para habilitar crédito o notas de crédito.
             </div>
           ) : (
-            <table className="data-table">
-              <thead>
-                <tr className="text-left">
-                  <th>Cliente</th>
-                  <th className="text-right">Cupo / Plazo</th>
-                  <th className="text-right">Deuda actual</th>
-                  <th className="text-right">Nota crédito</th>
-                  <th className="text-right">Acciones</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((c) => (
-                  <tr
-                    key={c.id}
-                    style={{
-                      backgroundColor: selectedCustomer?.id === c.id ? 'var(--surface-muted)' : undefined,
-                    }}
-                  >
-                    <td className="p-2.5">
-                      <div className="font-bold">{c.name}</div>
-                      <div style={{ color: 'var(--ink-muted)' }}>
-                        {[c.tax_id, c.phone].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
-                      </div>
-                    </td>
-                    <td className="p-2.5 text-right">
-                      <div>{formatMoney(c.credit_limit)}</div>
-                      <div style={{ color: 'var(--ink-muted)' }}>{c.credit_days} días</div>
-                    </td>
-                    <td className="p-2.5 text-right font-bold">{formatMoney(c.balance)}</td>
-                    <td className="p-2.5 text-right">{c.store_credit > 0 ? formatMoney(c.store_credit) : '-'}</td>
-                    <td className="p-2.5 text-right">
-                      <div className="inline-flex gap-1">
-                        <button
-                          type="button"
-                          className="btn py-1 px-2 text-xs"
-                          onClick={() => void loadStatement(c)}
-                        >
-                          <FileText size={13} /> Cuenta
-                        </button>
-                        <button
-                          type="button"
-                          className="btn py-1 px-2 text-xs"
-                          onClick={() => {
-                            setForm(c);
-                            setFormOpen(true);
-                          }}
-                        >
-                          <Edit3 size={13} />
-                        </button>
-                      </div>
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="data-table">
+                <thead>
+                  <tr className="text-left">
+                    <th>Cliente</th>
+                    <th className="text-right">Cupo / Plazo</th>
+                    <th className="text-right">Deuda actual</th>
+                    <th className="text-right">Nota crédito</th>
+                    <th className="text-right">Acciones</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {filtered.map((c) => (
+                    <tr
+                      key={c.id}
+                      style={{
+                        backgroundColor: selectedCustomer?.id === c.id ? 'var(--surface-muted)' : undefined,
+                      }}
+                    >
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => void loadStatement(c)}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold hover:underline"
+                          style={{ color: 'var(--ink)' }}
+                        >
+                          {c.name}
+                        </button>
+                        <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                          {[c.tax_id, c.phone].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
+                        </div>
+                      </td>
+                      <td className="text-right tabular-nums">
+                        <div className="font-medium">{formatMoney(c.credit_limit)}</div>
+                        <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                          {c.credit_days} días
+                        </div>
+                      </td>
+                      <td
+                        className="text-right font-bold tabular-nums"
+                        style={{ color: c.balance > 0 ? 'var(--warn-ink)' : 'var(--ink)' }}
+                      >
+                        {formatMoney(c.balance)}
+                      </td>
+                      <td
+                        className="text-right font-medium tabular-nums"
+                        style={{ color: c.store_credit > 0 ? 'var(--ok-ink)' : 'var(--ink-muted)' }}
+                      >
+                        {c.store_credit > 0 ? formatMoney(c.store_credit) : '-'}
+                      </td>
+                      <td className="text-right">
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            type="button"
+                            className="btn min-h-0 px-2.5 py-1 text-xs"
+                            onClick={() => void loadStatement(c)}
+                          >
+                            <FileText size={13} /> Cuenta
+                          </button>
+                          <button
+                            type="button"
+                            className="btn min-h-0 px-2 py-1 text-xs"
+                            onClick={() => {
+                              setForm(c);
+                              setFormOpen(true);
+                            }}
+                          >
+                            <Edit3 size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
-        </div>
+        </BentoCard>
 
         <div className="lg:col-span-5">
           {!selectedCustomer ? (
-            <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
-              Seleccione un cliente para consultar su estado de cuenta, facturas vencidas y registrar abonos.
-            </div>
+            <BentoCard largeRadius className="flex h-full min-h-56 items-center justify-center p-6 text-center text-xs">
+              <span style={{ color: 'var(--ink-muted)' }}>
+                Seleccione un cliente en la tabla para consultar su estado de cuenta, facturas por vencer y registrar abonos.
+              </span>
+            </BentoCard>
           ) : (
-            <div className="surface-card space-y-3 p-5">
-              <div className="flex flex-wrap items-start justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
+            <BentoCard largeRadius className="space-y-4 p-5">
+              <div
+                className="flex flex-wrap items-start justify-between gap-2 border-b pb-3"
+                style={{ borderColor: 'var(--divider)' }}
+              >
                 <div>
-                  <h2 className="text-base font-bold">{selectedCustomer.name}</h2>
-                  <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                  <h2 className="text-base font-semibold">{selectedCustomer.name}</h2>
+                  <p className="text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                     Cupo disponible:{' '}
-                    <strong>{formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}</strong> de{' '}
-                    {formatMoney(selectedCustomer.credit_limit)}
+                    <strong style={{ color: 'var(--ok-ink)' }}>
+                      {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
+                    </strong>{' '}
+                    de {formatMoney(selectedCustomer.credit_limit)}
                   </p>
                 </div>
                 <div className="flex gap-1.5">
                   <button
                     type="button"
-                    className="btn py-1 text-xs"
+                    className="btn min-h-0 px-2.5 py-1.5 text-xs"
                     disabled={statementSales.length === 0}
                     onClick={() =>
                       exportToXlsx(`estado-cuenta-${selectedCustomer.name}`, 'EstadoCuenta', statementCols, statementSales)
@@ -337,7 +448,7 @@ export function CustomersPage() {
                   {selectedCustomer.balance > 0 && (
                     <button
                       type="button"
-                      className="btn btn-primary py-1 text-xs"
+                      className="btn btn-charge min-h-0 px-3 py-1.5 text-xs"
                       onClick={() => {
                         setPaySaleId('');
                         setPayAmount(selectedCustomer.balance);
@@ -354,36 +465,41 @@ export function CustomersPage() {
               </div>
 
               {loadingStatement ? (
-                <p className="text-xs">Cargando estado de cuenta...</p>
+                <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                  Cargando estado de cuenta...
+                </p>
               ) : (
                 <>
                   <div>
-                    <div className="mb-1 text-xs font-bold">Facturas al crédito</div>
+                    <div className="mb-1.5 text-xs font-semibold">Facturas al crédito ({statementSales.length})</div>
                     {statementSales.length === 0 ? (
                       <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                         Este cliente no registra facturas al crédito.
                       </p>
                     ) : (
-                      <div className="max-h-56 overflow-y-auto">
-                        <table className="w-full border-collapse text-xs">
+                      <div className="max-h-56 overflow-y-auto rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+                        <table className="data-table">
                           <thead>
-                            <tr className="border-b text-left" style={{ borderColor: 'var(--divider)' }}>
-                              <th className="py-1">Folio</th>
-                              <th className="py-1">Vence</th>
-                              <th className="py-1 text-right">Pendiente</th>
+                            <tr className="text-left">
+                              <th>Folio</th>
+                              <th>Vence</th>
+                              <th className="text-right">Pendiente</th>
                             </tr>
                           </thead>
-                          <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                          <tbody>
                             {statementSales.map((s) => {
                               const overdue = s.balance_due > 0 && s.due_date && s.due_date < today;
                               return (
                                 <tr key={s.id}>
-                                  <td className="py-1.5 font-bold">#{String(s.folio).padStart(6, '0')}</td>
-                                  <td className="py-1.5" style={{ color: overdue ? 'var(--danger-ink)' : undefined }}>
+                                  <td className="font-semibold tabular-nums">#{String(s.folio).padStart(6, '0')}</td>
+                                  <td
+                                    className="tabular-nums"
+                                    style={{ color: overdue ? 'var(--danger-ink)' : undefined }}
+                                  >
                                     {s.due_date ?? '-'}
-                                    {overdue ? ' (Vencida)' : ''}
+                                    {overdue ? ' · Vencida' : ''}
                                   </td>
-                                  <td className="py-1.5 text-right font-semibold">{formatMoney(s.balance_due)}</td>
+                                  <td className="text-right font-bold tabular-nums">{formatMoney(s.balance_due)}</td>
                                 </tr>
                               );
                             })}
@@ -394,23 +510,25 @@ export function CustomersPage() {
                   </div>
 
                   <div>
-                    <div className="mb-1 text-xs font-bold">Abonos recibidos ({statementPayments.length})</div>
+                    <div className="mb-1.5 text-xs font-semibold">Abonos recibidos ({statementPayments.length})</div>
                     {statementPayments.length === 0 ? (
                       <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                         Sin abonos registrados aún.
                       </p>
                     ) : (
-                      <div className="max-h-40 space-y-1 overflow-y-auto text-xs">
+                      <div className="max-h-40 space-y-1.5 overflow-y-auto text-xs">
                         {statementPayments.map((p) => (
                           <div
                             key={p.id}
-                            className="flex justify-between rounded border px-2 py-1"
-                            style={{ borderColor: 'var(--divider)' }}
+                            className="flex justify-between rounded-xl border px-3 py-2 tabular-nums"
+                            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
                           >
                             <span>
                               {new Date(p.created_at).toLocaleDateString('es-NI')} · {p.method.toUpperCase()}
                             </span>
-                            <span className="font-bold">{formatMoney(p.amount)}</span>
+                            <span className="font-bold" style={{ color: 'var(--ok-ink)' }}>
+                              {formatMoney(p.amount)}
+                            </span>
                           </div>
                         ))}
                       </div>
@@ -418,7 +536,7 @@ export function CustomersPage() {
                   </div>
                 </>
               )}
-            </div>
+            </BentoCard>
           )}
         </div>
       </div>
@@ -431,10 +549,10 @@ export function CustomersPage() {
           aria-modal="true"
           aria-label="Formulario de cliente"
         >
-          <form onSubmit={handleSaveCustomer} className="modal-panel w-full max-w-lg space-y-3 p-5">
-            <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
-              <h2 className="text-base font-bold">{form.id ? 'Editar cliente' : 'Registrar cliente'}</h2>
-              <button type="button" className="btn" onClick={() => setFormOpen(false)} aria-label="Cerrar">
+          <form onSubmit={handleSaveCustomer} className="modal-panel w-full max-w-lg space-y-3.5 p-5">
+            <div className="flex items-center justify-between border-b pb-2.5" style={{ borderColor: 'var(--divider)' }}>
+              <h2 className="text-base font-semibold">{form.id ? 'Editar cliente' : 'Registrar cliente'}</h2>
+              <button type="button" className="btn min-h-0 p-2" onClick={() => setFormOpen(false)} aria-label="Cerrar">
                 <X size={16} />
               </button>
             </div>
@@ -523,19 +641,19 @@ export function CustomersPage() {
             onSubmit={handleRegisterPayment}
             className="modal-panel flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--divider)' }}>
+            <div className="flex items-center justify-between border-b px-5 py-3.5" style={{ borderColor: 'var(--divider)' }}>
               <div>
-                <h2 className="text-base font-bold">Registrar abono · {selectedCustomer.name}</h2>
-                <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                <h2 className="text-base font-semibold">Registrar abono · {selectedCustomer.name}</h2>
+                <p className="text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                   Saldo pendiente actual: {formatMoney(selectedCustomer.balance)}
                 </p>
               </div>
-              <button type="button" className="btn" onClick={() => setPayModalOpen(false)} aria-label="Cerrar">
+              <button type="button" className="btn min-h-0 p-2" onClick={() => setPayModalOpen(false)} aria-label="Cerrar">
                 <X size={16} />
               </button>
             </div>
 
-            <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+            <div className="flex-1 space-y-3.5 overflow-y-auto p-5 text-xs">
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block font-semibold">Aplicar a</label>
@@ -558,7 +676,7 @@ export function CustomersPage() {
                     min={0.01}
                     max={selectedCustomer.balance}
                     step="0.01"
-                    className="field-input text-xs"
+                    className="field-input text-xs tabular-nums"
                     value={payAmount}
                     onChange={(e) => setPayAmount(Number(e.target.value))}
                   />
@@ -588,7 +706,7 @@ export function CustomersPage() {
 
               {payMethod === 'cash' && (
                 <div className="space-y-2">
-                  <div className="font-bold">Billetes y monedas recibidas</div>
+                  <div className="font-semibold">Billetes y monedas recibidas</div>
                   <DenominationGrid
                     denominations={denominations}
                     counts={payCounts}
@@ -597,7 +715,7 @@ export function CustomersPage() {
                     compact
                   />
                   {changeNeeded > 0 && (
-                    <div className="rounded border p-2" style={{ borderColor: 'var(--divider)' }}>
+                    <div className="rounded-xl border p-2.5 tabular-nums" style={{ borderColor: 'var(--divider)' }}>
                       Vuelto a entregar: <strong>{formatMoney(changeNeeded)}</strong>
                       {changePlan.exact
                         ? ` (${changePlan.exact.breakdown.map((b) => `${b.qty}×C$${b.value}`).join(' + ')})`
@@ -608,17 +726,17 @@ export function CustomersPage() {
               )}
             </div>
 
-            <div className="flex justify-end gap-2 border-t px-4 py-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
-              <button type="button" className="btn" onClick={() => setPayModalOpen(false)}>
+            <div className="flex justify-end gap-2 border-t px-5 py-3.5 text-xs" style={{ borderColor: 'var(--divider)' }}>
+              <button type="button" className="btn text-xs" onClick={() => setPayModalOpen(false)}>
                 Cancelar
               </button>
-              <button type="submit" disabled={busy} className="btn btn-primary">
+              <button type="submit" disabled={busy} className="btn btn-primary text-xs">
                 {busy ? 'Registrando...' : 'Confirmar abono y emitir recibo PDF'}
               </button>
             </div>
           </form>
         </div>
       )}
-    </div>
+    </BentoGrid>
   );
 }
