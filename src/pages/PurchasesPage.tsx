@@ -137,29 +137,33 @@ export function PurchasesPage() {
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-7xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Compras, Conversión Mayorista y Proveedores</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Conversión caja/saco/rollo a unidad detalle (RF-26), costo promedio ponderado y alertas de margen (RF-27)
+          <h1 className="text-xl font-semibold">Compras y Proveedores</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Conversión caja/saco/rollo a unidad detalle, costo promedio ponderado y alertas de margen
           </p>
         </div>
 
-        <div className="flex gap-2">
-          <button type="button" className={`btn text-xs ${tab === 'new' ? 'btn-primary' : ''}`} onClick={() => setTab('new')}>
-            <Truck size={14} /> Registrar compra
+        <div className="pill-track">
+          <button
+            type="button"
+            className={`pill-tab ${tab === 'new' ? 'pill-tab-active' : ''}`}
+            onClick={() => setTab('new')}
+          >
+            <Truck size={13} /> Registrar compra
           </button>
           <button
             type="button"
-            className={`btn text-xs ${tab === 'history' ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === 'history' ? 'pill-tab-active' : ''}`}
             onClick={() => setTab('history')}
           >
             Historial ({purchases.length})
           </button>
           <button
             type="button"
-            className={`btn text-xs ${tab === 'suppliers' ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === 'suppliers' ? 'pill-tab-active' : ''}`}
             onClick={() => setTab('suppliers')}
           >
             Proveedores ({catalog.suppliers.length})
@@ -202,11 +206,7 @@ export function PurchasesPage() {
       )}
 
       {tab === 'new' && (
-        <form
-          onSubmit={handleSubmitPurchase}
-          className="space-y-4 rounded border p-4"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-        >
+        <form onSubmit={handleSubmitPurchase} className="surface-card space-y-4 p-5">
           <div className="grid gap-3 sm:grid-cols-4">
             <div>
               <label className="mb-1 block text-xs font-semibold">Proveedor</label>

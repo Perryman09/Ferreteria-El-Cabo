@@ -141,26 +141,26 @@ export function SettingsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-6xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Configuración, Multi-Caja y Permisos Granulares (RF-34)</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <h1 className="text-xl font-semibold">Configuración, Multi-Caja y Roles</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Sucursal, pie térmico 80 mm, puntos de caja, umbrales de sencillo y matriz de permisos por rol
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="pill-track">
           <button
             type="button"
-            className={`btn text-xs ${tab === 'branch' ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === 'branch' ? 'pill-tab-active' : ''}`}
             onClick={() => setTab('branch')}
           >
             Sucursal y ticket
           </button>
           <button
             type="button"
-            className={`btn text-xs ${tab === 'cash' ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === 'cash' ? 'pill-tab-active' : ''}`}
             onClick={() => setTab('cash')}
           >
             Multi-caja y sencillo
@@ -169,14 +169,14 @@ export function SettingsPage() {
             <>
               <button
                 type="button"
-                className={`btn text-xs ${tab === 'roles' ? 'btn-primary' : ''}`}
+                className={`pill-tab ${tab === 'roles' ? 'pill-tab-active' : ''}`}
                 onClick={() => setTab('roles')}
               >
-                <ShieldCheck size={14} /> Permisos por rol
+                <ShieldCheck size={13} /> Permisos por rol
               </button>
               <button
                 type="button"
-                className={`btn text-xs ${tab === 'users' ? 'btn-primary' : ''}`}
+                className={`pill-tab ${tab === 'users' ? 'pill-tab-active' : ''}`}
                 onClick={() => setTab('users')}
               >
                 Usuarios y topes
@@ -187,11 +187,7 @@ export function SettingsPage() {
       </div>
 
       {tab === 'branch' && (
-        <form
-          onSubmit={handleSaveBranch}
-          className="space-y-3 rounded border p-4"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-        >
+        <form onSubmit={handleSaveBranch} className="surface-card space-y-3 p-5">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-xs font-semibold">Nombre comercial *</label>
@@ -278,7 +274,7 @@ export function SettingsPage() {
 
       {tab === 'cash' && (
         <div className="grid gap-4 lg:grid-cols-2">
-          <div className="space-y-3 rounded border p-4" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+          <div className="surface-card space-y-3 p-5">
             <h2 className="text-sm font-bold">Puntos de caja habilitados (RNF-13)</h2>
             <div className="space-y-1.5 text-xs">
               {ctx.registers.map((r) => (
@@ -324,8 +320,8 @@ export function SettingsPage() {
             </form>
           </div>
 
-          <div className="space-y-3 rounded border p-4" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-            <h2 className="text-sm font-bold">Umbral mínimo de sencillo en gaveta (RF-13)</h2>
+          <div className="surface-card space-y-3 p-5">
+            <h2 className="text-sm font-semibold">Umbral mínimo de sencillo en gaveta</h2>
             <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
               Si las piezas caen debajo de este mínimo, el POS muestra una alerta visual de reposición.
             </p>
@@ -354,17 +350,17 @@ export function SettingsPage() {
       )}
 
       {tab === 'roles' && canManageUsers && (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          <table className="w-full border-collapse text-xs">
+        <div className="surface-card overflow-x-auto">
+          <table className="data-table">
             <thead>
-              <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                <th className="p-2.5">Permiso operativo (RF-34)</th>
-                <th className="p-2.5 text-center">Administrador</th>
-                <th className="p-2.5 text-center">Cajero</th>
-                <th className="p-2.5 text-center">Bodeguero</th>
+              <tr className="text-left">
+                <th>Permiso operativo</th>
+                <th className="text-center">Administrador</th>
+                <th className="text-center">Cajero</th>
+                <th className="text-center">Bodeguero</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+            <tbody>
               {PERMISSION_MATRIX.map((p) => (
                 <tr key={p.key}>
                   <td className="p-2.5 font-semibold">{p.label}</td>
@@ -393,17 +389,17 @@ export function SettingsPage() {
       )}
 
       {tab === 'users' && canManageUsers && (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          <table className="w-full border-collapse text-xs">
+        <div className="surface-card overflow-x-auto">
+          <table className="data-table">
             <thead>
-              <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                <th className="p-2.5">Operador</th>
-                <th className="p-2.5">Rol</th>
-                <th className="p-2.5 text-right">Tope descuento (%)</th>
-                <th className="p-2.5 text-center">Activo</th>
+              <tr className="text-left">
+                <th>Operador</th>
+                <th>Rol</th>
+                <th className="text-right">Tope descuento (%)</th>
+                <th className="text-center">Activo</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+            <tbody>
               {profiles.map((pr) => (
                 <tr key={pr.id}>
                   <td className="p-2.5 font-bold">{pr.full_name}</td>

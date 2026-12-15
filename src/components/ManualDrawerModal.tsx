@@ -63,17 +63,12 @@ export function ManualDrawerModal({
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+      className="no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Apertura manual auditada de gaveta CAJA 3"
     >
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-md rounded border p-4"
-        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-      >
+      <form onSubmit={handleSubmit} className="modal-panel w-full max-w-md p-5">
         <div className="mb-3 flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
           <div className="flex items-center gap-2">
             <LockOpen size={18} />

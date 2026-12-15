@@ -91,11 +91,11 @@ export function ProductsPage() {
   };
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-7xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Catálogo de Productos, Precios y Presentaciones</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <h1 className="text-xl font-semibold">Catálogo de Productos</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
             {filteredItems.length} artículo(s) · Búsqueda por sinónimos y medidas normalizadas · Venta directa al POS
           </p>
         </div>
@@ -153,11 +153,11 @@ export function ProductsPage() {
         <div className="relative sm:col-span-2">
           <Search
             size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
-            style={{ color: 'var(--ink-muted)' }}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+            style={{ color: 'var(--ink-subtle)' }}
           />
           <input
-            className="field-input pl-8 text-xs"
+            className="field-input pl-9 text-xs"
             placeholder='Buscar nombre, SKU, código, jerga o medida (1/2", 12 mm)...'
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -213,7 +213,7 @@ export function ProductsPage() {
       </div>
 
       {filteredItems.length === 0 ? (
-        <div className="rounded border p-6 text-center" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-8 text-center">
           <p className="text-sm font-bold">No hay productos que mostrar</p>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
             {catalog.products.length === 0
@@ -251,19 +251,19 @@ export function ProductsPage() {
           )}
         </div>
       ) : (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          <table className="w-full border-collapse text-xs">
+        <div className="surface-card overflow-x-auto">
+          <table className="data-table">
             <thead>
-              <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                <th className="p-2.5">Artículo / Taxonomía</th>
-                <th className="p-2.5">Códigos y ubicación</th>
-                <th className="p-2.5 text-right">Existencia</th>
-                {canViewCost && <th className="p-2.5 text-right">Costo / Margen</th>}
-                <th className="p-2.5 text-right">Precio público</th>
-                <th className="p-2.5 text-right">Acciones</th>
+              <tr className="text-left">
+                <th>Artículo / Taxonomía</th>
+                <th>Códigos y ubicación</th>
+                <th className="text-right">Existencia</th>
+                {canViewCost && <th className="text-right">Costo / Margen</th>}
+                <th className="text-right">Precio público</th>
+                <th className="text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+            <tbody>
               {filteredItems.map((item) => {
                 const p = item.product;
                 const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);

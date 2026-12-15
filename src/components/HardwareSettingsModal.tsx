@@ -83,16 +83,12 @@ export function HardwareSettingsModal({ open, onClose }: HardwareSettingsModalPr
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+      className="no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Configuración de periféricos 3nStar y CAJA 3"
     >
-      <div
-        className="w-full max-w-lg rounded border p-4"
-        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-      >
+      <div className="modal-panel w-full max-w-lg p-5">
         <div className="mb-3 flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
           <div className="flex items-center gap-2">
             <Cpu size={18} />

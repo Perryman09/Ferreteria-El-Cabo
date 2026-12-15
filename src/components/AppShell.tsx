@@ -1,10 +1,12 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   BarChart3,
   Boxes,
   Cpu,
   FileText,
+  Hammer,
   History,
   LockOpen,
   LogOut,
@@ -49,9 +51,9 @@ const NAV_ITEMS: NavEntry[] = [
   { to: '/inventory', label: 'Inventario y Kardex', icon: Boxes },
   { to: '/purchases', label: 'Compras y Proveedores', icon: Truck, permission: 'purchases.manage' },
   { to: '/customers', label: 'Clientes y Crédito', icon: Users, permission: 'customers.manage' },
-  { to: '/quotes', label: 'Cotizaciones / Proformas', icon: FileText, permission: 'quotes.manage' },
+  { to: '/quotes', label: 'Cotizaciones', icon: FileText, permission: 'quotes.manage' },
   { to: '/reports', label: 'Reportes Financieros', icon: BarChart3, permission: 'reports.view' },
-  { to: '/audit', label: 'Seguridad y Auditoría', icon: ShieldAlert, permission: 'audit.view' },
+  { to: '/audit', label: 'Auditoría', icon: ShieldAlert, permission: 'audit.view' },
   { to: '/settings', label: 'Configuración y Roles', icon: Settings, permission: 'settings.manage' },
 ];
 
@@ -109,7 +111,6 @@ export function AppShell({ children }: { children: ReactNode }) {
     navigate(to);
   };
 
-  // Escáner global 3nStar HID en cualquier pantalla (RF-19)
   useGlobalBarcodeScanner({
     enabled: Boolean(ctx),
     onScan: (code) => {
@@ -123,7 +124,6 @@ export function AppShell({ children }: { children: ReactNode }) {
     },
   });
 
-  // Atajos globales: Alt + M (menú flotante en modo foco POS, RF-02) y Alt + G (gaveta manual CAJA 3, RF-14)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.altKey && (e.key === 'm' || e.key === 'M')) {
@@ -154,8 +154,25 @@ export function AppShell({ children }: { children: ReactNode }) {
   const scannedHit: BarcodeHit | null = scannedCode ? searchIndex.findByBarcode(scannedCode) : null;
   const hwCfg = getHardwareConfig();
 
+  const renderBrandHeader = () => (
+    <div className="flex items-center gap-2.5">
+      <div
+        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+      >
+        <Hammer size={15} strokeWidth={2.2} />
+      </div>
+      <div className="min-w-0">
+        <div className="truncate text-sm font-semibold leading-tight">{ctx.branch.name}</div>
+        <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+          {selectedRegister ? `${selectedRegister.name} · ${selectedRegister.code}` : 'Sin caja asignada'}
+        </div>
+      </div>
+    </div>
+  );
+
   const renderNavLinks = () => (
-    <nav aria-label="Navegación principal" className="space-y-1">
+    <nav aria-label="Navegación principal" className="space-y-0.5">
       {visibleNav.map((item) => {
         const Icon = item.icon;
         const active = location.pathname === item.to;
@@ -164,19 +181,20 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={item.to}
             type="button"
             onClick={() => requestNavigate(item.to)}
-            className="flex w-full items-center gap-2.5 rounded px-3 py-2 text-left text-sm font-semibold"
+            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-[13px] transition-colors"
             style={{
               backgroundColor: active ? 'var(--accent)' : 'transparent',
-              color: active ? 'var(--accent-ink)' : 'var(--ink)',
+              color: active ? 'var(--accent-ink)' : 'var(--ink-muted)',
+              fontWeight: active ? 600 : 500,
             }}
           >
-            <Icon size={17} />
+            <Icon size={16} strokeWidth={active ? 2.2 : 1.85} />
             <span className="truncate">{item.label}</span>
             {item.to === '/pos' && cartLines.length > 0 && (
               <span
-                className="ml-auto rounded px-1.5 py-0.5 text-xs font-bold"
+                className="ml-auto rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums"
                 style={{
-                  backgroundColor: active ? 'rgba(0,0,0,0.25)' : 'var(--surface-muted)',
+                  backgroundColor: active ? 'rgba(255,255,255,0.2)' : 'var(--surface-muted)',
                   color: active ? 'var(--accent-ink)' : 'var(--ink)',
                 }}
               >
@@ -190,12 +208,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   const renderSidebarFooter = () => (
-    <div className="space-y-2 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
+    <div className="space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
       {ctx.registers.length > 1 && (
         <div>
-          <label className="mb-1 block font-semibold">Punto de caja</label>
+          <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Punto de caja
+          </label>
           <select
-            className="field-input text-xs"
+            className="field-input py-1.5 text-xs"
             value={selectedRegister?.id ?? ''}
             onChange={(e) => selectRegister(e.target.value)}
           >
@@ -210,9 +230,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {ctx.isLocalMode && (
         <div>
-          <label className="mb-1 block font-semibold">Simular rol (RF-34)</label>
+          <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Perfil activo (Modo Local)
+          </label>
           <select
-            className="field-input text-xs"
+            className="field-input py-1.5 text-xs"
             value={ctx.profile.role}
             onChange={(e) => void changeLocalRole(e.target.value as AppRole)}
           >
@@ -223,10 +245,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      <div className="flex flex-wrap gap-1.5">
+      <div className="flex gap-1.5">
         <button
           type="button"
-          className="btn flex-1 text-xs"
+          className="btn flex-1 px-2.5 py-1.5 text-xs"
           onClick={() => setHardwareModalOpen(true)}
           title="Configurar 3nStar RPT004 y gaveta CAJA 3"
         >
@@ -235,7 +257,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         {hasPermission('cash.open_drawer_manual') && (
           <button
             type="button"
-            className="btn flex-1 text-xs"
+            className="btn flex-1 px-2.5 py-1.5 text-xs"
             onClick={() => setManualDrawerOpen(true)}
             title="Abrir gaveta CAJA 3 (Alt + G)"
           >
@@ -244,7 +266,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
         <button
           type="button"
-          className="btn text-xs"
+          className="btn px-2.5 py-1.5 text-xs"
           onClick={toggleTheme}
           aria-label={theme === 'light' ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro'}
         >
@@ -252,14 +274,27 @@ export function AppShell({ children }: { children: ReactNode }) {
         </button>
       </div>
 
-      <div className="flex items-center justify-between pt-1">
+      <div
+        className="flex items-center justify-between rounded-xl px-2.5 py-2"
+        style={{ backgroundColor: 'var(--surface-muted)' }}
+      >
         <div className="min-w-0">
-          <div className="truncate font-bold">{ctx.profile.full_name}</div>
-          <div style={{ color: 'var(--ink-muted)' }}>
-            Rol: {ctx.profile.role} · {activeSession ? 'Turno abierto' : 'Caja cerrada'}
+          <div className="truncate text-xs font-semibold">{ctx.profile.full_name}</div>
+          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            {ctx.profile.role === 'admin'
+              ? 'Administrador'
+              : ctx.profile.role === 'cashier'
+                ? 'Cajero'
+                : 'Bodeguero'}{' '}
+            · {activeSession ? 'Turno abierto' : 'Caja cerrada'}
           </div>
         </div>
-        <button type="button" className="btn text-xs" onClick={() => void signOut()} aria-label="Cerrar sesión">
+        <button
+          type="button"
+          className="btn btn-ghost min-h-0 p-1.5"
+          onClick={() => void signOut()}
+          aria-label="Cerrar sesión"
+        >
           <LogOut size={14} />
         </button>
       </div>
@@ -268,9 +303,10 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="no-print flex min-h-screen flex-col">
-      {(!isOnline || pendingSyncCount > 0 || ctx.isLocalMode) && (
+      {/* Aviso discreto únicamente cuando cae la red o existen operaciones pendientes de sincronizar */}
+      {(!isOnline || pendingSyncCount > 0) && (
         <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-1 text-xs font-semibold"
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs font-medium"
           style={{
             backgroundColor: !isOnline ? 'var(--warn-bg)' : 'var(--surface-muted)',
             color: !isOnline ? 'var(--warn-ink)' : 'var(--ink)',
@@ -278,43 +314,36 @@ export function AppShell({ children }: { children: ReactNode }) {
           }}
         >
           <div className="flex items-center gap-2">
-            {!isOnline && <WifiOff size={14} />}
-            {ctx.isLocalMode ? (
-              <span>
-                Modo local en navegador (IndexedDB). Configure VITE_SUPABASE_URL y VITE_SUPABASE_ANON_KEY para sincronizar con Supabase.
-              </span>
-            ) : !isOnline ? (
-              <span>Sin internet: operando sobre cola local offline ({pendingSyncCount} pendiente(s)).</span>
+            {!isOnline && <WifiOff size={13} />}
+            {!isOnline ? (
+              <span>Sin conexión: facturando en cola local ({pendingSyncCount} pendiente(s)).</span>
             ) : (
-              <span>{pendingSyncCount} operación(es) pendientes de sincronizar con Supabase.</span>
+              <span>{pendingSyncCount} operación(es) listas para sincronizar con Supabase.</span>
             )}
           </div>
           {!ctx.isLocalMode && pendingSyncCount > 0 && (
-            <button type="button" disabled={!isOnline || isSyncing} className="btn py-0.5 text-xs" onClick={() => void syncNow()}>
+            <button
+              type="button"
+              disabled={!isOnline || isSyncing}
+              className="btn min-h-0 px-2.5 py-1 text-xs"
+              onClick={() => void syncNow()}
+            >
               <RefreshCw size={12} />
-              {isSyncing ? 'Sincronizando...' : 'Sincronizar ahora'}
+              {isSyncing ? 'Sincronizando...' : 'Sincronizar'}
             </button>
           )}
         </div>
       )}
 
       <div className="flex flex-1">
-        {/* Barra lateral fija oculta automáticamente en el Modo Foco del POS (RF-02) */}
+        {/* Barra lateral fija fuera del Modo Foco del POS (RF-02) */}
         {!isPosFocus && (
           <aside
-            className="hidden w-64 shrink-0 flex-col justify-between border-r p-3 lg:flex"
+            className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col justify-between overflow-y-auto border-r p-3.5 lg:flex"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
-            <div className="space-y-4">
-              <div className="border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
-                <div className="text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-                  [LOGO]
-                </div>
-                <div className="text-base font-bold leading-tight">{ctx.branch.name}</div>
-                <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                  {selectedRegister ? `${selectedRegister.name} (${selectedRegister.code})` : 'Sin caja asignada'}
-                </div>
-              </div>
+            <div className="space-y-3.5">
+              <div className="px-1 pt-0.5">{renderBrandHeader()}</div>
               {renderNavLinks()}
             </div>
             {renderSidebarFooter()}
@@ -322,33 +351,53 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Cabecera compacta: en móvil para todos los módulos; en escritorio solo cuando estamos en Modo Foco POS */}
+          {/* Barra superior minimalista en Modo Foco POS y en pantallas móviles */}
           <header
-            className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 ${isPosFocus ? '' : 'lg:hidden'}`}
+            className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 ${isPosFocus ? '' : 'lg:hidden'}`}
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
-            <div className="flex min-w-0 items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2.5">
               <button
                 type="button"
-                className="btn px-2.5 py-1 text-xs"
+                className="btn min-h-0 px-2.5 py-1.5 text-xs"
                 onClick={() => (isPosFocus ? setDrawerMenuOpen(true) : setMobileMenuOpen(true))}
                 aria-label="Abrir menú de navegación (Alt + M)"
               >
-                <Menu size={16} />
+                <Menu size={15} />
                 <span>Menú</span>
-                <span className="hidden sm:inline">(Alt+M)</span>
+                <span className="kbd-hint hidden sm:inline-flex">Alt+M</span>
               </button>
-              <span className="hidden truncate text-sm font-bold sm:inline">{ctx.branch.name}</span>
+
+              <div className="hidden items-center gap-2 sm:flex">
+                <div
+                  className="flex h-6 w-6 items-center justify-center rounded-md"
+                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+                >
+                  <Hammer size={12} strokeWidth={2.3} />
+                </div>
+                <span className="truncate text-sm font-semibold">{ctx.branch.name}</span>
+              </div>
+
               {selectedRegister && (
                 <span
-                  className="hidden rounded border px-2 py-0.5 text-xs font-semibold sm:inline-block"
+                  className="status-pill hidden sm:inline-flex"
                   style={{
                     backgroundColor: activeSession ? 'var(--ok-bg)' : 'var(--warn-bg)',
                     color: activeSession ? 'var(--ok-ink)' : 'var(--warn-ink)',
                     borderColor: activeSession ? 'var(--ok-border)' : 'var(--warn-border)',
                   }}
                 >
-                  {selectedRegister.code}: {activeSession ? 'Turno abierto' : 'Caja cerrada'}
+                  <span
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ backgroundColor: activeSession ? 'currentColor' : 'currentColor' }}
+                  />
+                  {selectedRegister.code} · {activeSession ? 'Turno abierto' : 'Caja cerrada'}
+                </span>
+              )}
+
+              {ctx.isLocalMode && (
+                <span className="status-pill hidden md:inline-flex" title="Operando sobre base local IndexedDB">
+                  Modo Local · {ctx.profile.role}
                 </span>
               )}
             </div>
@@ -356,29 +405,32 @@ export function AppShell({ children }: { children: ReactNode }) {
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                className="btn px-2.5 py-1 text-xs"
+                className="btn min-h-0 px-2.5 py-1.5 text-xs"
                 onClick={() => setHardwareModalOpen(true)}
                 title="Periféricos 3nStar y CAJA 3"
               >
                 <Cpu size={14} />
-                <span className="hidden md:inline">3nStar ({hwCfg.transport === 'none' ? 'Web' : hwCfg.transport})</span>
+                <span className="hidden md:inline">
+                  3nStar · {hwCfg.transport === 'none' ? 'Web' : hwCfg.transport}
+                </span>
               </button>
 
               {hasPermission('cash.open_drawer_manual') && (
                 <button
                   type="button"
-                  className="btn px-2.5 py-1 text-xs"
+                  className="btn min-h-0 px-2.5 py-1.5 text-xs"
                   onClick={() => setManualDrawerOpen(true)}
                   title="Apertura manual auditada de gaveta CAJA 3 (Alt + G)"
                 >
                   <LockOpen size={14} />
-                  <span className="hidden md:inline">CAJA 3 (Alt+G)</span>
+                  <span className="hidden md:inline">CAJA 3</span>
+                  <span className="kbd-hint hidden lg:inline-flex">Alt+G</span>
                 </button>
               )}
 
               <button
                 type="button"
-                className="btn px-2 py-1 text-xs"
+                className="btn min-h-0 px-2 py-1.5 text-xs"
                 onClick={toggleTheme}
                 aria-label={theme === 'light' ? 'Activar modo oscuro' : 'Activar modo claro'}
               >
@@ -388,11 +440,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               {isPosFocus && (
                 <button
                   type="button"
-                  className="btn px-2 py-1 text-xs"
+                  className="btn min-h-0 px-2.5 py-1.5 text-xs"
                   onClick={() => requestNavigate('/products')}
                 >
-                  <span>Salir</span>
-                  <span className="hidden sm:inline">del POS</span>
+                  <ArrowLeftRight size={13} />
+                  <span>Módulos</span>
                 </button>
               )}
             </div>
@@ -402,30 +454,24 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </div>
 
-      {/* Drawer flotante de navegación para Modo Foco POS y pantallas móviles (RF-02, RNF-11) */}
+      {/* Menú lateral flotante (Alt + M) */}
       {(drawerMenuOpen || mobileMenuOpen) && (
         <div
-          className="fixed inset-0 z-50 flex"
-          style={{ backgroundColor: 'rgba(15, 15, 15, 0.55)' }}
+          className="modal-backdrop fixed inset-0 z-50 flex"
           role="dialog"
           aria-modal="true"
           aria-label="Menú de módulos"
         >
           <div
             className="flex h-full w-72 max-w-[85vw] flex-col justify-between border-r p-4"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)', boxShadow: 'var(--shadow-lg)' }}
           >
             <div className="space-y-4 overflow-y-auto">
-              <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
-                <div>
-                  <div className="text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-                    [LOGO]
-                  </div>
-                  <div className="font-bold">{ctx.branch.name}</div>
-                </div>
+              <div className="flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+                {renderBrandHeader()}
                 <button
                   type="button"
-                  className="btn px-2 py-1"
+                  className="btn btn-ghost min-h-0 p-1.5"
                   onClick={() => {
                     setDrawerMenuOpen(false);
                     setMobileMenuOpen(false);
@@ -451,37 +497,33 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       )}
 
-      {/* Confirmación antes de salir del POS con carrito activo sin cobrar (RF-02) */}
+      {/* Confirmación al salir del POS con carrito sin cobrar (RF-02) */}
       {pendingLeaveTarget && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Confirmar salida del Punto de Venta"
         >
-          <div
-            className="w-full max-w-md rounded border p-4"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-          >
-            <h2 className="mb-1 text-base font-bold">Hay una venta en curso sin cobrar</h2>
-            <p className="mb-4 text-sm" style={{ color: 'var(--ink-muted)' }}>
-              El carrito conserva {cartLines.length} artículo(s) guardados localmente, pero aún no se ha emitido el cobro. ¿Desea salir del Punto de Venta?
+          <div className="modal-panel w-full max-w-md p-5">
+            <h2 className="text-base font-semibold">Venta en curso sin cobrar</h2>
+            <p className="mt-1.5 mb-5 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+              El carrito conserva {cartLines.length} artículo(s) guardados localmente. ¿Desea cambiar de módulo ahora?
             </p>
             <div className="flex justify-end gap-2">
-              <button type="button" className="btn" onClick={() => setPendingLeaveTarget(null)}>
+              <button type="button" className="btn text-xs" onClick={() => setPendingLeaveTarget(null)}>
                 Seguir en el POS
               </button>
               <button
                 type="button"
-                className="btn btn-primary"
+                className="btn btn-primary text-xs"
                 onClick={() => {
                   const target = pendingLeaveTarget;
                   setPendingLeaveTarget(null);
                   navigate(target);
                 }}
               >
-                Salir conservando carrito
+                Cambiar de módulo
               </button>
             </div>
           </div>
@@ -537,14 +579,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <ReceiptModal doc={activeReceipt} autoPrint={receiptAutoPrint} onClose={closeReceipt} />
 
-      {/* Notificaciones accesibles */}
       {notices.length > 0 && (
-        <div className="fixed right-3 bottom-3 z-50 flex max-w-sm flex-col gap-2" role="status" aria-live="polite">
+        <div className="fixed right-4 bottom-4 z-50 flex max-w-sm flex-col gap-2" role="status" aria-live="polite">
           {notices.map((n) => (
             <div
               key={n.id}
-              className="flex items-start justify-between gap-2 rounded border px-3 py-2 text-xs font-semibold shadow-sm"
+              className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
               style={{
+                boxShadow: 'var(--shadow-sm)',
                 backgroundColor:
                   n.tone === 'danger'
                     ? 'var(--danger-bg)'
@@ -568,11 +610,16 @@ export function AppShell({ children }: { children: ReactNode }) {
                       ? 'var(--warn-border)'
                       : n.tone === 'ok'
                         ? 'var(--ok-border)'
-                        : 'var(--border)',
+                        : 'var(--divider)',
               }}
             >
               <span>{n.text}</span>
-              <button type="button" onClick={() => dismissNotice(n.id)} aria-label="Descartar aviso">
+              <button
+                type="button"
+                className="opacity-70 hover:opacity-100"
+                onClick={() => dismissNotice(n.id)}
+                aria-label="Descartar aviso"
+              >
                 <X size={13} />
               </button>
             </div>

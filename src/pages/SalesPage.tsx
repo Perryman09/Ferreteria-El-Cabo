@@ -173,22 +173,22 @@ export function SalesPage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-6xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Facturas Históricas, Reimpresión y Devoluciones</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Reimpresión térmica con leyenda COPIA / REIMPRESIÓN (sin abrir CAJA 3) y notas de crédito / devoluciones
+          <h1 className="text-xl font-semibold">Facturas, Reimpresión y Devoluciones</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Reimpresión térmica con leyenda COPIA / REIMPRESIÓN (sin abrir CAJA 3) y notas de crédito
           </p>
         </div>
         <div className="relative w-64">
           <Search
             size={15}
-            className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
-            style={{ color: 'var(--ink-muted)' }}
+            className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+            style={{ color: 'var(--ink-subtle)' }}
           />
           <input
-            className="field-input pl-8 text-xs"
+            className="field-input pl-9 text-xs"
             placeholder="Buscar por folio o fecha..."
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
@@ -197,37 +197,37 @@ export function SalesPage() {
       </div>
 
       {loading ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-6 text-sm">
           Cargando historial de comprobantes emitidos...
         </div>
       ) : error ? (
         <div
-          className="rounded border p-4 text-sm"
+          className="rounded-xl border p-4 text-sm"
           style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }}
           role="alert"
         >
           No se pudo cargar el historial: {error}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          No hay facturas que coincidan con el filtro. Emita una venta en el Punto de Venta para verla aquí.
+        <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
+          No hay facturas que coincidan con el filtro. Emita una venta en el Punto de Venta para consultarla aquí.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          <table className="w-full border-collapse text-xs">
+        <div className="surface-card overflow-x-auto">
+          <table className="data-table">
             <thead>
-              <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                <th className="p-2.5">Folio</th>
-                <th className="p-2.5">Fecha y hora</th>
-                <th className="p-2.5">Estado</th>
-                <th className="p-2.5 text-right">Subtotal</th>
-                <th className="p-2.5 text-right">IVA</th>
-                <th className="p-2.5 text-right">Total</th>
-                <th className="p-2.5 text-right">Saldo crédito</th>
-                <th className="p-2.5 text-right">Acciones</th>
+              <tr className="text-left">
+                <th>Folio</th>
+                <th>Fecha y hora</th>
+                <th>Estado</th>
+                <th className="text-right">Subtotal</th>
+                <th className="text-right">IVA</th>
+                <th className="text-right">Total</th>
+                <th className="text-right">Saldo crédito</th>
+                <th className="text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+            <tbody>
               {filtered.map((s) => (
                 <tr key={s.id}>
                   <td className="p-2.5 font-bold">
@@ -278,16 +278,14 @@ export function SalesPage() {
       {/* Modal de devolución parcial/total, nota de crédito o anulación (RF-09) */}
       {returnDoc && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Gestionar devolución o nota de crédito"
         >
           <form
             onSubmit={handleSubmitReturn}
-            className="flex max-h-[92vh] w-full max-w-2xl flex-col rounded border"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            className="modal-panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden"
           >
             <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--divider)' }}>
               <div>

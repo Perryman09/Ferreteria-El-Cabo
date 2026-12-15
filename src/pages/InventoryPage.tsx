@@ -168,46 +168,46 @@ export function InventoryPage() {
   const activeCountRows = countItems.filter((i) => i.count_id === activeCountId);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-7xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Inventario, Kardex Inmutable y Conteo Físico</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Trazabilidad por movimiento (RF-28), lista de reposición por proveedor (RF-29) y arqueo físico de bodega (RF-30)
+          <h1 className="text-xl font-semibold">Inventario, Kardex y Conteo Físico</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Trazabilidad por movimiento, lista de reposición por proveedor y arqueo físico de bodega
           </p>
         </div>
 
-        <div className="flex flex-wrap gap-2">
+        <div className="pill-track">
           <button
             type="button"
-            className={`btn text-xs ${tab === 'kardex' ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === 'kardex' ? 'pill-tab-active' : ''}`}
             onClick={() => setTab('kardex')}
           >
-            Kardex (RF-28)
+            Kardex
           </button>
           <button
             type="button"
-            className={`btn text-xs ${tab === 'reorder' ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === 'reorder' ? 'pill-tab-active' : ''}`}
             onClick={() => setTab('reorder')}
           >
-            Punto de reorden ({reorderRows.length})
+            Reorden ({reorderRows.length})
           </button>
           {canAdjust && (
             <button
               type="button"
-              className={`btn text-xs ${tab === 'adjust' ? 'btn-primary' : ''}`}
+              className={`pill-tab ${tab === 'adjust' ? 'pill-tab-active' : ''}`}
               onClick={() => setTab('adjust')}
             >
-              <Sliders size={14} /> Ajuste / Merma
+              <Sliders size={13} /> Ajuste / Merma
             </button>
           )}
           {canCount && (
             <button
               type="button"
-              className={`btn text-xs ${tab === 'counts' ? 'btn-primary' : ''}`}
+              className={`pill-tab ${tab === 'counts' ? 'pill-tab-active' : ''}`}
               onClick={() => setTab('counts')}
             >
-              <ClipboardList size={14} /> Conteo físico
+              <ClipboardList size={13} /> Conteo físico
             </button>
           )}
         </div>
@@ -273,25 +273,25 @@ export function InventoryPage() {
               </div>
 
               {kardexRows.length === 0 ? (
-                <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+                <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
                   No hay movimientos registrados en el Kardex para el filtro actual.
                 </div>
               ) : (
-                <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-                  <table className="w-full border-collapse text-xs">
+                <div className="surface-card overflow-x-auto">
+                  <table className="data-table">
                     <thead>
-                      <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                        <th className="p-2.5">Fecha y hora</th>
-                        <th className="p-2.5">Producto</th>
-                        <th className="p-2.5">Tipo</th>
-                        <th className="p-2.5 text-right">Saldo ant.</th>
-                        <th className="p-2.5 text-right">Movimiento</th>
-                        <th className="p-2.5 text-right">Saldo nuevo</th>
-                        <th className="p-2.5 text-right">Costo unit.</th>
-                        <th className="p-2.5">Observación</th>
+                      <tr className="text-left">
+                        <th>Fecha y hora</th>
+                        <th>Producto</th>
+                        <th>Tipo</th>
+                        <th className="text-right">Saldo ant.</th>
+                        <th className="text-right">Movimiento</th>
+                        <th className="text-right">Saldo nuevo</th>
+                        <th className="text-right">Costo unit.</th>
+                        <th>Observación</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                    <tbody>
                       {kardexRows.map((k) => (
                         <tr key={k.id}>
                           <td className="p-2.5 whitespace-nowrap">{new Date(k.created_at).toLocaleString('es-NI')}</td>

@@ -311,16 +311,14 @@ export function ProductFormModal({
 
   return (
     <div
-      className="no-print fixed inset-0 z-50 flex items-center justify-center p-3"
-      style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+      className="no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-3"
       role="dialog"
       aria-modal="true"
       aria-label={editProduct ? 'Editar producto' : 'Registrar producto'}
     >
       <form
         onSubmit={handleSubmit}
-        className="flex max-h-[94vh] w-full max-w-4xl flex-col rounded border"
-        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+        className="modal-panel flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden"
       >
         <div
           className="flex items-center justify-between border-b px-4 py-3"

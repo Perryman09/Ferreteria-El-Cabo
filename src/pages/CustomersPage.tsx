@@ -197,12 +197,12 @@ export function CustomersPage() {
   const today = new Date().toISOString().slice(0, 10);
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-7xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Clientes, Cupos de Crédito y Estado de Cuenta</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Límites y plazos de crédito con bloqueo por mora (RF-32), abonos parciales/totales y estado de cuenta (RF-33)
+          <h1 className="text-xl font-semibold">Clientes, Crédito y Estado de Cuenta</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Límites y plazos de crédito con bloqueo por mora, abonos parciales/totales y estado de cuenta
           </p>
         </div>
 
@@ -210,11 +210,11 @@ export function CustomersPage() {
           <div className="relative w-60">
             <Search
               size={15}
-              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
-              style={{ color: 'var(--ink-muted)' }}
+              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+              style={{ color: 'var(--ink-subtle)' }}
             />
             <input
-              className="field-input pl-8 text-xs"
+              className="field-input pl-9 text-xs"
               placeholder="Buscar cliente, RUC o teléfono..."
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -243,26 +243,23 @@ export function CustomersPage() {
       </div>
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <div
-          className="overflow-x-auto rounded border lg:col-span-7"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-        >
+        <div className="surface-card overflow-x-auto lg:col-span-7">
           {filtered.length === 0 ? (
-            <div className="p-6 text-sm">
+            <div className="p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
               No hay clientes registrados. Cree contratistas o clientes frecuentes para habilitar crédito o notas de crédito.
             </div>
           ) : (
-            <table className="w-full border-collapse text-xs">
+            <table className="data-table">
               <thead>
-                <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                  <th className="p-2.5">Cliente</th>
-                  <th className="p-2.5 text-right">Cupo / Plazo</th>
-                  <th className="p-2.5 text-right">Deuda actual</th>
-                  <th className="p-2.5 text-right">Nota crédito</th>
-                  <th className="p-2.5 text-right">Acciones</th>
+                <tr className="text-left">
+                  <th>Cliente</th>
+                  <th className="text-right">Cupo / Plazo</th>
+                  <th className="text-right">Deuda actual</th>
+                  <th className="text-right">Nota crédito</th>
+                  <th className="text-right">Acciones</th>
                 </tr>
               </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+              <tbody>
                 {filtered.map((c) => (
                   <tr
                     key={c.id}
@@ -312,11 +309,11 @@ export function CustomersPage() {
 
         <div className="lg:col-span-5">
           {!selectedCustomer ? (
-            <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+            <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
               Seleccione un cliente para consultar su estado de cuenta, facturas vencidas y registrar abonos.
             </div>
           ) : (
-            <div className="space-y-3 rounded border p-4" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+            <div className="surface-card space-y-3 p-5">
               <div className="flex flex-wrap items-start justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
                 <div>
                   <h2 className="text-base font-bold">{selectedCustomer.name}</h2>
@@ -429,17 +426,12 @@ export function CustomersPage() {
       {/* Modal crear/editar cliente */}
       {formOpen && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Formulario de cliente"
         >
-          <form
-            onSubmit={handleSaveCustomer}
-            className="w-full max-w-lg space-y-3 rounded border p-4"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-          >
+          <form onSubmit={handleSaveCustomer} className="modal-panel w-full max-w-lg space-y-3 p-5">
             <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
               <h2 className="text-base font-bold">{form.id ? 'Editar cliente' : 'Registrar cliente'}</h2>
               <button type="button" className="btn" onClick={() => setFormOpen(false)} aria-label="Cerrar">
@@ -522,16 +514,14 @@ export function CustomersPage() {
       {/* Modal registrar abono RF-33 */}
       {payModalOpen && selectedCustomer && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
           role="dialog"
           aria-modal="true"
           aria-label="Registrar abono de cliente"
         >
           <form
             onSubmit={handleRegisterPayment}
-            className="flex max-h-[92vh] w-full max-w-xl flex-col rounded border"
-            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            className="modal-panel flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden"
           >
             <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--divider)' }}>
               <div>

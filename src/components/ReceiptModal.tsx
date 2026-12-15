@@ -191,16 +191,12 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
       )}
 
       <div
-        className="no-print fixed inset-0 z-50 flex items-center justify-center p-4"
-        style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+        className="no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
         role="dialog"
         aria-modal="true"
         aria-label="Comprobante térmico 80 mm"
       >
-        <div
-          className="flex max-h-[92vh] w-full max-w-md flex-col rounded border"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-        >
+        <div className="modal-panel flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden">
           <div
             className="flex items-center justify-between border-b px-4 py-3"
             style={{ borderColor: 'var(--divider)' }}
@@ -223,7 +219,7 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
             className="flex-1 overflow-y-auto p-4"
             style={{ backgroundColor: 'var(--surface-muted)' }}
           >
-            <div className="mx-auto w-fit border border-black bg-white shadow-sm">
+            <div className="mx-auto w-fit rounded-sm bg-white shadow-md">
               <ReceiptPaper doc={doc} />
             </div>
           </div>

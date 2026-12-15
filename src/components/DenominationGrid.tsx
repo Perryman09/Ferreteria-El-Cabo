@@ -43,7 +43,7 @@ export function DenominationGrid({
 
   return (
     <div>
-      <div className={`grid gap-1.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'}`}>
+      <div className={`grid gap-2 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'}`}>
         {denominations.map((d) => {
           const key = String(d.value);
           const qty = counts[key] ?? 0;
@@ -53,24 +53,23 @@ export function DenominationGrid({
           return (
             <div
               key={key}
-              className="flex items-center justify-between gap-1 rounded border px-2 py-1.5"
+              className="flex flex-col justify-between gap-2 rounded-xl border p-2.5 transition-colors"
               style={{
                 backgroundColor: qty > 0 ? 'var(--surface-muted)' : 'var(--surface)',
-                borderColor: isLow ? 'var(--warn-border)' : 'var(--divider)',
+                borderColor: isLow ? 'var(--warn-border)' : qty > 0 ? 'var(--border)' : 'var(--divider)',
               }}
             >
-              <div className="min-w-0">
-                <div className="text-xs font-bold leading-tight">{d.label}</div>
-                <div className="text-[11px] leading-tight" style={{ color: 'var(--ink-muted)' }}>
-                  {d.kind === 'bill' ? 'Billete' : 'Moneda'}
-                  {avail !== undefined ? ` · Gaveta: ${avail}` : ''}
-                </div>
+              <div className="flex items-baseline justify-between gap-1">
+                <span className="text-xs font-semibold tabular-nums">{d.label}</span>
+                <span className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                  {avail !== undefined ? `Disp: ${avail}` : d.kind === 'bill' ? 'Billete' : 'Moneda'}
+                </span>
               </div>
 
-              <div className="flex items-center gap-1">
+              <div className="flex items-center justify-between gap-1">
                 <button
                   type="button"
-                  className="flex h-7 w-7 items-center justify-center rounded border text-xs font-bold"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border transition-colors"
                   style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
                   onClick={() => setQty(d.value, qty - 1)}
                   aria-label={`Restar pieza de ${d.label}`}
@@ -85,12 +84,12 @@ export function DenominationGrid({
                   placeholder="0"
                   onChange={(e) => setQty(d.value, e.target.value === '' ? 0 : Number(e.target.value))}
                   aria-label={`Cantidad de ${d.label}`}
-                  className="h-7 w-12 rounded border text-center text-xs font-semibold"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+                  className="h-7 w-12 rounded-lg border text-center text-xs font-semibold tabular-nums"
+                  style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
                 />
                 <button
                   type="button"
-                  className="flex h-7 w-7 items-center justify-center rounded border text-xs font-bold"
+                  className="flex h-7 w-7 items-center justify-center rounded-lg border transition-colors"
                   style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
                   onClick={() => setQty(d.value, qty + 1)}
                   aria-label={`Sumar pieza de ${d.label}`}
@@ -104,11 +103,13 @@ export function DenominationGrid({
       </div>
 
       <div
-        className="mt-2 flex items-center justify-between rounded border px-3 py-1.5 text-sm font-bold"
+        className="mt-2.5 flex items-center justify-between rounded-xl border px-3.5 py-2 text-xs"
         style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--divider)' }}
       >
-        <span>Total contado por denominación</span>
-        <span>{formatMoney(total)}</span>
+        <span className="font-medium" style={{ color: 'var(--ink-muted)' }}>
+          Total contado por denominación
+        </span>
+        <span className="text-sm font-semibold tabular-nums">{formatMoney(total)}</span>
       </div>
     </div>
   );

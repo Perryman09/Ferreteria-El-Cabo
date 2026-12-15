@@ -2,12 +2,15 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ChevronDown,
+  ChevronUp,
   Database,
   FileText,
   Lock,
   PauseCircle,
   PlayCircle,
   Plus,
+  ScanBarcode,
   Search,
   Trash2,
   Unlock,
@@ -46,10 +49,10 @@ const FRACTION_PRESETS: ReadonlyArray<readonly [string, number]> = [
 
 const METHOD_NAMES: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
-  transfer: 'Transferencia',
+  transfer: 'Transf.',
   card: 'Tarjeta',
   credit: 'Crédito',
-  store_credit: 'Nota crédito',
+  store_credit: 'Nota cr.',
 };
 
 export function PosPage() {
@@ -103,6 +106,7 @@ export function PosPage() {
   const [mixedMode, setMixedMode] = useState(false);
   const [receivedCounts, setReceivedCounts] = useState<Record<string, number>>({});
   const [showDenomGrid, setShowDenomGrid] = useState(false);
+  const [showLowCoinsDetail, setShowLowCoinsDetail] = useState(false);
   const [roundingChoice, setRoundingChoice] = useState<'none' | 'above' | 'below'>('none');
   const [printTicket, setPrintTicket] = useState<boolean>(() => getHardwareConfig().autoPrintReceipt);
   const [submitting, setSubmitting] = useState(false);
@@ -155,7 +159,6 @@ export function PosPage() {
     };
   }, [pricedLines]);
 
-  // En modo pago único mantenemos sincronizado el monto con el total del carrito.
   useEffect(() => {
     if (!mixedMode) {
       setPayments((prev) => {
@@ -268,12 +271,12 @@ export function PosPage() {
 
     if (cashPaymentAmount > 0) {
       if (receivedTotal + 0.001 < cashPaymentAmount) {
-        notify(`Faltan ${formatMoney(cashPaymentAmount - receivedTotal)} en billetes/monedas recibidas.`, 'warn');
+        notify(`Faltan ${formatMoney(cashPaymentAmount - receivedTotal)} en efectivo recibido.`, 'warn');
         setShowDenomGrid(true);
         return;
       }
       if (!effectiveChange.possible) {
-        notify('La gaveta no tiene piezas suficientes para formar el vuelto exacto. Ajuste denominaciones.', 'danger');
+        notify('La gaveta no tiene piezas suficientes para formar el vuelto exacto.', 'danger');
         setShowDenomGrid(true);
         return;
       }
@@ -324,7 +327,6 @@ export function PosPage() {
 
       const { doc, queuedOffline } = await processPosSale(payload, selectedRegister.id);
 
-      // RF-14: disparo automático a CAJA 3 siempre que la venta involucre efectivo, se imprima o no el ticket.
       if (cashPaymentAmount > 0) {
         const kick = await kickCashDrawer(selectedRegister.drawer_pin);
         if (!kick.ok && getHardwareConfig().transport !== 'none') {
@@ -349,7 +351,7 @@ export function PosPage() {
 
       notify(
         queuedOffline
-          ? `Venta #${doc.sale.folio} guardada en cola local offline.`
+          ? `Venta #${doc.sale.folio} guardada en cola offline.`
           : `Venta #${doc.sale.folio} registrada (${formatMoney(doc.sale.total)}).`,
         'ok',
       );
@@ -394,7 +396,6 @@ export function PosPage() {
     }
   };
 
-  // Atajos de teclado centrados en operación de mostrador (RNF-07)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'F2') {
@@ -440,25 +441,66 @@ export function PosPage() {
   };
 
   return (
-    <div className="flex min-h-[calc(100vh-45px)] w-full flex-col overflow-x-hidden lg:flex-row">
-      {/* Área izquierda ~65%: buscador, recomendaciones, carritos en espera y tabla de venta (RF-02, RNF-10) */}
-      <section
-        className="flex min-w-0 flex-col border-b p-2.5 lg:w-[65%] lg:basis-[65%] lg:border-r lg:border-b-0"
-        style={{ borderColor: 'var(--divider)' }}
-      >
-        {/* Carritos en espera (RF-08) y barra de atajos */}
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="font-semibold" style={{ color: 'var(--ink-muted)' }}>
-              Atajos: F2 Buscar · F6 Espera · F8 Efectivo · F9 Cobrar
-            </span>
-            <label className="ml-2 flex items-center gap-1 font-semibold">
+    <div className="flex min-h-[calc(100vh-49px)] w-full flex-col overflow-x-hidden lg:flex-row">
+      {/* Área izquierda ~65%: búsqueda predictiva y carrito */}
+      <section className="flex min-w-0 flex-col gap-3 p-3.5 lg:w-[65%] lg:basis-[65%] lg:p-4">
+        {/* Buscador y alta rápida */}
+        <div className="flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search
+              size={16}
+              className="pointer-events-none absolute top-1/2 left-3.5 -translate-y-1/2"
+              style={{ color: 'var(--ink-subtle)' }}
+            />
+            <input
+              ref={searchInputRef}
+              className="field-input h-11 pr-14 pl-10 text-sm"
+              style={{ boxShadow: 'var(--shadow-xs)' }}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={handleSearchKeyDown}
+              placeholder='Buscar producto, código, alias o medida (ej. teflón 1/2", clavo 2.5 in, 12 mm)...'
+            />
+            {query ? (
+              <button
+                type="button"
+                className="absolute top-1/2 right-3 -translate-y-1/2 rounded p-0.5 opacity-60 hover:opacity-100"
+                onClick={() => setQuery('')}
+                aria-label="Limpiar búsqueda"
+              >
+                <X size={15} />
+              </button>
+            ) : (
+              <span className="kbd-hint pointer-events-none absolute top-1/2 right-3 -translate-y-1/2">
+                F2
+              </span>
+            )}
+          </div>
+
+          {canQuickCreate && (
+            <button
+              type="button"
+              className="btn h-11 shrink-0 px-3.5 text-xs"
+              onClick={() => setQuickCreateOpen(true)}
+              title="Registrar nuevo artículo sin salir del POS"
+            >
+              <Plus size={15} />
+              <span>Nuevo artículo</span>
+            </button>
+          )}
+        </div>
+
+        {/* Barra compacta de opciones de escáner y ventas en espera */}
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-3" style={{ color: 'var(--ink-muted)' }}>
+            <label className="inline-flex cursor-pointer items-center gap-1.5 font-medium">
               <input
                 type="checkbox"
+                className="rounded"
                 checked={directPosScan}
                 onChange={(e) => setDirectPosScan(e.target.checked)}
               />
-              Escáner directo al carrito
+              <span>Escáner directo al carrito</span>
             </label>
           </div>
 
@@ -466,14 +508,13 @@ export function PosPage() {
             {heldCarts.map((h) => (
               <div
                 key={h.id}
-                className="flex items-center rounded border text-xs"
-                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)' }}
+                className="surface-card inline-flex items-center overflow-hidden rounded-full text-xs"
               >
                 <button
                   type="button"
-                  className="flex items-center gap-1 px-2 py-1 font-semibold"
+                  className="inline-flex items-center gap-1.5 px-3 py-1 font-medium hover:opacity-80"
                   onClick={() => resumeHeldCart(h.id)}
-                  title="Retomar esta venta en espera"
+                  title="Retomar venta en espera"
                 >
                   <PlayCircle size={13} />
                   <span>
@@ -482,7 +523,7 @@ export function PosPage() {
                 </button>
                 <button
                   type="button"
-                  className="border-l px-1.5 py-1"
+                  className="border-l px-2 py-1 opacity-60 hover:opacity-100"
                   style={{ borderColor: 'var(--divider)' }}
                   onClick={() => discardHeldCart(h.id)}
                   aria-label={`Descartar espera ${h.label}`}
@@ -493,205 +534,187 @@ export function PosPage() {
             ))}
 
             {cartLines.length > 0 && (
-              <button type="button" className="btn py-1 text-xs" onClick={() => holdCurrentCart()}>
-                <PauseCircle size={14} /> Poner en espera (F6)
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Buscador predictivo (<150 ms) con alta rápida RF-04 */}
-        <div className="relative mb-2">
-          <div className="flex gap-2">
-            <div className="relative flex-1">
-              <Search
-                size={16}
-                className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
-                style={{ color: 'var(--ink-muted)' }}
-              />
-              <input
-                ref={searchInputRef}
-                className="field-input pl-8"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={handleSearchKeyDown}
-                placeholder='Buscar por nombre, SKU, código de barras, alias o medida (ej. teflón 1/2", clavo 2.5 in, 12 mm)...'
-              />
-              {query && (
-                <button
-                  type="button"
-                  className="absolute top-1/2 right-2 -translate-y-1/2"
-                  onClick={() => setQuery('')}
-                  aria-label="Limpiar búsqueda"
-                >
-                  <X size={15} />
-                </button>
-              )}
-            </div>
-            {canQuickCreate && (
               <button
                 type="button"
-                className="btn shrink-0 text-xs"
-                onClick={() => setQuickCreateOpen(true)}
-                title="Registrar nuevo artículo sin salir del POS (RF-04)"
+                className="btn min-h-0 px-2.5 py-1 text-xs"
+                onClick={() => holdCurrentCart()}
               >
-                <Plus size={15} /> Nuevo artículo
+                <PauseCircle size={13} />
+                <span>Poner en espera</span>
+                <span className="kbd-hint">F6</span>
               </button>
             )}
           </div>
-
-          {query.trim() !== '' && (
-            <div
-              className="mt-1 max-h-60 overflow-y-auto rounded border p-2"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
-              {searchOut.results.length === 0 ? (
-                <div className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
-                  <span>
-                    Sin coincidencias para <strong>"{query}"</strong>.
-                  </span>
-                  {canQuickCreate ? (
-                    <button
-                      type="button"
-                      className="btn btn-primary py-1 text-xs"
-                      onClick={() => setQuickCreateOpen(true)}
-                    >
-                      <Plus size={14} /> Agregar producto "{query.trim()}"
-                    </button>
-                  ) : (
-                    <span style={{ color: 'var(--ink-muted)' }}>Sin permiso para alta rápida desde POS.</span>
-                  )}
-                </div>
-              ) : (
-                <div className="divide-y" style={{ borderColor: 'var(--divider)' }}>
-                  {searchOut.results.slice(0, 10).map((item) => {
-                    const p = item.product;
-                    const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
-                    const outOfStock = !p.is_kit && p.stock <= 0;
-                    return (
-                      <div key={p.id} className="flex flex-wrap items-center justify-between gap-2 py-1.5 text-xs">
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate font-bold">
-                            {p.name}{' '}
-                            {item.brandName && (
-                              <span className="font-normal" style={{ color: 'var(--ink-muted)' }}>
-                                · {item.brandName}
-                              </span>
-                            )}
-                          </div>
-                          <div style={{ color: 'var(--ink-muted)' }}>
-                            {p.sku ? `SKU ${p.sku} · ` : ''}
-                            {p.is_kit
-                              ? 'Kit ferretero'
-                              : `Stock: ${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
-                            {p.aisle ? ` · Ubicación ${p.aisle}${p.shelf ? `-${p.shelf}` : ''}` : ''}
-                          </div>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            disabled={outOfStock && !ctx.branch.allow_negative_stock}
-                            className="btn btn-primary py-1 text-xs"
-                            onClick={() => {
-                              addProductToCart(p.id, null, 1);
-                              setQuery('');
-                            }}
-                          >
-                            {item.unitAbbr ?? 'Base'} · {formatMoney(snap.finalPrice)}
-                          </button>
-                          {item.presentations.map((pr) => {
-                            const prSnap = computeMarginFromPrice(p.cost * pr.factor, pr.price, p.is_taxable, p.tax_rate);
-                            return (
-                              <button
-                                key={pr.id}
-                                type="button"
-                                disabled={outOfStock && !ctx.branch.allow_negative_stock}
-                                className="btn py-1 text-xs"
-                                onClick={() => {
-                                  addProductToCart(p.id, pr.id, 1);
-                                  setQuery('');
-                                }}
-                              >
-                                {pr.name} · {formatMoney(prSnap.finalPrice)}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {(searchOut.similar.length > 0 || searchOut.complements.length > 0) && (
-                <div className="mt-2 grid gap-2 border-t pt-2 text-xs sm:grid-cols-2" style={{ borderColor: 'var(--divider)' }}>
-                  {searchOut.similar.length > 0 && (
-                    <div>
-                      <div className="mb-1 font-bold" style={{ color: 'var(--ink-muted)' }}>
-                        Equivalentes con existencia (RF-24)
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {searchOut.similar.map((s) => (
-                          <button
-                            key={s.product.id}
-                            type="button"
-                            className="btn py-0.5 text-xs"
-                            onClick={() => {
-                              addProductToCart(s.product.id, null, 1);
-                              setQuery('');
-                            }}
-                          >
-                            + {s.product.name} ({formatMoney(s.product.price)})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                  {searchOut.complements.length > 0 && (
-                    <div>
-                      <div className="mb-1 font-bold" style={{ color: 'var(--ink-muted)' }}>
-                        Complementarios frecuentes (RF-24)
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {searchOut.complements.map((c) => (
-                          <button
-                            key={c.product.id}
-                            type="button"
-                            className="btn py-0.5 text-xs"
-                            onClick={() => {
-                              addProductToCart(c.product.id, null, 1);
-                              setQuery('');
-                            }}
-                          >
-                            + {c.product.name} ({formatMoney(c.product.price)})
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
         </div>
 
-        {/* Tabla del carrito activo */}
-        <div
-          className="flex-1 overflow-y-auto rounded border"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-        >
+        {/* Resultados predictivos y sugerencias RF-24 */}
+        {query.trim() !== '' && (
+          <div className="surface-card max-h-64 overflow-y-auto p-2.5" style={{ boxShadow: 'var(--shadow-sm)' }}>
+            {searchOut.results.length === 0 ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2 py-2.5 text-xs">
+                <span style={{ color: 'var(--ink-muted)' }}>
+                  Sin resultados para <strong style={{ color: 'var(--ink)' }}>"{query}"</strong>
+                </span>
+                {canQuickCreate ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary min-h-0 py-1.5 text-xs"
+                    onClick={() => setQuickCreateOpen(true)}
+                  >
+                    <Plus size={14} /> Agregar "{query.trim()}"
+                  </button>
+                ) : (
+                  <span style={{ color: 'var(--ink-muted)' }}>Solicite alta a un perfil autorizado.</span>
+                )}
+              </div>
+            ) : (
+              <div className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                {searchOut.results.slice(0, 10).map((item) => {
+                  const p = item.product;
+                  const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
+                  const outOfStock = !p.is_kit && p.stock <= 0;
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-lg px-2 py-2 text-xs transition-colors"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-semibold">
+                          {p.name}
+                          {item.brandName && (
+                            <span className="ml-1.5 font-normal" style={{ color: 'var(--ink-muted)' }}>
+                              · {item.brandName}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                          {p.sku ? `${p.sku} · ` : ''}
+                          {p.is_kit
+                            ? 'Kit comercial'
+                            : `Stock: ${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
+                          {p.aisle ? ` · Pasillo ${p.aisle}${p.shelf ? `-${p.shelf}` : ''}` : ''}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={outOfStock && !ctx.branch.allow_negative_stock}
+                          className="btn btn-primary min-h-0 px-2.5 py-1.5 text-xs tabular-nums"
+                          onClick={() => {
+                            addProductToCart(p.id, null, 1);
+                            setQuery('');
+                          }}
+                        >
+                          {item.unitAbbr ?? 'Base'} · {formatMoney(snap.finalPrice)}
+                        </button>
+                        {item.presentations.map((pr) => {
+                          const prSnap = computeMarginFromPrice(
+                            p.cost * pr.factor,
+                            pr.price,
+                            p.is_taxable,
+                            p.tax_rate,
+                          );
+                          return (
+                            <button
+                              key={pr.id}
+                              type="button"
+                              disabled={outOfStock && !ctx.branch.allow_negative_stock}
+                              className="btn min-h-0 px-2.5 py-1.5 text-xs tabular-nums"
+                              onClick={() => {
+                                addProductToCart(p.id, pr.id, 1);
+                                setQuery('');
+                              }}
+                            >
+                              {pr.name} · {formatMoney(prSnap.finalPrice)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {(searchOut.similar.length > 0 || searchOut.complements.length > 0) && (
+              <div
+                className="mt-2 grid gap-2 border-t pt-2.5 text-xs sm:grid-cols-2"
+                style={{ borderColor: 'var(--divider)' }}
+              >
+                {searchOut.similar.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
+                      Equivalentes disponibles
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {searchOut.similar.map((s) => (
+                        <button
+                          key={s.product.id}
+                          type="button"
+                          className="btn min-h-0 px-2 py-1 text-[11px]"
+                          onClick={() => {
+                            addProductToCart(s.product.id, null, 1);
+                            setQuery('');
+                          }}
+                        >
+                          + {s.product.name} ({formatMoney(s.product.price)})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                {searchOut.complements.length > 0 && (
+                  <div>
+                    <div className="mb-1.5 text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
+                      Complementarios frecuentes
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {searchOut.complements.map((c) => (
+                        <button
+                          key={c.product.id}
+                          type="button"
+                          className="btn min-h-0 px-2 py-1 text-[11px]"
+                          onClick={() => {
+                            addProductToCart(c.product.id, null, 1);
+                            setQuery('');
+                          }}
+                        >
+                          + {c.product.name} ({formatMoney(c.product.price)})
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Contenedor principal del carrito */}
+        <div className="surface-card flex flex-1 flex-col overflow-hidden">
           {pricedLines.length === 0 ? (
-            <div className="flex h-full min-h-[260px] flex-col items-center justify-center p-6 text-center">
-              <p className="text-sm font-bold">Carrito de mostrador vacío</p>
-              <p className="mt-1 max-w-md text-xs" style={{ color: 'var(--ink-muted)' }}>
-                Escanee un código con el lector 3nStar o presione F2 para buscar artículos por nombre, medida o sinónimo ferretero.
+            <div className="flex flex-1 flex-col items-center justify-center p-8 text-center">
+              <div
+                className="mb-3.5 flex h-12 w-12 items-center justify-center rounded-2xl"
+                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink-muted)' }}
+              >
+                <ScanBarcode size={22} strokeWidth={1.75} />
+              </div>
+              <h2 className="text-sm font-semibold">Listo para facturar</h2>
+              <p className="mt-1 max-w-sm text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+                Escanee con el lector 3nStar o pulse <span className="kbd-hint">F2</span> para buscar por nombre, SKU, sinónimo o medida.
               </p>
+
               {catalog.products.length === 0 && (
-                <div className="mt-4 flex flex-wrap justify-center gap-2">
+                <div className="mt-5 flex flex-wrap justify-center gap-2">
                   {canQuickCreate && (
-                    <button type="button" className="btn btn-primary text-xs" onClick={() => setQuickCreateOpen(true)}>
-                      <Plus size={14} /> Registrar primer producto
+                    <button
+                      type="button"
+                      className="btn btn-primary text-xs"
+                      onClick={() => setQuickCreateOpen(true)}
+                    >
+                      <Plus size={14} /> Crear primer producto
                     </button>
                   )}
                   {ctx.isLocalMode && (
@@ -701,7 +724,7 @@ export function PosPage() {
                       onClick={async () => {
                         await seedDemoHardwareCatalog();
                         await refreshCatalog();
-                        notify('Artículos de prueba [DEMO] cargados en base local.', 'ok');
+                        notify('Artículos de prueba [DEMO] cargados.', 'ok');
                       }}
                     >
                       <Database size={14} /> Cargar catálogo de prueba [DEMO]
@@ -711,273 +734,331 @@ export function PosPage() {
               )}
             </div>
           ) : (
-            <table className="w-full border-collapse text-xs">
-              <thead>
-                <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                  <th className="p-2 font-bold">Artículo / Presentación</th>
-                  <th className="p-2 font-bold">Cantidad y fracciones</th>
-                  <th className="p-2 text-right font-bold">P. Unit. (s/IVA)</th>
-                  <th className="p-2 text-right font-bold">Desc. %</th>
-                  <th className="p-2 text-right font-bold">Total línea</th>
-                  <th className="w-9 p-2" aria-label="Quitar" />
-                </tr>
-              </thead>
-              <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
-                {pricedLines.map(({ line, calc }) => {
-                  const catItem = searchIndex.getById(line.productId);
-                  const isPriceEditable = (!line.priceLocked || unlockedPrices[line.lineId]) && canEditPrice;
-                  const draftQty = qtyDrafts[line.lineId];
+            <>
+              <div className="flex-1 overflow-y-auto">
+                <table className="data-table">
+                  <thead>
+                    <tr className="text-left">
+                      <th>Artículo</th>
+                      <th>Cantidad</th>
+                      <th className="text-right">P. Unit. (s/IVA)</th>
+                      <th className="text-right">Desc. %</th>
+                      <th className="text-right">Importe</th>
+                      <th className="w-10" aria-label="Quitar" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pricedLines.map(({ line, calc }) => {
+                      const catItem = searchIndex.getById(line.productId);
+                      const isPriceEditable = (!line.priceLocked || unlockedPrices[line.lineId]) && canEditPrice;
+                      const draftQty = qtyDrafts[line.lineId];
 
-                  return (
-                    <tr key={line.lineId}>
-                      <td className="p-2 align-top">
-                        <div className="font-bold">{line.name}</div>
-                        <div style={{ color: 'var(--ink-muted)' }}>
-                          {line.isTaxable ? `IVA ${line.taxRate}%` : 'Exento'}
-                          {!line.isKit && ` · Disp: ${formatQty(line.stockAvailable)} ${line.unitAbbr ?? 'und'}`}
-                        </div>
-                        {catItem && catItem.presentations.length > 0 && (
-                          <select
-                            aria-label={`Presentación de ${line.name}`}
-                            className="mt-1 rounded border px-1.5 py-0.5 text-xs"
-                            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                            value={line.presentationId ?? ''}
-                            onChange={(e) =>
-                              updateCartLine(line.lineId, { presentationId: e.target.value || null })
-                            }
-                          >
-                            <option value="">
-                              Unidad base ({line.unitAbbr ?? 'und'} x1)
-                            </option>
-                            {catItem.presentations.map((pr) => (
-                              <option key={pr.id} value={pr.id}>
-                                {pr.name} (x{pr.factor})
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </td>
+                      return (
+                        <tr key={line.lineId}>
+                          <td className="align-top">
+                            <div className="font-semibold leading-snug">{line.name}</div>
+                            <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                              {line.isTaxable ? `IVA ${line.taxRate}%` : 'Exento'}
+                              {!line.isKit && ` · Disp: ${formatQty(line.stockAvailable)} ${line.unitAbbr ?? 'und'}`}
+                            </div>
+                            {catItem && catItem.presentations.length > 0 && (
+                              <select
+                                aria-label={`Presentación de ${line.name}`}
+                                className="mt-1.5 rounded-lg border px-2 py-1 text-xs"
+                                style={{
+                                  borderColor: 'var(--border)',
+                                  backgroundColor: 'var(--surface)',
+                                  color: 'var(--ink)',
+                                }}
+                                value={line.presentationId ?? ''}
+                                onChange={(e) =>
+                                  updateCartLine(line.lineId, { presentationId: e.target.value || null })
+                                }
+                              >
+                                <option value="">Unidad base ({line.unitAbbr ?? 'und'} x1)</option>
+                                {catItem.presentations.map((pr) => (
+                                  <option key={pr.id} value={pr.id}>
+                                    {pr.name} (x{pr.factor})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </td>
 
-                      <td className="p-2 align-top">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <input
-                            type="text"
-                            inputMode="decimal"
-                            aria-label={`Cantidad de ${line.name}`}
-                            className="h-8 w-20 rounded border px-2 text-right font-semibold"
-                            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                            value={draftQty !== undefined ? draftQty : String(line.quantity)}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              setQtyDrafts((prev) => ({ ...prev, [line.lineId]: raw }));
-                              const num = parseDecimal(raw);
-                              if (Number.isFinite(num) && num > 0) {
-                                updateCartLine(line.lineId, { quantity: num });
-                              }
-                            }}
-                            onBlur={() =>
-                              setQtyDrafts((prev) => {
-                                const copy = { ...prev };
-                                delete copy[line.lineId];
-                                return copy;
-                              })
-                            }
-                          />
-                          <span style={{ color: 'var(--ink-muted)' }}>{line.unitAbbr ?? 'und'}</span>
-                        </div>
-
-                        {/* Botones rápidos de fracción RF-06 */}
-                        {line.allowFraction && (
-                          <div className="mt-1 flex flex-wrap gap-1">
-                            {FRACTION_PRESETS.map(([label, val]) => (
-                              <button
-                                key={label}
-                                type="button"
-                                onClick={() => {
+                          <td className="align-top">
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                inputMode="decimal"
+                                aria-label={`Cantidad de ${line.name}`}
+                                className="h-8 w-20 rounded-lg border px-2.5 text-right text-xs font-semibold tabular-nums"
+                                style={{
+                                  borderColor: 'var(--border)',
+                                  backgroundColor: 'var(--surface)',
+                                  color: 'var(--ink)',
+                                }}
+                                value={draftQty !== undefined ? draftQty : String(line.quantity)}
+                                onChange={(e) => {
+                                  const raw = e.target.value;
+                                  setQtyDrafts((prev) => ({ ...prev, [line.lineId]: raw }));
+                                  const num = parseDecimal(raw);
+                                  if (Number.isFinite(num) && num > 0) {
+                                    updateCartLine(line.lineId, { quantity: num });
+                                  }
+                                }}
+                                onBlur={() =>
                                   setQtyDrafts((prev) => {
                                     const copy = { ...prev };
                                     delete copy[line.lineId];
                                     return copy;
-                                  });
-                                  updateCartLine(line.lineId, { quantity: val });
-                                }}
-                                className="rounded border px-1.5 py-0.5 text-[11px] font-bold"
-                                style={{
-                                  borderColor: line.quantity === val ? 'var(--accent)' : 'var(--border)',
-                                  backgroundColor: line.quantity === val ? 'var(--accent)' : 'var(--surface)',
-                                  color: line.quantity === val ? 'var(--accent-ink)' : 'var(--ink)',
-                                }}
-                              >
-                                {label}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </td>
+                                  })
+                                }
+                              />
+                              <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                                {line.unitAbbr ?? 'und'}
+                              </span>
+                            </div>
 
-                      <td className="p-2 text-right align-top">
-                        <div className="inline-flex items-center justify-end gap-1">
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            disabled={!isPriceEditable}
-                            aria-label={`Precio unitario de ${line.name}`}
-                            className="h-8 w-24 rounded border px-2 text-right font-semibold disabled:opacity-80"
-                            style={{
-                              borderColor: 'var(--border)',
-                              backgroundColor: isPriceEditable ? 'var(--surface)' : 'var(--surface-muted)',
-                              color: 'var(--ink)',
-                            }}
-                            value={line.unitPrice}
-                            onChange={(e) => updateCartLine(line.lineId, { unitPrice: Number(e.target.value) })}
-                          />
-                          {canEditPrice ? (
+                            {/* Selector segmentado minimalista para fracciones RF-06 */}
+                            {line.allowFraction && (
+                              <div
+                                className="mt-1.5 inline-flex rounded-lg p-0.5"
+                                style={{ backgroundColor: 'var(--surface-muted)' }}
+                              >
+                                {FRACTION_PRESETS.map(([label, val]) => {
+                                  const selected = line.quantity === val;
+                                  return (
+                                    <button
+                                      key={label}
+                                      type="button"
+                                      onClick={() => {
+                                        setQtyDrafts((prev) => {
+                                          const copy = { ...prev };
+                                          delete copy[line.lineId];
+                                          return copy;
+                                        });
+                                        updateCartLine(line.lineId, { quantity: val });
+                                      }}
+                                      className="rounded-md px-2 py-0.5 text-[11px] font-semibold transition-colors"
+                                      style={{
+                                        backgroundColor: selected ? 'var(--accent)' : 'transparent',
+                                        color: selected ? 'var(--accent-ink)' : 'var(--ink-muted)',
+                                      }}
+                                    >
+                                      {label}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="text-right align-top">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <input
+                                type="number"
+                                min={0}
+                                step="0.01"
+                                disabled={!isPriceEditable}
+                                aria-label={`Precio unitario de ${line.name}`}
+                                className="h-8 w-24 rounded-lg border px-2.5 text-right text-xs font-semibold tabular-nums"
+                                style={{
+                                  borderColor: isPriceEditable ? 'var(--border)' : 'var(--divider)',
+                                  backgroundColor: isPriceEditable ? 'var(--surface)' : 'var(--surface-muted)',
+                                  color: 'var(--ink)',
+                                }}
+                                value={line.unitPrice}
+                                onChange={(e) =>
+                                  updateCartLine(line.lineId, { unitPrice: Number(e.target.value) })
+                                }
+                              />
+                              {canEditPrice ? (
+                                <button
+                                  type="button"
+                                  className="rounded-md p-1 opacity-70 hover:opacity-100"
+                                  onClick={() =>
+                                    setUnlockedPrices((prev) => ({
+                                      ...prev,
+                                      [line.lineId]: !prev[line.lineId],
+                                    }))
+                                  }
+                                  title={isPriceEditable ? 'Bloquear precio' : 'Autorizar cambio de precio'}
+                                  aria-label="Alternar bloqueo de precio"
+                                >
+                                  {isPriceEditable ? <Unlock size={13} /> : <Lock size={13} />}
+                                </button>
+                              ) : (
+                                <span title="Precio unitario bloqueado" aria-label="Precio bloqueado">
+                                  <Lock size={12} style={{ color: 'var(--ink-subtle)' }} />
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          <td className="text-right align-top">
+                            <input
+                              type="number"
+                              min={0}
+                              max={100}
+                              step="0.5"
+                              aria-label={`Descuento porcentual en ${line.name}`}
+                              className="h-8 w-16 rounded-lg border px-2 text-right text-xs font-medium tabular-nums"
+                              style={{
+                                borderColor: 'var(--border)',
+                                backgroundColor: 'var(--surface)',
+                                color: 'var(--ink)',
+                              }}
+                              value={line.discountPct}
+                              onChange={(e) =>
+                                updateCartLine(line.lineId, { discountPct: Number(e.target.value) })
+                              }
+                            />
+                          </td>
+
+                          <td className="text-right align-top tabular-nums">
+                            <div className="font-semibold">{formatMoney(calc.total)}</div>
+                            <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                              s/IVA {formatMoney(calc.subtotal)}
+                            </div>
+                          </td>
+
+                          <td className="text-right align-top">
                             <button
                               type="button"
-                              className="rounded border p-1"
-                              style={{ borderColor: 'var(--border)' }}
-                              onClick={() =>
-                                setUnlockedPrices((prev) => ({ ...prev, [line.lineId]: !prev[line.lineId] }))
-                              }
-                              title={isPriceEditable ? 'Bloquear precio' : 'Autorizar cambio de precio'}
-                              aria-label="Alternar bloqueo de precio"
+                              className="rounded-lg p-1.5 opacity-60 transition-opacity hover:opacity-100"
+                              style={{ color: 'var(--danger-ink)' }}
+                              onClick={() => removeCartLine(line.lineId)}
+                              aria-label={`Quitar ${line.name} del carrito`}
                             >
-                              {isPriceEditable ? <Unlock size={12} /> : <Lock size={12} />}
+                              <Trash2 size={14} />
                             </button>
-                          ) : (
-                            <span title="Precio bloqueado (RF-06)" aria-label="Precio bloqueado">
-                              <Lock size={12} style={{ color: 'var(--ink-muted)' }} />
-                            </span>
-                          )}
-                        </div>
-                      </td>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
 
-                      <td className="p-2 text-right align-top">
-                        <input
-                          type="number"
-                          min={0}
-                          max={100}
-                          step="0.5"
-                          aria-label={`Descuento porcentual en ${line.name}`}
-                          className="h-8 w-16 rounded border px-1.5 text-right font-semibold"
-                          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                          value={line.discountPct}
-                          onChange={(e) => updateCartLine(line.lineId, { discountPct: Number(e.target.value) })}
-                        />
-                      </td>
+              {/* Pie limpio dentro de la tarjeta del carrito */}
+              <div
+                className="flex flex-wrap items-center justify-between gap-2 border-t px-3.5 py-2.5 text-xs"
+                style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="font-medium" style={{ color: 'var(--ink-muted)' }}>
+                    Desc. global %
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    max={100}
+                    step="0.5"
+                    className="field-input h-8 w-18 py-1 text-right text-xs font-semibold"
+                    value={globalDiscountPct}
+                    onChange={(e) => setGlobalDiscountPct(Number(e.target.value))}
+                  />
+                  <input
+                    className="field-input h-8 w-52 py-1 text-xs"
+                    placeholder="Nota u orden de compra..."
+                    value={cartNotes}
+                    onChange={(e) => setCartNotes(e.target.value)}
+                  />
+                </div>
 
-                      <td className="p-2 text-right align-top">
-                        <div className="font-bold">{formatMoney(calc.total)}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          Sub: {formatMoney(calc.subtotal)}
-                        </div>
-                      </td>
-
-                      <td className="p-2 text-right align-top">
-                        <button
-                          type="button"
-                          className="rounded border p-1.5"
-                          style={{ borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }}
-                          onClick={() => removeCartLine(line.lineId)}
-                          aria-label={`Quitar ${line.name} del carrito`}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          )}
-        </div>
-
-        {/* Acciones rápidas debajo de la tabla */}
-        {cartLines.length > 0 && (
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div className="flex items-center gap-2">
-              <label className="font-semibold">Desc. global (%):</label>
-              <input
-                type="number"
-                min={0}
-                max={100}
-                step="0.5"
-                className="h-8 w-20 rounded border px-2 font-semibold"
-                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                value={globalDiscountPct}
-                onChange={(e) => setGlobalDiscountPct(Number(e.target.value))}
-              />
-              <input
-                className="field-input h-8 max-w-xs py-1 text-xs"
-                placeholder="Nota u orden de compra..."
-                value={cartNotes}
-                onChange={(e) => setCartNotes(e.target.value)}
-              />
-            </div>
-
-            <div className="flex items-center gap-2">
-              {hasPermission('quotes.manage') && (
-                <button
-                  type="button"
-                  disabled={quoteSaving}
-                  className="btn py-1 text-xs"
-                  onClick={() => void handleSaveAsQuote()}
-                >
-                  <FileText size={14} /> Guardar cotización
-                </button>
-              )}
-              <button type="button" className="btn btn-danger py-1 text-xs" onClick={() => clearCart(true)}>
-                Vaciar carrito
-              </button>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* Panel derecho ~35%: cliente, métodos de pago, denominaciones físicas y vuelto óptimo (RF-02, RF-07, RF-12, RF-13) */}
-      <aside
-        ref={paymentSectionRef}
-        className="flex min-w-0 flex-col justify-between p-2.5 lg:w-[35%] lg:basis-[35%]"
-        style={{ backgroundColor: 'var(--surface)' }}
-      >
-        <div className="space-y-3">
-          {!activeSession && (
-            <div
-              className="flex items-center justify-between gap-2 rounded border p-2.5 text-xs font-semibold"
-              style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-ink)' }}
-            >
-              <span>Turno de caja cerrado. Debe abrir caja antes de facturar.</span>
-              <button type="button" className="btn py-1 text-xs" onClick={() => navigate('/cash')}>
-                <Vault size={14} /> Abrir caja
-              </button>
-            </div>
-          )}
-
-          {/* Alertas de bajo sencillo RF-13 */}
-          {activeSession && lowCoins.length > 0 && (
-            <div
-              className="flex items-start gap-2 rounded border px-2.5 py-2 text-xs"
-              style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-ink)' }}
-            >
-              <AlertTriangle size={15} className="mt-0.5 shrink-0" />
-              <div>
-                <div className="font-bold">Alerta de sencillo bajo en gaveta</div>
-                <div>
-                  {lowCoins.map((c) => `C$ ${c.value}: ${c.qty} pza(s) (mín. ${c.threshold})`).join(' · ')}
+                <div className="flex items-center gap-1.5">
+                  {hasPermission('quotes.manage') && (
+                    <button
+                      type="button"
+                      disabled={quoteSaving}
+                      className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                      onClick={() => void handleSaveAsQuote()}
+                    >
+                      <FileText size={13} /> Guardar cotización
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-danger min-h-0 px-2.5 py-1.5 text-xs"
+                    onClick={() => clearCart(true)}
+                  >
+                    Vaciar
+                  </button>
                 </div>
               </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Panel derecho ~35%: cliente, métodos de pago, denominaciones y cobro */}
+      <aside
+        ref={paymentSectionRef}
+        className="flex min-w-0 flex-col justify-between border-t p-4 lg:w-[35%] lg:basis-[35%] lg:border-t-0 lg:border-l"
+        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
+      >
+        <div className="space-y-3.5">
+          {!activeSession && (
+            <div
+              className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--warn-bg)',
+                borderColor: 'var(--warn-border)',
+                color: 'var(--warn-ink)',
+              }}
+            >
+              <span>Turno cerrado. Abra caja para facturar.</span>
+              <button
+                type="button"
+                className="btn min-h-0 px-2.5 py-1 text-xs"
+                onClick={() => navigate('/cash')}
+              >
+                <Vault size={13} /> Abrir caja
+              </button>
             </div>
           )}
 
-          {/* Cliente */}
+          {/* Alerta compacta y desplegable de bajo sencillo (RF-13) */}
+          {activeSession && lowCoins.length > 0 && (
+            <div
+              className="rounded-xl border px-3 py-2 text-xs"
+              style={{
+                backgroundColor: 'var(--warn-bg)',
+                borderColor: 'var(--warn-border)',
+                color: 'var(--warn-ink)',
+              }}
+            >
+              <button
+                type="button"
+                className="flex w-full items-center justify-between gap-2 text-left font-medium"
+                onClick={() => setShowLowCoinsDetail((v) => !v)}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle size={14} className="shrink-0" />
+                  <span>Sencillo bajo en {lowCoins.length} denominación(es)</span>
+                </span>
+                {showLowCoinsDetail ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              {showLowCoinsDetail && (
+                <div className="mt-1.5 border-t pt-1.5 text-[11px] leading-relaxed" style={{ borderColor: 'var(--warn-border)' }}>
+                  {lowCoins.map((c) => `C$ ${c.value}: ${c.qty} pza(s) (mín. ${c.threshold})`).join(' · ')}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* Selector de cliente */}
           <div>
-            <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-              <label htmlFor="pos-customer">Cliente</label>
+            <div className="mb-1.5 flex items-center justify-between text-xs">
+              <label htmlFor="pos-customer" className="font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Cliente
+              </label>
               {selectedCustomer && (
-                <span style={{ color: 'var(--ink-muted)' }}>
-                  Disp. crédito: {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
-                  {selectedCustomer.store_credit > 0 ? ` · A favor: ${formatMoney(selectedCustomer.store_credit)}` : ''}
+                <span className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                  Crédito disp: {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
+                  {selectedCustomer.store_credit > 0
+                    ? ` · A favor: ${formatMoney(selectedCustomer.store_credit)}`
+                    : ''}
                 </span>
               )}
             </div>
@@ -992,19 +1073,22 @@ export function PosPage() {
                 .filter((c) => c.active)
                 .map((c) => (
                   <option key={c.id} value={c.id}>
-                    {c.name} {c.credit_limit > 0 ? `(Cupo C$ ${c.credit_limit})` : ''}
+                    {c.name} {c.credit_limit > 0 ? `· Cupo C$ ${c.credit_limit}` : ''}
                   </option>
                 ))}
             </select>
           </div>
 
-          {/* Métodos de pago y pagos mixtos RF-07 */}
-          <div className="rounded border p-2.5" style={{ borderColor: 'var(--divider)' }}>
-            <div className="mb-2 flex items-center justify-between text-xs">
-              <span className="font-bold">Método de pago</span>
+          {/* Método de pago segmentado y pagos mixtos RF-07 */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-xs">
+              <span className="font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Método de pago
+              </span>
               <button
                 type="button"
-                className="underline font-semibold"
+                className="text-xs font-medium hover:underline"
+                style={{ color: 'var(--ink)' }}
                 onClick={() => {
                   if (!mixedMode) {
                     setMixedMode(true);
@@ -1018,13 +1102,13 @@ export function PosPage() {
                   }
                 }}
               >
-                {mixedMode ? 'Usar método único' : '+ Pago combinado'}
+                {mixedMode ? 'Pago único' : '+ Pago combinado'}
               </button>
             </div>
 
             {!mixedMode ? (
               <div className="space-y-2">
-                <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-5 lg:grid-cols-3">
+                <div className="pill-track grid w-full grid-cols-5">
                   {(['cash', 'transfer', 'card', 'credit', 'store_credit'] as PaymentMethod[]).map((m) => {
                     const active = payments[0]?.method === m;
                     return (
@@ -1034,12 +1118,7 @@ export function PosPage() {
                         onClick={() =>
                           setPayments([{ id: 'primary', method: m, amount: totals.total, reference: '' }])
                         }
-                        className="rounded border px-2 py-1.5 text-xs font-bold"
-                        style={{
-                          borderColor: active ? 'var(--accent)' : 'var(--border)',
-                          backgroundColor: active ? 'var(--accent)' : 'var(--surface)',
-                          color: active ? 'var(--accent-ink)' : 'var(--ink)',
-                        }}
+                        className={`pill-tab justify-center px-1.5 py-1.5 text-[11px] ${active ? 'pill-tab-active' : ''}`}
                       >
                         {METHOD_NAMES[m]}
                       </button>
@@ -1048,20 +1127,23 @@ export function PosPage() {
                 </div>
                 {payments[0] && (payments[0].method === 'transfer' || payments[0].method === 'card') && (
                   <input
-                    className="field-input h-8 text-xs"
-                    placeholder="Referencia bancaria / voucher POS"
+                    className="field-input h-9 text-xs"
+                    placeholder="Referencia bancaria o voucher POS..."
                     value={payments[0].reference}
                     onChange={(e) => setPayments([{ ...payments[0], reference: e.target.value }])}
                   />
                 )}
               </div>
             ) : (
-              <div className="space-y-2">
+              <div
+                className="space-y-2 rounded-xl border p-2.5"
+                style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
+              >
                 {payments.map((p, idx) => (
                   <div key={p.id} className="grid grid-cols-12 items-center gap-1.5 text-xs">
                     <select
                       aria-label={`Método de pago ${idx + 1}`}
-                      className="field-input col-span-5 h-8 py-1 text-xs"
+                      className="field-input col-span-5 min-h-0 py-1.5 text-xs"
                       value={p.method}
                       onChange={(e) => {
                         const copy = [...payments];
@@ -1080,7 +1162,7 @@ export function PosPage() {
                       min={0}
                       step="0.01"
                       aria-label={`Monto de pago ${idx + 1}`}
-                      className="field-input col-span-4 h-8 py-1 text-right text-xs font-semibold"
+                      className="field-input col-span-4 min-h-0 py-1.5 text-right text-xs font-semibold tabular-nums"
                       value={p.amount}
                       onChange={(e) => {
                         const copy = [...payments];
@@ -1089,7 +1171,7 @@ export function PosPage() {
                       }}
                     />
                     <input
-                      className="field-input col-span-2 h-8 py-1 text-xs"
+                      className="field-input col-span-2 min-h-0 py-1.5 text-xs"
                       placeholder="Ref."
                       value={p.reference}
                       onChange={(e) => {
@@ -1101,18 +1183,18 @@ export function PosPage() {
                     <button
                       type="button"
                       disabled={payments.length <= 1}
-                      className="btn col-span-1 h-8 px-1"
+                      className="btn btn-ghost col-span-1 min-h-0 p-1"
                       onClick={() => setPayments(payments.filter((_, i) => i !== idx))}
                       aria-label="Eliminar línea de pago"
                     >
-                      <X size={12} />
+                      <X size={13} />
                     </button>
                   </div>
                 ))}
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between pt-0.5 text-[11px]">
                   <button
                     type="button"
-                    className="underline font-semibold"
+                    className="font-medium hover:underline"
                     onClick={() =>
                       setPayments([
                         ...payments,
@@ -1125,9 +1207,9 @@ export function PosPage() {
                       ])
                     }
                   >
-                    + Agregar otro método
+                    + Agregar método
                   </button>
-                  <span style={{ color: 'var(--ink-muted)' }}>
+                  <span className="tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                     Cubierto: {formatMoney(round2(cashPaymentAmount + nonCashSum))} / {formatMoney(totals.total)}
                   </span>
                 </div>
@@ -1135,41 +1217,51 @@ export function PosPage() {
             )}
           </div>
 
-          {/* Recepción de billetes/monedas y cálculo óptimo de vuelto RF-12, RF-13 */}
+          {/* Efectivo recibido y vuelto óptimo RF-12 */}
           {cashPaymentAmount > 0 && (
             <div
-              className="rounded border p-2.5 text-xs"
+              className="space-y-2.5 rounded-xl border p-3 text-xs"
               style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
             >
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="font-bold">Efectivo recibido ({formatMoney(cashPaymentAmount)} a cubrir)</span>
-                <div className="flex gap-2">
+              <div className="flex items-center justify-between">
+                <span className="font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  Efectivo recibido
+                </span>
+                <div className="flex items-center gap-2.5">
+                  {receivedTotal > 0 && (
+                    <button
+                      type="button"
+                      className="text-[11px] font-medium hover:underline"
+                      style={{ color: 'var(--ink-muted)' }}
+                      onClick={() => setReceivedCounts(emptyDenominationCounts(denominations))}
+                    >
+                      Reiniciar
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="underline font-semibold"
-                    onClick={() => setReceivedCounts(emptyDenominationCounts(denominations))}
-                  >
-                    Limpiar
-                  </button>
-                  <button
-                    type="button"
-                    className="underline font-semibold"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
                     onClick={() => setShowDenomGrid((v) => !v)}
                   >
-                    {showDenomGrid ? 'Ocultar desglose' : 'Desglose completo (F8)'}
+                    <span>{showDenomGrid ? 'Ocultar piezas' : 'Desglose'}</span>
+                    <span className="kbd-hint">F8</span>
                   </button>
                 </div>
               </div>
 
-              <div className="mb-2 flex flex-wrap gap-1">
-                <button type="button" className="btn py-1 text-xs" onClick={fillExactCashDenominations}>
+              <div className="grid grid-cols-5 gap-1.5">
+                <button
+                  type="button"
+                  className="btn min-h-0 px-2 py-1.5 text-xs font-semibold"
+                  onClick={fillExactCashDenominations}
+                >
                   Exacto
                 </button>
                 {[1000, 500, 200, 100, 50, 20, 10, 5, 1].map((val) => (
                   <button
                     key={val}
                     type="button"
-                    className="btn py-1 px-2 text-xs"
+                    className="btn min-h-0 px-2 py-1.5 text-xs font-medium tabular-nums"
                     onClick={() => addQuickBill(val)}
                   >
                     +{val}
@@ -1178,60 +1270,64 @@ export function PosPage() {
               </div>
 
               {showDenomGrid && (
-                <div className="mb-2">
-                  <DenominationGrid
-                    denominations={denominations}
-                    counts={receivedCounts}
-                    onChange={setReceivedCounts}
-                    availableInDrawer={drawer}
-                    compact
-                  />
-                </div>
+                <DenominationGrid
+                  denominations={denominations}
+                  counts={receivedCounts}
+                  onChange={setReceivedCounts}
+                  availableInDrawer={drawer}
+                  compact
+                />
               )}
 
               <div
-                className="space-y-1 rounded border p-2"
+                className="space-y-1.5 rounded-xl border p-2.5 tabular-nums"
                 style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
               >
                 <div className="flex justify-between">
-                  <span>Recibido del cliente:</span>
-                  <span className="font-bold">{formatMoney(receivedTotal)}</span>
+                  <span style={{ color: 'var(--ink-muted)' }}>Recibido</span>
+                  <span className="font-semibold">{formatMoney(receivedTotal)}</span>
                 </div>
                 <div className="flex justify-between">
-                  <span>Vuelto requerido:</span>
-                  <span className="font-bold">{formatMoney(rawChangeNeeded)}</span>
+                  <span style={{ color: 'var(--ink-muted)' }}>Vuelto a entregar</span>
+                  <span className="font-semibold">{formatMoney(rawChangeNeeded)}</span>
                 </div>
 
                 {rawChangeNeeded > 0 && changePlan.exact && (
                   <div
-                    className="mt-1 rounded border px-2 py-1"
-                    style={{ backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }}
+                    className="mt-1 rounded-lg border px-2.5 py-1.5 text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--ok-bg)',
+                      borderColor: 'var(--ok-border)',
+                      color: 'var(--ok-ink)',
+                    }}
                   >
-                    <div className="font-bold">
-                      Entregar {changePlan.exact.pieces} pieza(s) de gaveta:
+                    <div className="font-semibold">
+                      Entregar {changePlan.exact.pieces} pieza(s):
                     </div>
                     <div>
-                      {changePlan.exact.breakdown
-                        .map((b) => `${b.qty} × C$ ${b.value}`)
-                        .join(' + ')}
+                      {changePlan.exact.breakdown.map((b) => `${b.qty} × C$ ${b.value}`).join(' + ')}
                     </div>
                   </div>
                 )}
 
                 {rawChangeNeeded > 0 && !changePlan.exact && (
                   <div
-                    className="mt-1 space-y-1.5 rounded border p-2"
-                    style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }}
+                    className="mt-1 space-y-1.5 rounded-lg border p-2 text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--danger-bg)',
+                      borderColor: 'var(--danger-border)',
+                      color: 'var(--danger-ink)',
+                    }}
                     role="alert"
                   >
-                    <div className="font-bold">
-                      No hay piezas físicas en gaveta para dar {formatMoney(rawChangeNeeded)} exactos.
+                    <div className="font-semibold">
+                      Sin piezas exactas en gaveta para {formatMoney(rawChangeNeeded)}
                     </div>
                     <div className="flex flex-wrap gap-1.5">
                       {changePlan.below && Math.abs(rawChangeNeeded - changePlan.below.amount) <= 1 && (
                         <button
                           type="button"
-                          className={`btn py-0.5 text-xs ${roundingChoice === 'below' ? 'btn-primary' : ''}`}
+                          className={`btn min-h-0 px-2 py-1 text-[11px] ${roundingChoice === 'below' ? 'btn-primary' : ''}`}
                           onClick={() => setRoundingChoice('below')}
                         >
                           Dar {formatMoney(changePlan.below.amount)}
@@ -1240,7 +1336,7 @@ export function PosPage() {
                       {changePlan.above && Math.abs(changePlan.above.amount - rawChangeNeeded) <= 1 && (
                         <button
                           type="button"
-                          className={`btn py-0.5 text-xs ${roundingChoice === 'above' ? 'btn-primary' : ''}`}
+                          className={`btn min-h-0 px-2 py-1 text-[11px] ${roundingChoice === 'above' ? 'btn-primary' : ''}`}
                           onClick={() => setRoundingChoice('above')}
                         >
                           Dar {formatMoney(changePlan.above.amount)}
@@ -1249,8 +1345,12 @@ export function PosPage() {
                     </div>
                     {effectiveChange.possible && effectiveChange.breakdown.length > 0 && (
                       <div
-                        className="rounded border px-2 py-1"
-                        style={{ backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }}
+                        className="rounded-md border px-2 py-1"
+                        style={{
+                          backgroundColor: 'var(--ok-bg)',
+                          borderColor: 'var(--ok-border)',
+                          color: 'var(--ok-ink)',
+                        }}
                       >
                         Seleccionado: {formatMoney(effectiveChange.amount)} (
                         {effectiveChange.breakdown.map((b) => `${b.qty} × C$ ${b.value}`).join(' + ')})
@@ -1263,16 +1363,16 @@ export function PosPage() {
           )}
         </div>
 
-        {/* Totales y confirmación de cobro */}
-        <div className="mt-3 space-y-2 border-t pt-3" style={{ borderColor: 'var(--divider)' }}>
-          <div className="space-y-1 text-xs">
+        {/* Resumen final y botón ejecutivo de cobro */}
+        <div className="mt-4 space-y-3 border-t pt-3.5" style={{ borderColor: 'var(--divider)' }}>
+          <div className="space-y-1 text-xs tabular-nums">
             <div className="flex justify-between">
               <span style={{ color: 'var(--ink-muted)' }}>Subtotal sin IVA</span>
               <span>{formatMoney(totals.subtotal)}</span>
             </div>
             {totals.discount > 0 && (
               <div className="flex justify-between">
-                <span style={{ color: 'var(--ink-muted)' }}>Descuento aplicado</span>
+                <span style={{ color: 'var(--ink-muted)' }}>Descuento</span>
                 <span>-{formatMoney(totals.discount)}</span>
               </div>
             )}
@@ -1280,33 +1380,44 @@ export function PosPage() {
               <span style={{ color: 'var(--ink-muted)' }}>IVA</span>
               <span>{formatMoney(totals.tax)}</span>
             </div>
-            <div className="flex items-baseline justify-between border-t pt-1.5 text-lg font-bold" style={{ borderColor: 'var(--divider)' }}>
-              <span>TOTAL A COBRAR</span>
-              <span>{formatMoney(totals.total)}</span>
+            <div
+              className="flex items-baseline justify-between border-t pt-2.5"
+              style={{ borderColor: 'var(--divider)' }}
+            >
+              <span className="text-xs font-semibold tracking-wide uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Total a cobrar
+              </span>
+              <span className="text-2xl font-bold tracking-tight">{formatMoney(totals.total)}</span>
             </div>
           </div>
 
-          <label className="flex items-center gap-2 text-xs font-semibold">
+          <label className="flex cursor-pointer items-center gap-2 text-xs" style={{ color: 'var(--ink-muted)' }}>
             <input
               type="checkbox"
+              className="rounded"
               checked={printTicket}
               onChange={(e) => setPrintTicket(e.target.checked)}
             />
-            Imprimir ticket térmico 80 mm al confirmar (CAJA 3 abre siempre en efectivo)
+            <span>Imprimir ticket 80 mm al confirmar (CAJA 3 abre en efectivo)</span>
           </label>
 
           <button
             type="button"
             disabled={submitting || cartLines.length === 0}
             onClick={() => void handleConfirmSale()}
-            className="btn btn-primary w-full py-2.5 text-base font-bold"
+            className="btn btn-charge h-12 w-full justify-between px-4 text-sm"
           >
-            {submitting ? 'Procesando cobro...' : `Confirmar cobro ${formatMoney(totals.total)} (F9)`}
+            <span>{submitting ? 'Procesando cobro...' : `Confirmar cobro · ${formatMoney(totals.total)}`}</span>
+            <span
+              className="rounded-md px-2 py-0.5 font-mono text-xs"
+              style={{ backgroundColor: 'rgba(0,0,0,0.18)' }}
+            >
+              F9
+            </span>
           </button>
         </div>
       </aside>
 
-      {/* Modal de alta rápida desde el POS con código o nombre prellenado (RF-04) */}
       <ProductFormModal
         open={quickCreateOpen}
         branchId={ctx.branch.id}

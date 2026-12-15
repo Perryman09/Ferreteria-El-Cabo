@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Database, LogIn, UserPlus } from 'lucide-react';
+import { Database, Hammer, LogIn, UserPlus } from 'lucide-react';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 
@@ -32,7 +32,7 @@ export function LoginPage() {
         });
         if (err) throw err;
         setMessage(
-          'Cuenta creada en Supabase Auth. El primer usuario registrado queda activo como Administrador; los siguientes requieren activación.',
+          'Cuenta creada. El primer usuario queda activo como Administrador; los siguientes requieren activación.',
         );
         await refreshAll();
       }
@@ -45,23 +45,25 @@ export function LoginPage() {
 
   return (
     <main className="flex min-h-screen items-center justify-center p-4">
-      <div
-        className="w-full max-w-md rounded border p-6"
-        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-      >
-        <div className="mb-5 border-b pb-4" style={{ borderColor: 'var(--divider)' }}>
-          <div className="text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-            [LOGO] BORRADOR VISUAL PENDIENTE DE MARCA
+      <div className="surface-card w-full max-w-[400px] p-7">
+        <div className="mb-6 flex items-center gap-3.5">
+          <div
+            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl"
+            style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
+          >
+            <Hammer size={20} strokeWidth={2.2} />
           </div>
-          <h1 className="mt-1 text-xl font-bold">Ferretería El Cabo</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Sistema POS, Control de Caja CAJA 3 e Inventario Serverless
-          </p>
+          <div>
+            <h1 className="text-lg font-semibold leading-tight">Ferretería El Cabo</h1>
+            <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+              Punto de Venta, Caja e Inventario
+            </p>
+          </div>
         </div>
 
         {(error || authError) && (
           <div
-            className="mb-4 rounded border px-3 py-2 text-xs font-semibold"
+            className="mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
             style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }}
             role="alert"
           >
@@ -71,7 +73,7 @@ export function LoginPage() {
 
         {message && (
           <div
-            className="mb-4 rounded border px-3 py-2 text-xs font-semibold"
+            className="mb-4 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
             style={{ backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }}
           >
             {message}
@@ -79,32 +81,57 @@ export function LoginPage() {
         )}
 
         {isSupabaseConfigured ? (
-          <form onSubmit={handleSubmit} className="space-y-3">
+          <form onSubmit={handleSubmit} className="space-y-3.5">
+            <div className="pill-track w-full">
+              <button
+                type="button"
+                className={`pill-tab flex-1 justify-center ${mode === 'signin' ? 'pill-tab-active' : ''}`}
+                onClick={() => setMode('signin')}
+              >
+                Iniciar sesión
+              </button>
+              <button
+                type="button"
+                className={`pill-tab flex-1 justify-center ${mode === 'signup' ? 'pill-tab-active' : ''}`}
+                onClick={() => setMode('signup')}
+              >
+                Crear cuenta
+              </button>
+            </div>
+
             {mode === 'signup' && (
               <div>
-                <label className="mb-1 block text-xs font-semibold">Nombre completo *</label>
+                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  Nombre del operador
+                </label>
                 <input
                   required
                   className="field-input"
                   value={fullName}
                   onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Nombre del operador"
+                  placeholder="Nombre y apellido"
                 />
               </div>
             )}
+
             <div>
-              <label className="mb-1 block text-xs font-semibold">Correo electrónico *</label>
+              <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Correo electrónico
+              </label>
               <input
                 required
                 type="email"
                 className="field-input"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                placeholder="usuario@dominio.com"
+                placeholder="operador@ferreteriaelcabo.com"
               />
             </div>
+
             <div>
-              <label className="mb-1 block text-xs font-semibold">Contraseña *</label>
+              <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Contraseña
+              </label>
               <input
                 required
                 minLength={6}
@@ -116,35 +143,28 @@ export function LoginPage() {
               />
             </div>
 
-            <button type="submit" disabled={busy} className="btn btn-primary w-full">
-              {mode === 'signin' ? <LogIn size={16} /> : <UserPlus size={16} />}
-              {busy ? 'Procesando...' : mode === 'signin' ? 'Iniciar sesión' : 'Registrar usuario'}
-            </button>
-
-            <button
-              type="button"
-              className="btn w-full text-xs"
-              onClick={() => setMode(mode === 'signin' ? 'signup' : 'signin')}
-            >
-              {mode === 'signin' ? 'Crear primera cuenta en Supabase' : 'Ya tengo cuenta, iniciar sesión'}
+            <button type="submit" disabled={busy} className="btn btn-primary mt-1 w-full py-2.5">
+              {mode === 'signin' ? <LogIn size={15} /> : <UserPlus size={15} />}
+              {busy ? 'Accediendo...' : mode === 'signin' ? 'Entrar al sistema' : 'Registrar cuenta'}
             </button>
           </form>
         ) : (
           <div
-            className="mb-4 space-y-2 rounded border p-3 text-xs"
+            className="mb-5 space-y-2 rounded-xl border p-3.5 text-xs"
             style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--divider)' }}
           >
-            <div className="font-bold">Proyecto Supabase aún no configurado</div>
-            <p style={{ color: 'var(--ink-muted)' }}>
-              Para conectar la base de datos en la nube, ejecute <code>supabase/schema.sql</code> en el SQL Editor de Supabase y defina <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> en <code>.env.local</code> o Vercel.
+            <div className="font-semibold">Conexión a Supabase pendiente</div>
+            <p className="leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+              Ejecute <code>supabase/schema.sql</code> en su proyecto Supabase y configure{' '}
+              <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> para sincronización en la nube.
             </p>
           </div>
         )}
 
-        <div className="mt-4 border-t pt-4" style={{ borderColor: 'var(--divider)' }}>
-          <button type="button" className="btn w-full" onClick={() => void enterLocalMode()}>
-            <Database size={16} />
-            Operar en modo local del navegador (IndexedDB)
+        <div className="mt-5 border-t pt-4" style={{ borderColor: 'var(--divider)' }}>
+          <button type="button" className="btn w-full py-2.5" onClick={() => void enterLocalMode()}>
+            <Database size={15} />
+            Entrar en modo local (IndexedDB)
           </button>
         </div>
       </div>

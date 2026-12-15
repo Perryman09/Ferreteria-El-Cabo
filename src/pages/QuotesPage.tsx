@@ -184,11 +184,11 @@ export function QuotesPage() {
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-6xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Cotizaciones y Proformas (RF-31)</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <h1 className="text-xl font-semibold">Cotizaciones y Proformas</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Vigencia en días sin descontar inventario · Exportables a PDF o WhatsApp · Convertibles a venta en un clic
           </p>
         </div>
@@ -198,11 +198,7 @@ export function QuotesPage() {
       </div>
 
       {creating && (
-        <form
-          onSubmit={handleSaveQuote}
-          className="space-y-3 rounded border p-4"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-        >
+        <form onSubmit={handleSaveQuote} className="surface-card space-y-3 p-5">
           <h2 className="text-base font-bold">Emitir proforma formal</h2>
           <div className="grid gap-3 sm:grid-cols-4">
             <div>
@@ -354,28 +350,28 @@ export function QuotesPage() {
       )}
 
       {loading ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-6 text-sm">
           Cargando cotizaciones...
         </div>
       ) : quotes.length === 0 ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
           No hay cotizaciones emitidas todavía. Puede crearlas desde aquí o directamente desde el carrito del Punto de Venta.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          <table className="w-full border-collapse text-xs">
+        <div className="surface-card overflow-x-auto">
+          <table className="data-table">
             <thead>
-              <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                <th className="p-2.5">Folio</th>
-                <th className="p-2.5">Cliente</th>
-                <th className="p-2.5">Emitida</th>
-                <th className="p-2.5">Vigencia</th>
-                <th className="p-2.5">Estado</th>
-                <th className="p-2.5 text-right">Total</th>
-                <th className="p-2.5 text-right">Acciones</th>
+              <tr className="text-left">
+                <th>Folio</th>
+                <th>Cliente</th>
+                <th>Emitida</th>
+                <th>Vigencia</th>
+                <th>Estado</th>
+                <th className="text-right">Total</th>
+                <th className="text-right">Acciones</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+            <tbody>
               {quotes.map((q) => (
                 <tr key={q.id}>
                   <td className="p-2.5 font-bold">#{String(q.folio).padStart(5, '0')}</td>

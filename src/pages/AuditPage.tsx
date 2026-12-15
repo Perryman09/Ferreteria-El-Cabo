@@ -64,12 +64,12 @@ export function AuditPage() {
   ];
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-7xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Bitácora Inmutable de Auditoría (RF-35)</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Registro protegido contra edición/borrado de anulaciones, cambios de precios, bajas de carrito, aperturas de CAJA 3 y arqueos Z
+          <h1 className="text-xl font-semibold">Bitácora de Auditoría</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Registro inmutable de anulaciones, cambios de precios, bajas de carrito, aperturas de CAJA 3 y arqueos Z
           </p>
         </div>
 
@@ -109,26 +109,26 @@ export function AuditPage() {
       </div>
 
       {loading ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-6 text-sm">
           Cargando eventos de auditoría...
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-6 text-sm" style={{ color: 'var(--ink-muted)' }}>
           No hay eventos registrados para el filtro seleccionado.
         </div>
       ) : (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
-          <table className="w-full border-collapse text-xs">
+        <div className="surface-card overflow-x-auto">
+          <table className="data-table">
             <thead>
-              <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                <th className="p-2.5">Fecha y hora</th>
-                <th className="p-2.5">Acción auditada</th>
-                <th className="p-2.5">Entidad</th>
-                <th className="p-2.5">Usuario</th>
-                <th className="p-2.5">Detalles</th>
+              <tr className="text-left">
+                <th>Fecha y hora</th>
+                <th>Acción auditada</th>
+                <th>Entidad</th>
+                <th>Usuario</th>
+                <th>Detalles</th>
               </tr>
             </thead>
-            <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+            <tbody>
               {filtered.map((log) => (
                 <tr key={log.id}>
                   <td className="p-2.5 whitespace-nowrap">{new Date(log.created_at).toLocaleString('es-NI')}</td>

@@ -145,11 +145,11 @@ export function CashPage() {
   const currentDrawerTotal = breakdownTotal(drawer);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-5xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Control de Caja, Monedas y Gaveta CAJA 3</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <h1 className="text-xl font-semibold">Control de Caja y Gaveta CAJA 3</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Apertura por denominación, saldo físico en tiempo real, movimientos, Corte X y Cierre Ciego Z
           </p>
         </div>
@@ -169,10 +169,7 @@ export function CashPage() {
       </div>
 
       {zResult && (
-        <div
-          className="space-y-3 rounded border p-4"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-        >
+        <div className="surface-card space-y-3 p-5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-base font-bold">Resultado del Cierre Ciego Z ({zResult.register.name})</h2>
             <button type="button" className="btn text-xs" onClick={() => exportZReportPdf(zResult)}>
@@ -214,11 +211,7 @@ export function CashPage() {
       )}
 
       {!activeSession ? (
-        <form
-          onSubmit={handleOpenSession}
-          className="space-y-4 rounded border p-4"
-          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-        >
+        <form onSubmit={handleOpenSession} className="surface-card space-y-4 p-5">
           <div className="flex items-center gap-2">
             <Vault size={18} />
             <div>
@@ -254,69 +247,66 @@ export function CashPage() {
             </div>
           )}
 
-          <div className="flex flex-wrap gap-2">
+          <div className="pill-track">
             <button
               type="button"
-              className={`btn ${tab === 'drawer' ? 'btn-primary' : ''}`}
+              className={`pill-tab ${tab === 'drawer' ? 'pill-tab-active' : ''}`}
               onClick={() => setTab('drawer')}
             >
-              Inventario físico en gaveta
+              Inventario en gaveta
             </button>
             <button
               type="button"
-              className={`btn ${tab === 'movement' ? 'btn-primary' : ''}`}
+              className={`pill-tab ${tab === 'movement' ? 'pill-tab-active' : ''}`}
               onClick={() => setTab('movement')}
             >
-              Entrada / Retiro con desglose (RF-15)
+              Entrada / Retiro
             </button>
             <button
               type="button"
-              className={`btn ${tab === 'x_cut' ? 'btn-primary' : ''}`}
+              className={`pill-tab ${tab === 'x_cut' ? 'pill-tab-active' : ''}`}
               onClick={() => void handleLoadXCut()}
             >
-              Corte parcial X (RF-16)
+              Corte parcial X
             </button>
             <button
               type="button"
-              className={`btn ${tab === 'z_close' ? 'btn-primary' : ''}`}
+              className={`pill-tab ${tab === 'z_close' ? 'pill-tab-active' : ''}`}
               onClick={() => setTab('z_close')}
             >
-              Cierre ciego Z (RF-16)
+              Cierre ciego Z
             </button>
           </div>
 
           {tab === 'drawer' && (
-            <div
-              className="rounded border p-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-            >
-              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="surface-card overflow-hidden">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b p-4" style={{ borderColor: 'var(--divider)' }}>
                 <div>
-                  <h2 className="text-base font-bold">Piezas disponibles en gaveta {selectedRegister.name}</h2>
+                  <h2 className="text-sm font-semibold">Piezas disponibles en {selectedRegister.name}</h2>
                   <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
                     Apertura: {new Date(activeSession.opened_at).toLocaleString('es-NI')} · Fondo inicial:{' '}
                     {formatMoney(activeSession.opening_amount)}
                   </p>
                 </div>
-                <div className="text-right">
+                <div className="text-right tabular-nums">
                   <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                    Efectivo actual por denominación
+                    Efectivo actual
                   </div>
                   <div className="text-lg font-bold">{formatMoney(currentDrawerTotal)}</div>
                 </div>
               </div>
 
-              <table className="w-full border-collapse text-sm">
+              <table className="data-table">
                 <thead>
-                  <tr className="border-b text-left text-xs" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
-                    <th className="p-2">Denominación</th>
-                    <th className="p-2">Tipo</th>
-                    <th className="p-2 text-right">Piezas en gaveta</th>
-                    <th className="p-2 text-right">Umbral alerta</th>
-                    <th className="p-2 text-right">Subtotal</th>
+                  <tr className="text-left">
+                    <th>Denominación</th>
+                    <th>Tipo</th>
+                    <th className="text-right">Piezas en gaveta</th>
+                    <th className="text-right">Umbral alerta</th>
+                    <th className="text-right">Subtotal</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                <tbody>
                   {denominations.map((d) => {
                     const qty = drawer.find((x) => x.value === d.value)?.qty ?? 0;
                     const low = d.low_threshold > 0 && qty < d.low_threshold;
@@ -341,11 +331,7 @@ export function CashPage() {
           )}
 
           {tab === 'movement' && (
-            <form
-              onSubmit={handleMovement}
-              className="space-y-3 rounded border p-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-            >
+            <form onSubmit={handleMovement} className="surface-card space-y-4 p-5">
               <h2 className="text-base font-bold">Registrar entrada o salida de efectivo (RF-15)</h2>
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
@@ -395,10 +381,7 @@ export function CashPage() {
           )}
 
           {tab === 'x_cut' && xSummary && (
-            <div
-              className="space-y-3 rounded border p-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
-            >
+            <div className="surface-card space-y-4 p-5">
               <h2 className="text-base font-bold">Corte parcial X (sin cerrar turno)</h2>
               <div className="grid gap-3 sm:grid-cols-4">
                 <div className="rounded border p-3" style={{ borderColor: 'var(--divider)' }}>
@@ -462,11 +445,7 @@ export function CashPage() {
           )}
 
           {tab === 'z_close' && (
-            <form
-              onSubmit={handleCloseZ}
-              className="space-y-4 rounded border p-4"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
-            >
+            <form onSubmit={handleCloseZ} className="surface-card space-y-4 p-5">
               <div className="flex items-start gap-2">
                 <EyeOff size={18} className="mt-0.5 shrink-0" />
                 <div>

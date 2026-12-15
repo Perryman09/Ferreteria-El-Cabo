@@ -134,11 +134,11 @@ export function ReportsPage() {
   const totalProfitSum = round2(salesRows.reduce((a, r) => a + Number(r.profit), 0));
 
   return (
-    <div className="mx-auto max-w-7xl space-y-4 p-4">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+    <div className="mx-auto max-w-7xl space-y-5 p-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Reportes Operativos y Financieros (RF-36)</h1>
-          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <h1 className="text-xl font-semibold">Reportes Operativos y Financieros</h1>
+          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Ventas, utilidad bruta real, rotación, inventario valorizado, artículos sin movimiento y cartera vencida
           </p>
         </div>
@@ -159,7 +159,7 @@ export function ReportsPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="pill-track">
         {(
           [
             ['sales', 'Ventas y utilidad bruta'],
@@ -172,7 +172,7 @@ export function ReportsPage() {
           <button
             key={key}
             type="button"
-            className={`btn text-xs ${tab === key ? 'btn-primary' : ''}`}
+            className={`pill-tab ${tab === key ? 'pill-tab-active' : ''}`}
             onClick={() => setTab(key)}
           >
             {label}
@@ -181,7 +181,7 @@ export function ReportsPage() {
       </div>
 
       {/* Controles de fechas y agrupación */}
-      <div className="flex flex-wrap items-end gap-3 rounded border p-3 text-xs" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+      <div className="surface-card flex flex-wrap items-end gap-3 p-4 text-xs">
         {(tab === 'sales' || tab === 'rotation') && (
           <>
             <div>
@@ -243,11 +243,11 @@ export function ReportsPage() {
       </div>
 
       {loading ? (
-        <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card p-6 text-sm">
           Calculando reporte...
         </div>
       ) : (
-        <div className="overflow-x-auto rounded border" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+        <div className="surface-card overflow-x-auto">
           {tab === 'sales' &&
             (salesRows.length === 0 ? (
               <div className="p-6 text-sm">No hay ventas registradas en el período seleccionado.</div>
