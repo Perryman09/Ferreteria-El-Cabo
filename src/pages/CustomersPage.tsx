@@ -1,0 +1,634 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Banknote, Download, Edit3, FileText, Plus, Search, X } from 'lucide-react';
+import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
+import { useApp } from '@/context/AppContext';
+import { breakdownTotal, mergeBreakdown, planChange } from '@/lib/coinChange';
+import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
+import { formatMoney, round2 } from '@/lib/money';
+import { kickCashDrawer } from '@/services/hardwareService';
+import {
+  fetchCustomerStatement,
+  registerCustomerPayment,
+  saveCustomer,
+} from '@/services/posBackend';
+import type { CustomerCreditPaymentRow, CustomerRow, SaleRow } from '@/types/database';
+
+export function CustomersPage() {
+  const {
+    ctx,
+    customers,
+    activeSession,
+    drawer,
+    selectedRegister,
+    hasPermission,
+    refreshCustomers,
+    refreshSession,
+    notify,
+  } = useApp();
+
+  const [query, setQuery] = useState('');
+  const [formOpen, setFormOpen] = useState(false);
+  const [form, setForm] = useState<Partial<CustomerRow> & { name: string }>({
+    name: '',
+    tax_id: '',
+    phone: '',
+    email: '',
+    address: '',
+    credit_limit: 0,
+    credit_days: 30,
+    notes: '',
+  });
+
+  const [selectedCustomer, setSelectedCustomer] = useState<CustomerRow | null>(null);
+  const [statementSales, setStatementSales] = useState<SaleRow[]>([]);
+  const [statementPayments, setStatementPayments] = useState<CustomerCreditPaymentRow[]>([]);
+  const [loadingStatement, setLoadingStatement] = useState(false);
+
+  const [payModalOpen, setPayModalOpen] = useState(false);
+  const [paySaleId, setPaySaleId] = useState<string>('');
+  const [payAmount, setPayAmount] = useState<number>(0);
+  const [payMethod, setPayMethod] = useState<'cash' | 'transfer' | 'card'>('cash');
+  const [payRef, setPayRef] = useState('');
+  const [payCounts, setPayCounts] = useState<Record<string, number>>({});
+  const [busy, setBusy] = useState(false);
+
+  const denominations = useMemo(() => ctx?.denominations ?? [], [ctx]);
+  const canAssignCredit = hasPermission('customers.credit');
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return customers;
+    return customers.filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.tax_id ?? '').toLowerCase().includes(q) ||
+        (c.phone ?? '').toLowerCase().includes(q),
+    );
+  }, [customers, query]);
+
+  const loadStatement = useCallback(
+    async (customer: CustomerRow) => {
+      setSelectedCustomer(customer);
+      setLoadingStatement(true);
+      try {
+        const res = await fetchCustomerStatement(customer.id);
+        setStatementSales(res.sales);
+        setStatementPayments(res.payments);
+      } catch (err) {
+        notify(err instanceof Error ? err.message : String(err), 'danger');
+      } finally {
+        setLoadingStatement(false);
+      }
+    },
+    [notify],
+  );
+
+  useEffect(() => {
+    if (selectedCustomer) {
+      const updated = customers.find((c) => c.id === selectedCustomer.id);
+      if (updated) setSelectedCustomer(updated);
+    }
+  }, [customers, selectedCustomer]);
+
+  if (!ctx) return null;
+
+  const receivedBd = countsToBreakdown(denominations, payCounts);
+  const receivedCash = round2(breakdownTotal(receivedBd));
+  const changeNeeded = payMethod === 'cash' ? Math.max(0, round2(receivedCash - payAmount)) : 0;
+  const drawerPlusRec = (() => {
+    try {
+      return mergeBreakdown(drawer, receivedBd, 1);
+    } catch {
+      return drawer;
+    }
+  })();
+  const changePlan = planChange(changeNeeded, drawerPlusRec);
+
+  const handleSaveCustomer = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      const saved = await saveCustomer(ctx.branch.id, form);
+      await refreshCustomers();
+      setFormOpen(false);
+      notify(`Cliente "${saved.name}" guardado.`, 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRegisterPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedCustomer) return;
+    if (payMethod === 'cash') {
+      if (!activeSession) {
+        notify('Abra un turno de caja antes de recibir abonos en efectivo.', 'warn');
+        return;
+      }
+      if (receivedCash + 0.001 < payAmount) {
+        notify('El efectivo recibido por denominación es menor al abono.', 'warn');
+        return;
+      }
+      if (changeNeeded > 0 && !changePlan.exact) {
+        notify('No hay piezas suficientes en gaveta para dar el vuelto exacto.', 'danger');
+        return;
+      }
+    }
+
+    setBusy(true);
+    try {
+      const res = await registerCustomerPayment({
+        customer_id: selectedCustomer.id,
+        sale_id: paySaleId || undefined,
+        amount: payAmount,
+        method: payMethod,
+        reference: payRef || undefined,
+        session_id: activeSession?.id,
+        received_breakdown: payMethod === 'cash' ? receivedBd : [],
+        change_breakdown: payMethod === 'cash' && changePlan.exact ? changePlan.exact.breakdown : [],
+      });
+
+      if (payMethod === 'cash' && selectedRegister) {
+        await kickCashDrawer(selectedRegister.drawer_pin);
+      }
+
+      setPayModalOpen(false);
+      await Promise.all([refreshCustomers(), refreshSession(), loadStatement(res.customer)]);
+
+      // Emitir recibo formal de abono en PDF (RF-33)
+      exportToPdf({
+        filename: `recibo-abono-${res.customer.name.replace(/\s+/g, '-')}-${res.payment.id.slice(0, 6)}`,
+        title: 'Recibo Oficial de Abono a Cuenta',
+        subtitle: `Cliente: ${res.customer.name} · Fecha: ${new Date(res.payment.created_at).toLocaleString('es-NI')}`,
+        columns: [
+          { header: 'Detalle', value: (r) => r.k },
+          { header: 'Valor', value: (r) => r.v },
+        ],
+        rows: [
+          { k: 'Monto abonado', v: formatMoney(res.payment.amount) },
+          { k: 'Método de pago', v: res.payment.method.toUpperCase() },
+          { k: 'Referencia', v: res.payment.reference ?? '-' },
+          { k: 'Nuevo saldo pendiente', v: formatMoney(res.customer.balance) },
+          {
+            k: 'Cupo de crédito disponible',
+            v: formatMoney(Math.max(0, res.customer.credit_limit - res.customer.balance)),
+          },
+        ],
+      });
+
+      notify(`Abono de ${formatMoney(res.payment.amount)} registrado y recibo generado.`, 'ok');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const statementCols: ExportColumn<SaleRow>[] = [
+    { header: 'Folio', value: (r) => `#${String(r.folio).padStart(6, '0')}` },
+    { header: 'Fecha', value: (r) => new Date(r.created_at).toLocaleDateString('es-NI') },
+    { header: 'Vencimiento', value: (r) => r.due_date ?? '-' },
+    { header: 'Total factura', value: (r) => r.total },
+    { header: 'Saldo pendiente', value: (r) => r.balance_due },
+  ];
+
+  const today = new Date().toISOString().slice(0, 10);
+
+  return (
+    <div className="mx-auto max-w-7xl space-y-4 p-4">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+        <div>
+          <h1 className="text-xl font-bold">Clientes, Cupos de Crédito y Estado de Cuenta</h1>
+          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Límites y plazos de crédito con bloqueo por mora (RF-32), abonos parciales/totales y estado de cuenta (RF-33)
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="relative w-60">
+            <Search
+              size={15}
+              className="pointer-events-none absolute top-1/2 left-2.5 -translate-y-1/2"
+              style={{ color: 'var(--ink-muted)' }}
+            />
+            <input
+              className="field-input pl-8 text-xs"
+              placeholder="Buscar cliente, RUC o teléfono..."
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary text-xs"
+            onClick={() => {
+              setForm({
+                name: '',
+                tax_id: '',
+                phone: '',
+                email: '',
+                address: '',
+                credit_limit: 0,
+                credit_days: 30,
+                notes: '',
+              });
+              setFormOpen(true);
+            }}
+          >
+            <Plus size={15} /> Nuevo cliente
+          </button>
+        </div>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-12">
+        <div
+          className="overflow-x-auto rounded border lg:col-span-7"
+          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
+        >
+          {filtered.length === 0 ? (
+            <div className="p-6 text-sm">
+              No hay clientes registrados. Cree contratistas o clientes frecuentes para habilitar crédito o notas de crédito.
+            </div>
+          ) : (
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="border-b text-left" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
+                  <th className="p-2.5">Cliente</th>
+                  <th className="p-2.5 text-right">Cupo / Plazo</th>
+                  <th className="p-2.5 text-right">Deuda actual</th>
+                  <th className="p-2.5 text-right">Nota crédito</th>
+                  <th className="p-2.5 text-right">Acciones</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                {filtered.map((c) => (
+                  <tr
+                    key={c.id}
+                    style={{
+                      backgroundColor: selectedCustomer?.id === c.id ? 'var(--surface-muted)' : undefined,
+                    }}
+                  >
+                    <td className="p-2.5">
+                      <div className="font-bold">{c.name}</div>
+                      <div style={{ color: 'var(--ink-muted)' }}>
+                        {[c.tax_id, c.phone].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
+                      </div>
+                    </td>
+                    <td className="p-2.5 text-right">
+                      <div>{formatMoney(c.credit_limit)}</div>
+                      <div style={{ color: 'var(--ink-muted)' }}>{c.credit_days} días</div>
+                    </td>
+                    <td className="p-2.5 text-right font-bold">{formatMoney(c.balance)}</td>
+                    <td className="p-2.5 text-right">{c.store_credit > 0 ? formatMoney(c.store_credit) : '-'}</td>
+                    <td className="p-2.5 text-right">
+                      <div className="inline-flex gap-1">
+                        <button
+                          type="button"
+                          className="btn py-1 px-2 text-xs"
+                          onClick={() => void loadStatement(c)}
+                        >
+                          <FileText size={13} /> Cuenta
+                        </button>
+                        <button
+                          type="button"
+                          className="btn py-1 px-2 text-xs"
+                          onClick={() => {
+                            setForm(c);
+                            setFormOpen(true);
+                          }}
+                        >
+                          <Edit3 size={13} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        <div className="lg:col-span-5">
+          {!selectedCustomer ? (
+            <div className="rounded border p-6 text-sm" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+              Seleccione un cliente para consultar su estado de cuenta, facturas vencidas y registrar abonos.
+            </div>
+          ) : (
+            <div className="space-y-3 rounded border p-4" style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}>
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
+                <div>
+                  <h2 className="text-base font-bold">{selectedCustomer.name}</h2>
+                  <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                    Cupo disponible:{' '}
+                    <strong>{formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}</strong> de{' '}
+                    {formatMoney(selectedCustomer.credit_limit)}
+                  </p>
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    className="btn py-1 text-xs"
+                    disabled={statementSales.length === 0}
+                    onClick={() =>
+                      exportToXlsx(`estado-cuenta-${selectedCustomer.name}`, 'EstadoCuenta', statementCols, statementSales)
+                    }
+                  >
+                    <Download size={13} /> Excel
+                  </button>
+                  {selectedCustomer.balance > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-primary py-1 text-xs"
+                      onClick={() => {
+                        setPaySaleId('');
+                        setPayAmount(selectedCustomer.balance);
+                        setPayMethod('cash');
+                        setPayRef('');
+                        setPayCounts(emptyDenominationCounts(denominations));
+                        setPayModalOpen(true);
+                      }}
+                    >
+                      <Banknote size={14} /> Registrar abono
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {loadingStatement ? (
+                <p className="text-xs">Cargando estado de cuenta...</p>
+              ) : (
+                <>
+                  <div>
+                    <div className="mb-1 text-xs font-bold">Facturas al crédito</div>
+                    {statementSales.length === 0 ? (
+                      <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                        Este cliente no registra facturas al crédito.
+                      </p>
+                    ) : (
+                      <div className="max-h-56 overflow-y-auto">
+                        <table className="w-full border-collapse text-xs">
+                          <thead>
+                            <tr className="border-b text-left" style={{ borderColor: 'var(--divider)' }}>
+                              <th className="py-1">Folio</th>
+                              <th className="py-1">Vence</th>
+                              <th className="py-1 text-right">Pendiente</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y" style={{ borderColor: 'var(--divider)' }}>
+                            {statementSales.map((s) => {
+                              const overdue = s.balance_due > 0 && s.due_date && s.due_date < today;
+                              return (
+                                <tr key={s.id}>
+                                  <td className="py-1.5 font-bold">#{String(s.folio).padStart(6, '0')}</td>
+                                  <td className="py-1.5" style={{ color: overdue ? 'var(--danger-ink)' : undefined }}>
+                                    {s.due_date ?? '-'}
+                                    {overdue ? ' (Vencida)' : ''}
+                                  </td>
+                                  <td className="py-1.5 text-right font-semibold">{formatMoney(s.balance_due)}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div>
+                    <div className="mb-1 text-xs font-bold">Abonos recibidos ({statementPayments.length})</div>
+                    {statementPayments.length === 0 ? (
+                      <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                        Sin abonos registrados aún.
+                      </p>
+                    ) : (
+                      <div className="max-h-40 space-y-1 overflow-y-auto text-xs">
+                        {statementPayments.map((p) => (
+                          <div
+                            key={p.id}
+                            className="flex justify-between rounded border px-2 py-1"
+                            style={{ borderColor: 'var(--divider)' }}
+                          >
+                            <span>
+                              {new Date(p.created_at).toLocaleDateString('es-NI')} · {p.method.toUpperCase()}
+                            </span>
+                            <span className="font-bold">{formatMoney(p.amount)}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Modal crear/editar cliente */}
+      {formOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Formulario de cliente"
+        >
+          <form
+            onSubmit={handleSaveCustomer}
+            className="w-full max-w-lg space-y-3 rounded border p-4"
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
+              <h2 className="text-base font-bold">{form.id ? 'Editar cliente' : 'Registrar cliente'}</h2>
+              <button type="button" className="btn" onClick={() => setFormOpen(false)} aria-label="Cerrar">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold">Nombre o razón social *</label>
+                <input
+                  required
+                  className="field-input text-xs"
+                  value={form.name}
+                  onChange={(e) => setForm({ ...form, name: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">RUC / Cédula</label>
+                <input
+                  className="field-input text-xs"
+                  value={form.tax_id ?? ''}
+                  onChange={(e) => setForm({ ...form, tax_id: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Teléfono / WhatsApp</label>
+                <input
+                  className="field-input text-xs"
+                  value={form.phone ?? ''}
+                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Límite de crédito (C$)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  disabled={!canAssignCredit}
+                  className="field-input text-xs"
+                  value={form.credit_limit ?? 0}
+                  onChange={(e) => setForm({ ...form, credit_limit: Number(e.target.value) })}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Plazo de crédito (días)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step={1}
+                  disabled={!canAssignCredit}
+                  className="field-input text-xs"
+                  value={form.credit_days ?? 0}
+                  onChange={(e) => setForm({ ...form, credit_days: Number(e.target.value) })}
+                />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-xs font-semibold">Dirección</label>
+                <input
+                  className="field-input text-xs"
+                  value={form.address ?? ''}
+                  onChange={(e) => setForm({ ...form, address: e.target.value })}
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" className="btn text-xs" onClick={() => setFormOpen(false)}>
+                Cancelar
+              </button>
+              <button type="submit" disabled={busy} className="btn btn-primary text-xs">
+                {busy ? 'Guardando...' : 'Guardar cliente'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Modal registrar abono RF-33 */}
+      {payModalOpen && selectedCustomer && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(15, 15, 15, 0.65)' }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Registrar abono de cliente"
+        >
+          <form
+            onSubmit={handleRegisterPayment}
+            className="flex max-h-[92vh] w-full max-w-xl flex-col rounded border"
+            style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+          >
+            <div className="flex items-center justify-between border-b px-4 py-3" style={{ borderColor: 'var(--divider)' }}>
+              <div>
+                <h2 className="text-base font-bold">Registrar abono · {selectedCustomer.name}</h2>
+                <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                  Saldo pendiente actual: {formatMoney(selectedCustomer.balance)}
+                </p>
+              </div>
+              <button type="button" className="btn" onClick={() => setPayModalOpen(false)} aria-label="Cerrar">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-4 text-xs">
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block font-semibold">Aplicar a</label>
+                  <select className="field-input text-xs" value={paySaleId} onChange={(e) => setPaySaleId(e.target.value)}>
+                    <option value="">Facturas más antiguas (FIFO)</option>
+                    {statementSales
+                      .filter((s) => s.balance_due > 0)
+                      .map((s) => (
+                        <option key={s.id} value={s.id}>
+                          #{String(s.folio).padStart(6, '0')} ({formatMoney(s.balance_due)})
+                        </option>
+                      ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">Monto a abonar (C$) *</label>
+                  <input
+                    required
+                    type="number"
+                    min={0.01}
+                    max={selectedCustomer.balance}
+                    step="0.01"
+                    className="field-input text-xs"
+                    value={payAmount}
+                    onChange={(e) => setPayAmount(Number(e.target.value))}
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block font-semibold">Método</label>
+                  <select
+                    className="field-input text-xs"
+                    value={payMethod}
+                    onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}
+                  >
+                    <option value="cash">Efectivo</option>
+                    <option value="transfer">Transferencia</option>
+                    <option value="card">Tarjeta</option>
+                  </select>
+                </div>
+              </div>
+
+              {payMethod !== 'cash' && (
+                <input
+                  className="field-input text-xs"
+                  placeholder="Referencia bancaria / comprobante"
+                  value={payRef}
+                  onChange={(e) => setPayRef(e.target.value)}
+                />
+              )}
+
+              {payMethod === 'cash' && (
+                <div className="space-y-2">
+                  <div className="font-bold">Billetes y monedas recibidas</div>
+                  <DenominationGrid
+                    denominations={denominations}
+                    counts={payCounts}
+                    onChange={setPayCounts}
+                    availableInDrawer={drawer}
+                    compact
+                  />
+                  {changeNeeded > 0 && (
+                    <div className="rounded border p-2" style={{ borderColor: 'var(--divider)' }}>
+                      Vuelto a entregar: <strong>{formatMoney(changeNeeded)}</strong>
+                      {changePlan.exact
+                        ? ` (${changePlan.exact.breakdown.map((b) => `${b.qty}×C$${b.value}`).join(' + ')})`
+                        : ' · Sin cambio exacto en gaveta'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end gap-2 border-t px-4 py-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
+              <button type="button" className="btn" onClick={() => setPayModalOpen(false)}>
+                Cancelar
+              </button>
+              <button type="submit" disabled={busy} className="btn btn-primary">
+                {busy ? 'Registrando...' : 'Confirmar abono y emitir recibo PDF'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+    </div>
+  );
+}

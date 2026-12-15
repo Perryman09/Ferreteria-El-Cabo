@@ -5,6 +5,14 @@ import { LoginPage } from '@/pages/LoginPage';
 import { PosPage } from '@/pages/PosPage';
 import { CashPage } from '@/pages/CashPage';
 import { SalesPage } from '@/pages/SalesPage';
+import { ProductsPage } from '@/pages/ProductsPage';
+import { InventoryPage } from '@/pages/InventoryPage';
+import { PurchasesPage } from '@/pages/PurchasesPage';
+import { CustomersPage } from '@/pages/CustomersPage';
+import { QuotesPage } from '@/pages/QuotesPage';
+import { ReportsPage } from '@/pages/ReportsPage';
+import { AuditPage } from '@/pages/AuditPage';
+import { SettingsPage } from '@/pages/SettingsPage';
 
 function AuthenticatedRoutes() {
   const { loading, ctx, hasPermission } = useApp();
@@ -21,7 +29,7 @@ function AuthenticatedRoutes() {
     return <LoginPage />;
   }
 
-  const defaultRoute = hasPermission('pos.sell') ? '/pos' : '/sales';
+  const defaultRoute = hasPermission('pos.sell') ? '/pos' : '/products';
 
   return (
     <AppShell>
@@ -29,6 +37,14 @@ function AuthenticatedRoutes() {
         <Route path="/pos" element={<PosPage />} />
         <Route path="/cash" element={<CashPage />} />
         <Route path="/sales" element={<SalesPage />} />
+        <Route path="/products" element={<ProductsPage />} />
+        <Route path="/inventory" element={<InventoryPage />} />
+        <Route path="/purchases" element={<PurchasesPage />} />
+        <Route path="/customers" element={<CustomersPage />} />
+        <Route path="/quotes" element={<QuotesPage />} />
+        <Route path="/reports" element={<ReportsPage />} />
+        <Route path="/audit" element={<AuditPage />} />
+        <Route path="/settings" element={<SettingsPage />} />
         <Route path="*" element={<Navigate to={defaultRoute} replace />} />
       </Routes>
     </AppShell>

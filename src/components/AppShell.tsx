@@ -1,15 +1,23 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
+  BarChart3,
+  Boxes,
   Cpu,
+  FileText,
   History,
   LockOpen,
   LogOut,
   Menu,
   Moon,
+  Package,
   RefreshCw,
+  Settings,
+  ShieldAlert,
   ShoppingCart,
   Sun,
+  Truck,
+  Users,
   Vault,
   WifiOff,
   X,
@@ -37,6 +45,14 @@ const NAV_ITEMS: NavEntry[] = [
   { to: '/pos', label: 'Punto de Venta', icon: ShoppingCart, permission: 'pos.sell' },
   { to: '/cash', label: 'Control de Caja', icon: Vault, permission: 'cash.session' },
   { to: '/sales', label: 'Facturas y Devoluciones', icon: History, permission: 'sales.reprint' },
+  { to: '/products', label: 'Catálogo de Productos', icon: Package },
+  { to: '/inventory', label: 'Inventario y Kardex', icon: Boxes },
+  { to: '/purchases', label: 'Compras y Proveedores', icon: Truck, permission: 'purchases.manage' },
+  { to: '/customers', label: 'Clientes y Crédito', icon: Users, permission: 'customers.manage' },
+  { to: '/quotes', label: 'Cotizaciones / Proformas', icon: FileText, permission: 'quotes.manage' },
+  { to: '/reports', label: 'Reportes Financieros', icon: BarChart3, permission: 'reports.view' },
+  { to: '/audit', label: 'Seguridad y Auditoría', icon: ShieldAlert, permission: 'audit.view' },
+  { to: '/settings', label: 'Configuración y Roles', icon: Settings, permission: 'settings.manage' },
 ];
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -308,10 +324,10 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Cabecera compacta: en móvil para todos los módulos; en escritorio solo cuando estamos en Modo Foco POS */}
           <header
-            className={`flex items-center justify-between gap-2 border-b px-3 py-2 ${isPosFocus ? '' : 'lg:hidden'}`}
+            className={`flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2 ${isPosFocus ? '' : 'lg:hidden'}`}
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex min-w-0 items-center gap-2">
               <button
                 type="button"
                 className="btn px-2.5 py-1 text-xs"
@@ -319,9 +335,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 aria-label="Abrir menú de navegación (Alt + M)"
               >
                 <Menu size={16} />
-                <span>Menú (Alt+M)</span>
+                <span>Menú</span>
+                <span className="hidden sm:inline">(Alt+M)</span>
               </button>
-              <span className="text-sm font-bold">{ctx.branch.name}</span>
+              <span className="hidden truncate text-sm font-bold sm:inline">{ctx.branch.name}</span>
               {selectedRegister && (
                 <span
                   className="hidden rounded border px-2 py-0.5 text-xs font-semibold sm:inline-block"
@@ -371,10 +388,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               {isPosFocus && (
                 <button
                   type="button"
-                  className="btn px-2.5 py-1 text-xs"
-                  onClick={() => requestNavigate('/cash')}
+                  className="btn px-2 py-1 text-xs"
+                  onClick={() => requestNavigate('/products')}
                 >
-                  Salir del POS
+                  <span>Salir</span>
+                  <span className="hidden sm:inline">del POS</span>
                 </button>
               )}
             </div>

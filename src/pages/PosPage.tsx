@@ -1231,7 +1231,7 @@ export function PosPage() {
                       {changePlan.below && Math.abs(rawChangeNeeded - changePlan.below.amount) <= 1 && (
                         <button
                           type="button"
-                          className="btn py-0.5 text-xs"
+                          className={`btn py-0.5 text-xs ${roundingChoice === 'below' ? 'btn-primary' : ''}`}
                           onClick={() => setRoundingChoice('below')}
                         >
                           Dar {formatMoney(changePlan.below.amount)}
@@ -1240,13 +1240,22 @@ export function PosPage() {
                       {changePlan.above && Math.abs(changePlan.above.amount - rawChangeNeeded) <= 1 && (
                         <button
                           type="button"
-                          className="btn py-0.5 text-xs"
+                          className={`btn py-0.5 text-xs ${roundingChoice === 'above' ? 'btn-primary' : ''}`}
                           onClick={() => setRoundingChoice('above')}
                         >
                           Dar {formatMoney(changePlan.above.amount)}
                         </button>
                       )}
                     </div>
+                    {effectiveChange.possible && effectiveChange.breakdown.length > 0 && (
+                      <div
+                        className="rounded border px-2 py-1"
+                        style={{ backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }}
+                      >
+                        Seleccionado: {formatMoney(effectiveChange.amount)} (
+                        {effectiveChange.breakdown.map((b) => `${b.qty} × C$ ${b.value}`).join(' + ')})
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
