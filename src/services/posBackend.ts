@@ -1,0 +1,3121 @@
+import { supabase, isSupabaseConfigured, isNetworkError } from '@/lib/supabase';
+import {
+  enqueueOutbox,
+  idbGet,
+  idbSet,
+  listOutbox,
+  removeOutbox,
+  updateOutboxError,
+  type OutboxRecord,
+} from '@/lib/offlineDb';
+import { breakdownTotal, compactBreakdown, lowCoinAlerts, mergeBreakdown, type Breakdown } from '@/lib/coinChange';
+import { round2, round3 } from '@/lib/money';
+import { normalizeSearch } from '@/lib/search';
+import { priceCartLine } from '@/lib/pricing';
+import type {
+  AppRole,
+  AuditLogRow,
+  BrandRow,
+  CashRegisterRow,
+  CashSessionRow,
+  CategoryRow,
+  CurrencyDenominationRow,
+  CustomerCreditPaymentRow,
+  CustomerRow,
+  InventoryCountItemRow,
+  InventoryCountRow,
+  Json,
+  KardexMovementRow,
+  KardexType,
+  PaymentMethod,
+  ProductKitRow,
+  ProductRow,
+  ProfileRow,
+  PurchaseRow,
+  QuoteItemRow,
+  QuoteRow,
+  ReorderRow,
+  ReportDeadStockRow,
+  ReportReceivableRow,
+  ReportRotationRow,
+  ReportSalesRow,
+  ReportValuationRow,
+  SaleItemRow,
+  SalePaymentRow,
+  SaleRow,
+  SubcategoryRow,
+  SupplierRow,
+  UnitRow,
+} from '@/types/database';
+import type {
+  AppContextData,
+  CashSessionSummary,
+  CatalogBundle,
+  LocalStoreState,
+  PermissionKey,
+  PosSalePayload,
+  SaleDocument,
+} from '@/types/domain';
+
+const LOCAL_STATE_KEY = 'local_store_v1';
+const SNAPSHOT_CATALOG_KEY = 'snapshot_catalog_v1';
+const LOCAL_MODE_FLAG = 'elcabo_local_mode';
+
+const ALL_PERMISSIONS: PermissionKey[] = [
+  'pos.sell',
+  'pos.edit_price',
+  'pos.discount_over_cap',
+  'pos.create_product',
+  'cash.session',
+  'cash.movements',
+  'cash.open_drawer_manual',
+  'sales.return',
+  'sales.void',
+  'sales.reprint',
+  'catalog.edit',
+  'catalog.edit_cost',
+  'inventory.adjust',
+  'inventory.count',
+  'purchases.manage',
+  'customers.manage',
+  'customers.credit',
+  'quotes.manage',
+  'reports.view',
+  'audit.view',
+  'users.manage',
+  'settings.manage',
+];
+
+const DEFAULT_ROLE_PERMISSIONS: Record<AppRole, PermissionKey[]> = {
+  admin: ALL_PERMISSIONS,
+  cashier: [
+    'pos.sell',
+    'cash.session',
+    'cash.movements',
+    'sales.return',
+    'sales.reprint',
+    'customers.manage',
+    'quotes.manage',
+  ],
+  warehouse: ['catalog.edit', 'inventory.adjust', 'inventory.count', 'purchases.manage', 'sales.reprint'],
+};
+
+const DEFAULT_DENOMINATIONS: CurrencyDenominationRow[] = [
+  { value: 1000, kind: 'bill', label: 'C$ 1000', low_threshold: 0, active: true },
+  { value: 500, kind: 'bill', label: 'C$ 500', low_threshold: 0, active: true },
+  { value: 200, kind: 'bill', label: 'C$ 200', low_threshold: 0, active: true },
+  { value: 100, kind: 'bill', label: 'C$ 100', low_threshold: 0, active: true },
+  { value: 50, kind: 'bill', label: 'C$ 50', low_threshold: 0, active: true },
+  { value: 20, kind: 'bill', label: 'C$ 20', low_threshold: 5, active: true },
+  { value: 10, kind: 'coin', label: 'C$ 10', low_threshold: 10, active: true },
+  { value: 5, kind: 'coin', label: 'C$ 5', low_threshold: 10, active: true },
+  { value: 1, kind: 'coin', label: 'C$ 1', low_threshold: 15, active: true },
+  { value: 0.5, kind: 'coin', label: 'C$ 0.50', low_threshold: 10, active: true },
+];
+
+export function isLocalEvaluationEnabled(): boolean {
+  if (typeof localStorage === 'undefined') return false;
+  return localStorage.getItem(LOCAL_MODE_FLAG) === 'true';
+}
+
+export function setLocalEvaluationEnabled(enabled: boolean): void {
+  if (typeof localStorage === 'undefined') return;
+  if (enabled) localStorage.setItem(LOCAL_MODE_FLAG, 'true');
+  else localStorage.removeItem(LOCAL_MODE_FLAG);
+}
+
+function useLocalEngine(): boolean {
+  return !isSupabaseConfigured || isLocalEvaluationEnabled();
+}
+
+function uid(): string {
+  return crypto.randomUUID();
+}
+
+function createInitialLocalState(): LocalStoreState {
+  const now = new Date().toISOString();
+  const branchId = '00000000-0000-4000-8000-000000000001';
+  const regId = '00000000-0000-4000-8000-000000000011';
+
+  const units: UnitRow[] = [
+    { id: 'u-und', name: 'Unidad', abbreviation: 'und', allows_decimal: false, created_at: now },
+    { id: 'u-lb', name: 'Libra', abbreviation: 'lb', allows_decimal: true, created_at: now },
+    { id: 'u-kg', name: 'Kilogramo', abbreviation: 'kg', allows_decimal: true, created_at: now },
+    { id: 'u-m', name: 'Metro', abbreviation: 'm', allows_decimal: true, created_at: now },
+    { id: 'u-gal', name: 'Galón', abbreviation: 'gal', allows_decimal: true, created_at: now },
+    { id: 'u-caja', name: 'Caja', abbreviation: 'caja', allows_decimal: false, created_at: now },
+    { id: 'u-rollo', name: 'Rollo', abbreviation: 'rollo', allows_decimal: false, created_at: now },
+    { id: 'u-saco', name: 'Saco', abbreviation: 'saco', allows_decimal: false, created_at: now },
+  ];
+
+  const profiles: ProfileRow[] = [
+    {
+      id: 'local-admin',
+      full_name: 'Administrador Local',
+      role: 'admin',
+      branch_id: branchId,
+      default_register_id: regId,
+      max_discount_pct: 100,
+      active: true,
+      created_at: now,
+    },
+    {
+      id: 'local-cashier',
+      full_name: 'Cajero Mostrador',
+      role: 'cashier',
+      branch_id: branchId,
+      default_register_id: regId,
+      max_discount_pct: 5,
+      active: true,
+      created_at: now,
+    },
+    {
+      id: 'local-warehouse',
+      full_name: 'Encargado Bodega',
+      role: 'warehouse',
+      branch_id: branchId,
+      default_register_id: regId,
+      max_discount_pct: 0,
+      active: true,
+      created_at: now,
+    },
+  ];
+
+  return {
+    branch: {
+      id: branchId,
+      name: 'Ferretería El Cabo',
+      legal_name: 'Ferretería El Cabo',
+      address: null,
+      phone: null,
+      tax_id: null,
+      receipt_footer:
+        '15 días para cambios presentando este ticket. No se aceptan devoluciones de efectivo ni cambios en material cortado o eléctrico.',
+      default_tax_rate: 15,
+      allow_negative_stock: false,
+      created_at: now,
+    },
+    registers: [
+      {
+        id: regId,
+        branch_id: branchId,
+        name: 'Caja 1 Mostrador',
+        code: 'CAJA-01',
+        drawer_pin: 2,
+        active: true,
+        created_at: now,
+      },
+    ],
+    denominations: DEFAULT_DENOMINATIONS,
+    profiles,
+    activeRole: 'admin',
+    rolePermissions: {
+      admin: [...DEFAULT_ROLE_PERMISSIONS.admin],
+      cashier: [...DEFAULT_ROLE_PERMISSIONS.cashier],
+      warehouse: [...DEFAULT_ROLE_PERMISSIONS.warehouse],
+    },
+    catalog: {
+      products: [],
+      brands: [],
+      categories: [],
+      subcategories: [],
+      units,
+      suppliers: [],
+      presentations: [],
+      aliases: [],
+      relations: [],
+      kits: [],
+      kitItems: [],
+    },
+    customers: [],
+    sessions: [],
+    drawerBySession: {},
+    cashMovements: [],
+    sales: [],
+    saleItems: [],
+    salePayments: [],
+    creditPayments: [],
+    purchases: [],
+    purchaseItems: [],
+    kardex: [],
+    quotes: [],
+    quoteItems: [],
+    counts: [],
+    countItems: [],
+    audits: [],
+    counters: { folio: 0, quoteFolio: 0, seq: 1 },
+  };
+}
+
+export async function getLocalState(): Promise<LocalStoreState> {
+  const existing = await idbGet<LocalStoreState>(LOCAL_STATE_KEY);
+  if (existing) return existing;
+  const fresh = createInitialLocalState();
+  await idbSet(LOCAL_STATE_KEY, fresh);
+  return fresh;
+}
+
+async function saveLocalState(state: LocalStoreState): Promise<void> {
+  await idbSet(LOCAL_STATE_KEY, state);
+}
+
+function activeLocalProfile(state: LocalStoreState): ProfileRow {
+  return state.profiles.find((p) => p.role === state.activeRole) ?? state.profiles[0];
+}
+
+function localHasPerm(state: LocalStoreState, perm: PermissionKey): boolean {
+  if (state.activeRole === 'admin') return true;
+  return (state.rolePermissions[state.activeRole] ?? []).includes(perm);
+}
+
+function assertLocalPerm(state: LocalStoreState, perm: PermissionKey): ProfileRow {
+  if (!localHasPerm(state, perm)) {
+    throw new Error(`Permiso requerido: ${perm}`);
+  }
+  return activeLocalProfile(state);
+}
+
+function pushLocalAudit(
+  state: LocalStoreState,
+  action: string,
+  entity: string | null,
+  entityId: string | null,
+  details: Record<string, unknown>,
+  registerId: string | null = null,
+): void {
+  const profile = activeLocalProfile(state);
+  state.audits.unshift({
+    id: state.counters.seq++,
+    branch_id: state.branch.id,
+    register_id: registerId,
+    user_id: profile.id,
+    action,
+    entity,
+    entity_id: entityId,
+    details: details as Json,
+    created_at: new Date().toISOString(),
+  });
+}
+
+export async function switchLocalRole(role: AppRole): Promise<void> {
+  const state = await getLocalState();
+  state.activeRole = role;
+  await saveLocalState(state);
+}
+
+/** Carga opcional y explícita de artículos de prueba etiquetados [DEMO] cuando el usuario lo pide. */
+export async function seedDemoHardwareCatalog(): Promise<void> {
+  const state = await getLocalState();
+  const now = new Date().toISOString();
+  const branchId = state.branch.id;
+  if (state.catalog.products.some((p) => p.sku?.startsWith('DEMO-'))) return;
+
+  const truper: BrandRow = { id: uid(), name: 'Truper', created_at: now };
+  const lanco: BrandRow = { id: uid(), name: 'Lanco', created_at: now };
+  const durman: BrandRow = { id: uid(), name: 'Durman', created_at: now };
+  state.catalog.brands.push(truper, lanco, durman);
+
+  const catTorn: CategoryRow = { id: uid(), name: 'Tornillería y Clavos', created_at: now };
+  const catPlom: CategoryRow = { id: uid(), name: 'Fontanería y PVC', created_at: now };
+  const catHerr: CategoryRow = { id: uid(), name: 'Herramientas Manuales', created_at: now };
+  state.catalog.categories.push(catTorn, catPlom, catHerr);
+
+  const subClavos: SubcategoryRow = { id: uid(), category_id: catTorn.id, name: 'Clavos para madera', created_at: now };
+  const subTubos: SubcategoryRow = { id: uid(), category_id: catPlom.id, name: 'Tubos y accesorios PVC', created_at: now };
+  const subPinzas: SubcategoryRow = { id: uid(), category_id: catHerr.id, name: 'Alicates y llaves', created_at: now };
+  state.catalog.subcategories.push(subClavos, subTubos, subPinzas);
+
+  const sup1: SupplierRow = {
+    id: uid(),
+    name: 'Distribuidora Ferretera Central [DEMO]',
+    tax_id: 'J0310000000000',
+    phone: '2255-0000',
+    email: null,
+    contact_name: 'Ventas Mayoristas',
+    address: 'Managua',
+    active: true,
+    created_at: now,
+  };
+  state.catalog.suppliers.push(sup1);
+
+  const clavoId = uid();
+  const teflonId = uid();
+  const tuboId = uid();
+  const pegamentoId = uid();
+  const playoId = uid();
+  const kitId = uid();
+
+  const makeProd = (p: Partial<ProductRow> & { id: string; name: string }): ProductRow => ({
+    branch_id: branchId,
+    sku: null,
+    barcode: null,
+    specs: null,
+    description: null,
+    brand_id: null,
+    category_id: null,
+    subcategory_id: null,
+    base_unit_id: 'u-und',
+    cost: 0,
+    price: 0,
+    is_taxable: true,
+    tax_rate: 15,
+    min_margin_pct: 20,
+    stock: 0,
+    min_stock: 5,
+    reorder_qty: 20,
+    allow_fraction: false,
+    price_locked: true,
+    is_kit: false,
+    aisle: 'A1',
+    shelf: 'E1',
+    bin: 'G1',
+    preferred_supplier_id: sup1.id,
+    active: true,
+    search_text: '',
+    created_by: 'local-admin',
+    created_at: now,
+    updated_at: now,
+    ...p,
+  });
+
+  const demoProducts: ProductRow[] = [
+    makeProd({
+      id: clavoId,
+      sku: 'DEMO-CLV-25',
+      barcode: null,
+      name: '[DEMO] Clavo de acero con cabeza 2 1/2"',
+      specs: 'Bolsa 1 lb, calibre estándar',
+      brand_id: truper.id,
+      category_id: catTorn.id,
+      subcategory_id: subClavos.id,
+      base_unit_id: 'u-lb',
+      cost: 13,
+      price: 20,
+      is_taxable: false,
+      tax_rate: 0,
+      stock: 48,
+      min_stock: 15,
+      allow_fraction: true,
+      price_locked: true,
+      aisle: 'P1',
+      shelf: 'E2',
+      bin: 'G4',
+    }),
+    makeProd({
+      id: teflonId,
+      sku: 'DEMO-TEF-12',
+      barcode: '7501206612345',
+      name: '[DEMO] Cinta teflón 1/2"',
+      specs: 'Rollo 12 m alta densidad',
+      brand_id: truper.id,
+      category_id: catPlom.id,
+      subcategory_id: subTubos.id,
+      base_unit_id: 'u-und',
+      cost: 8.5,
+      price: 15,
+      stock: 60,
+      min_stock: 20,
+    }),
+    makeProd({
+      id: tuboId,
+      sku: 'DEMO-PVC-12',
+      barcode: '7501206698765',
+      name: '[DEMO] Tubo PVC SDR-26 1/2"',
+      specs: 'Tramo potable, presión 160 PSI',
+      brand_id: durman.id,
+      category_id: catPlom.id,
+      subcategory_id: subTubos.id,
+      base_unit_id: 'u-m',
+      cost: 16,
+      price: 26,
+      stock: 36,
+      min_stock: 12,
+      allow_fraction: true,
+    }),
+    makeProd({
+      id: pegamentoId,
+      sku: 'DEMO-PEG-PVC',
+      barcode: '7501206654321',
+      name: '[DEMO] Cemento solvente PVC 1/4 gal',
+      specs: 'Secado rápido azul',
+      brand_id: lanco.id,
+      category_id: catPlom.id,
+      subcategory_id: subTubos.id,
+      base_unit_id: 'u-und',
+      cost: 145,
+      price: 220,
+      stock: 4,
+      min_stock: 6,
+    }),
+    makeProd({
+      id: playoId,
+      sku: 'DEMO-ALI-8',
+      barcode: '7501206611111',
+      name: '[DEMO] Alicate electricista profesional 8"',
+      specs: 'Mango aislado 1000 V',
+      brand_id: truper.id,
+      category_id: catHerr.id,
+      subcategory_id: subPinzas.id,
+      base_unit_id: 'u-und',
+      cost: 165,
+      price: 260,
+      stock: 10,
+      min_stock: 4,
+    }),
+    makeProd({
+      id: kitId,
+      sku: 'DEMO-KIT-PVC',
+      barcode: '7501206699999',
+      name: '[DEMO] Kit reparación PVC 1/2"',
+      specs: 'Incluye 3 m tubo PVC + 2 cintas teflón + 1 cemento PVC',
+      brand_id: durman.id,
+      category_id: catPlom.id,
+      subcategory_id: subTubos.id,
+      base_unit_id: 'u-und',
+      cost: 0,
+      price: 295,
+      stock: 0,
+      min_stock: 0,
+      is_kit: true,
+    }),
+  ];
+
+  for (const p of demoProducts) {
+    p.search_text = normalizeSearch(`${p.name} ${p.sku ?? ''} ${p.barcode ?? ''} ${p.specs ?? ''}`);
+    state.catalog.products.push(p);
+    if (p.stock > 0) {
+      state.kardex.unshift({
+        id: state.counters.seq++,
+        branch_id: branchId,
+        product_id: p.id,
+        movement_type: 'initial',
+        quantity: p.stock,
+        balance_before: 0,
+        balance_after: p.stock,
+        unit_cost: p.cost,
+        reference_type: 'product',
+        reference_id: null,
+        user_id: 'local-admin',
+        notes: 'Saldo inicial [DEMO]',
+        created_at: now,
+      });
+    }
+  }
+
+  state.catalog.presentations.push(
+    {
+      id: uid(),
+      product_id: clavoId,
+      name: 'Media libra (1/2 lb)',
+      barcode: null,
+      factor: 0.5,
+      price: 10,
+      is_default: false,
+      active: true,
+      sort: 1,
+      created_at: now,
+    },
+    {
+      id: uid(),
+      product_id: clavoId,
+      name: 'Caja 25 lb',
+      barcode: '7501206600025',
+      factor: 25,
+      price: 460,
+      is_default: false,
+      active: true,
+      sort: 2,
+      created_at: now,
+    },
+    {
+      id: uid(),
+      product_id: teflonId,
+      name: 'Caja 10 rollos',
+      barcode: '7501206612310',
+      factor: 10,
+      price: 135,
+      is_default: false,
+      active: true,
+      sort: 1,
+      created_at: now,
+    },
+    {
+      id: uid(),
+      product_id: tuboId,
+      name: 'Lance completo 6 m',
+      barcode: '7501206698706',
+      factor: 6,
+      price: 145,
+      is_default: false,
+      active: true,
+      sort: 1,
+      created_at: now,
+    },
+  );
+
+  state.catalog.aliases.push(
+    { id: uid(), product_id: teflonId, alias: 'cinta sellarosca', normalized: 'cinta sellarosca', created_at: now },
+    { id: uid(), product_id: playoId, alias: 'playo', normalized: 'playo', created_at: now },
+  );
+
+  state.catalog.relations.push(
+    { product_id: tuboId, related_id: pegamentoId, relation: 'complement' },
+    { product_id: tuboId, related_id: teflonId, relation: 'complement' },
+  );
+
+  const kitRow: ProductKitRow = { id: uid(), product_id: kitId, notes: 'Combo fontanería', created_at: now };
+  state.catalog.kits.push(kitRow);
+  state.catalog.kitItems.push(
+    { id: uid(), kit_id: kitRow.id, component_id: tuboId, quantity: 3 },
+    { id: uid(), kit_id: kitRow.id, component_id: teflonId, quantity: 2 },
+    { id: uid(), kit_id: kitRow.id, component_id: pegamentoId, quantity: 1 },
+  );
+
+  await saveLocalState(state);
+}
+
+export async function fetchAppContext(): Promise<AppContextData | null> {
+  if (useLocalEngine()) {
+    if (!isLocalEvaluationEnabled()) return null;
+    const state = await getLocalState();
+    const profile = activeLocalProfile(state);
+    return {
+      profile,
+      branch: state.branch,
+      permissions: state.activeRole === 'admin' ? ALL_PERMISSIONS : state.rolePermissions[state.activeRole],
+      registers: state.registers.filter((r) => r.active),
+      denominations: state.denominations.filter((d) => d.active).sort((a, b) => b.value - a.value),
+      isLocalMode: true,
+    };
+  }
+
+  const { data: sessionData } = await supabase.auth.getSession();
+  if (!sessionData.session) return null;
+
+  try {
+    const { data, error } = await supabase.rpc('get_my_context');
+    if (error) throw error;
+    if (!data || typeof data !== 'object') return null;
+    const raw = data as unknown as Omit<AppContextData, 'isLocalMode'>;
+    const ctx: AppContextData = { ...raw, isLocalMode: false };
+    await idbSet('cached_context', ctx);
+    return ctx;
+  } catch (err) {
+    if (isNetworkError(err)) {
+      const cached = await idbGet<AppContextData>('cached_context');
+      if (cached) return cached;
+    }
+    throw err;
+  }
+}
+
+export async function fetchCatalogBundle(): Promise<CatalogBundle> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return structuredClone(state.catalog);
+  }
+
+  try {
+    const [products, brands, categories, subcategories, units, suppliers, presentations, aliases, relations, kits, kitItems] =
+      await Promise.all([
+        supabase.from('products').select('*').order('name'),
+        supabase.from('brands').select('*').order('name'),
+        supabase.from('categories').select('*').order('name'),
+        supabase.from('subcategories').select('*').order('name'),
+        supabase.from('units').select('*').order('name'),
+        supabase.from('suppliers').select('*').order('name'),
+        supabase.from('product_presentations').select('*').order('sort'),
+        supabase.from('product_aliases').select('*'),
+        supabase.from('product_relations').select('*'),
+        supabase.from('product_kits').select('*'),
+        supabase.from('product_kit_items').select('*'),
+      ]);
+
+    for (const r of [products, brands, categories, subcategories, units, suppliers, presentations, aliases, relations, kits, kitItems]) {
+      if (r.error) throw r.error;
+    }
+
+    const bundle: CatalogBundle = {
+      products: products.data ?? [],
+      brands: brands.data ?? [],
+      categories: categories.data ?? [],
+      subcategories: subcategories.data ?? [],
+      units: units.data ?? [],
+      suppliers: suppliers.data ?? [],
+      presentations: presentations.data ?? [],
+      aliases: aliases.data ?? [],
+      relations: relations.data ?? [],
+      kits: kits.data ?? [],
+      kitItems: kitItems.data ?? [],
+    };
+    await idbSet(SNAPSHOT_CATALOG_KEY, bundle);
+    return bundle;
+  } catch (err) {
+    if (isNetworkError(err)) {
+      const cached = await idbGet<CatalogBundle>(SNAPSHOT_CATALOG_KEY);
+      if (cached) return cached;
+    }
+    throw err;
+  }
+}
+
+export async function fetchCustomers(): Promise<CustomerRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return structuredClone(state.customers);
+  }
+  try {
+    const { data, error } = await supabase.from('customers').select('*').order('name');
+    if (error) throw error;
+    await idbSet('cached_customers', data ?? []);
+    return data ?? [];
+  } catch (err) {
+    if (isNetworkError(err)) {
+      return (await idbGet<CustomerRow[]>('cached_customers')) ?? [];
+    }
+    throw err;
+  }
+}
+
+export async function fetchActiveCashSession(registerId: string): Promise<{ session: CashSessionRow | null; drawer: Breakdown }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const session = state.sessions.find((s) => s.register_id === registerId && s.status === 'open') ?? null;
+    return {
+      session: session ? structuredClone(session) : null,
+      drawer: session ? structuredClone(state.drawerBySession[session.id] ?? []) : [],
+    };
+  }
+
+  try {
+    const { data: sessions, error } = await supabase
+      .from('cash_sessions')
+      .select('*')
+      .eq('register_id', registerId)
+      .eq('status', 'open')
+      .limit(1);
+    if (error) throw error;
+    const session = sessions?.[0] ?? null;
+    if (!session) {
+      await idbSet(`cached_session_${registerId}`, { session: null, drawer: [] });
+      return { session: null, drawer: [] };
+    }
+    const { data: denoms, error: dErr } = await supabase
+      .from('cash_drawer_denominations')
+      .select('*')
+      .eq('session_id', session.id)
+      .order('denomination', { ascending: false });
+    if (dErr) throw dErr;
+    const drawer: Breakdown = (denoms ?? []).map((d) => ({ value: Number(d.denomination), qty: d.quantity }));
+    await idbSet(`cached_session_${registerId}`, { session, drawer });
+    return { session, drawer };
+  } catch (err) {
+    if (isNetworkError(err)) {
+      return (await idbGet<{ session: CashSessionRow | null; drawer: Breakdown }>(`cached_session_${registerId}`)) ?? {
+        session: null,
+        drawer: [],
+      };
+    }
+    throw err;
+  }
+}
+
+export async function openCashSession(registerId: string, breakdown: Breakdown): Promise<{ session: CashSessionRow; drawer: Breakdown; queuedOffline: boolean }> {
+  const clean = compactBreakdown(breakdown);
+  const amount = round2(breakdownTotal(clean));
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const profile = assertLocalPerm(state, 'cash.session');
+    const reg = state.registers.find((r) => r.id === registerId && r.active);
+    if (!reg) throw new Error('Caja no válida');
+    if (state.sessions.some((s) => s.register_id === registerId && s.status === 'open')) {
+      throw new Error(`La caja ${reg.name} ya tiene un turno abierto`);
+    }
+    const now = new Date().toISOString();
+    const session: CashSessionRow = {
+      id: uid(),
+      branch_id: reg.branch_id,
+      register_id: reg.id,
+      opened_by: profile.id,
+      opened_at: now,
+      opening_amount: amount,
+      opening_breakdown: clean as unknown as Json,
+      status: 'open',
+      closed_by: null,
+      closed_at: null,
+      expected_cash: null,
+      counted_cash: null,
+      difference: null,
+      closing_breakdown: null,
+      closing_notes: null,
+      summary: null,
+    };
+    const initialDrawer: Breakdown = state.denominations
+      .filter((d) => d.active)
+      .map((d) => ({ value: d.value, qty: clean.find((c) => c.value === d.value)?.qty ?? 0 }));
+    state.sessions.unshift(session);
+    state.drawerBySession[session.id] = initialDrawer;
+    state.cashMovements.push({
+      id: state.counters.seq++,
+      session_id: session.id,
+      branch_id: reg.branch_id,
+      register_id: reg.id,
+      movement_type: 'opening',
+      amount,
+      breakdown: clean as unknown as Json,
+      reason: 'Fondo inicial',
+      sale_id: null,
+      user_id: profile.id,
+      created_at: now,
+    });
+    pushLocalAudit(state, 'cash.open_session', 'cash_sessions', session.id, { amount }, reg.id);
+    await saveLocalState(state);
+    return { session, drawer: initialDrawer, queuedOffline: false };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('open_cash_session', {
+      p_register_id: registerId,
+      p_breakdown: clean as unknown as Json,
+    });
+    if (error) throw error;
+    const active = await fetchActiveCashSession(registerId);
+    return { session: data, drawer: active.drawer, queuedOffline: false };
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    const ctx = await idbGet<AppContextData>('cached_context');
+    if (!ctx) throw err;
+    const tempId = `offline-${uid()}`;
+    const now = new Date().toISOString();
+    const session: CashSessionRow = {
+      id: tempId,
+      branch_id: ctx.branch.id,
+      register_id: registerId,
+      opened_by: ctx.profile.id,
+      opened_at: now,
+      opening_amount: amount,
+      opening_breakdown: clean as unknown as Json,
+      status: 'open',
+      closed_by: null,
+      closed_at: null,
+      expected_cash: null,
+      counted_cash: null,
+      difference: null,
+      closing_breakdown: null,
+      closing_notes: null,
+      summary: null,
+    };
+    const drawer: Breakdown = ctx.denominations.map((d) => ({
+      value: d.value,
+      qty: clean.find((c) => c.value === d.value)?.qty ?? 0,
+    }));
+    await idbSet(`cached_session_${registerId}`, { session, drawer });
+    await enqueueOutbox({
+      id: uid(),
+      type: 'open_cash_session',
+      payload: { tempSessionId: tempId, registerId, breakdown: clean },
+    });
+    return { session, drawer, queuedOffline: true };
+  }
+}
+
+export async function registerCashMovement(
+  sessionId: string,
+  registerId: string,
+  type: 'deposit' | 'withdrawal',
+  breakdown: Breakdown,
+  reason: string,
+): Promise<{ drawer: Breakdown; queuedOffline: boolean }> {
+  const clean = compactBreakdown(breakdown);
+  const amount = round2(breakdownTotal(clean));
+  if (!reason.trim()) throw new Error('El motivo es obligatorio');
+  if (amount <= 0) throw new Error('Indique las denominaciones del movimiento');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const profile = assertLocalPerm(state, 'cash.movements');
+    const session = state.sessions.find((s) => s.id === sessionId && s.status === 'open');
+    if (!session) throw new Error('La sesión de caja no está abierta');
+    const nextDrawer = mergeBreakdown(state.drawerBySession[sessionId] ?? [], clean, type === 'deposit' ? 1 : -1);
+    state.drawerBySession[sessionId] = nextDrawer;
+    const movId = state.counters.seq++;
+    state.cashMovements.push({
+      id: movId,
+      session_id: sessionId,
+      branch_id: session.branch_id,
+      register_id: session.register_id,
+      movement_type: type,
+      amount: type === 'deposit' ? amount : -amount,
+      breakdown: clean as unknown as Json,
+      reason: reason.trim(),
+      sale_id: null,
+      user_id: profile.id,
+      created_at: new Date().toISOString(),
+    });
+    pushLocalAudit(state, `cash.${type}`, 'cash_movements', String(movId), { amount, reason: reason.trim(), breakdown: clean }, session.register_id);
+    await saveLocalState(state);
+    return { drawer: nextDrawer, queuedOffline: false };
+  }
+
+  try {
+    const { error } = await supabase.rpc('register_cash_movement', {
+      p_session_id: sessionId,
+      p_type: type,
+      p_breakdown: clean as unknown as Json,
+      p_reason: reason.trim(),
+    });
+    if (error) throw error;
+    const active = await fetchActiveCashSession(registerId);
+    return { drawer: active.drawer, queuedOffline: false };
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    const cached = await idbGet<{ session: CashSessionRow | null; drawer: Breakdown }>(`cached_session_${registerId}`);
+    if (!cached?.session) throw err;
+    const nextDrawer = mergeBreakdown(cached.drawer, clean, type === 'deposit' ? 1 : -1);
+    await idbSet(`cached_session_${registerId}`, { session: cached.session, drawer: nextDrawer });
+    await enqueueOutbox({
+      id: uid(),
+      type: 'register_cash_movement',
+      payload: { sessionId, type, breakdown: clean, reason: reason.trim() },
+    });
+    return { drawer: nextDrawer, queuedOffline: true };
+  }
+}
+
+function buildLocalSessionSummary(state: LocalStoreState, sessionId: string, includeExpected: boolean): CashSessionSummary {
+  const session = state.sessions.find((s) => s.id === sessionId);
+  if (!session) throw new Error('Sesión no encontrada');
+  const register = state.registers.find((r) => r.id === session.register_id) ?? state.registers[0];
+  const opener = state.profiles.find((p) => p.id === session.opened_by);
+  const sales = state.sales.filter((s) => s.session_id === sessionId && s.status !== 'voided');
+  const saleIds = new Set(sales.map((s) => s.id));
+  const byMethod: Partial<Record<PaymentMethod, number>> = {};
+  for (const pay of state.salePayments) {
+    if (!saleIds.has(pay.sale_id)) continue;
+    byMethod[pay.method] = round2((byMethod[pay.method] ?? 0) + pay.amount);
+  }
+  const sessionMovs = state.cashMovements.filter((m) => m.session_id === sessionId);
+  const cashByType: Record<string, number> = {};
+  for (const m of sessionMovs) {
+    cashByType[m.movement_type] = round2((cashByType[m.movement_type] ?? 0) + m.amount);
+  }
+
+  const summary: CashSessionSummary = {
+    session: {
+      id: session.id,
+      branch_id: session.branch_id,
+      register_id: session.register_id,
+      opened_by: session.opened_by,
+      opened_at: session.opened_at,
+      opening_amount: session.opening_amount,
+      opening_breakdown: session.opening_breakdown,
+      status: session.status,
+      closed_by: session.closed_by,
+      closed_at: session.closed_at,
+      counted_cash: session.counted_cash,
+      closing_breakdown: session.closing_breakdown,
+      closing_notes: session.closing_notes,
+    },
+    register,
+    opened_by_name: opener?.full_name ?? 'Usuario',
+    sales_count: sales.length,
+    sales_total: round2(sales.reduce((acc, s) => acc + s.total, 0)),
+    tax_total: round2(sales.reduce((acc, s) => acc + s.tax_total, 0)),
+    discount_total: round2(sales.reduce((acc, s) => acc + s.discount_total, 0)),
+    by_method: byMethod,
+    returns_total: round2(
+      sessionMovs.filter((m) => m.movement_type === 'refund').reduce((acc, m) => acc + Math.abs(m.amount), 0),
+    ),
+    credit_payments_total: round2(
+      state.creditPayments.filter((c) => c.session_id === sessionId).reduce((acc, c) => acc + c.amount, 0),
+    ),
+    movements: sessionMovs
+      .filter((m) => m.movement_type === 'deposit' || m.movement_type === 'withdrawal')
+      .map((m) => ({
+        type: m.movement_type as 'deposit' | 'withdrawal',
+        amount: m.amount,
+        reason: m.reason,
+        created_at: m.created_at,
+      })),
+    cash_by_type: cashByType,
+  };
+
+  if (includeExpected) {
+    summary.expected_cash = round2(sessionMovs.reduce((acc, m) => acc + m.amount, 0));
+    summary.expected_drawer = structuredClone(state.drawerBySession[sessionId] ?? []);
+  }
+  return summary;
+}
+
+export async function getCashSessionSummary(sessionId: string): Promise<CashSessionSummary> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'cash.session');
+    return buildLocalSessionSummary(state, sessionId, localHasPerm(state, 'reports.view'));
+  }
+  const { data, error } = await supabase.rpc('cash_session_summary', { p_session_id: sessionId });
+  if (error) throw error;
+  return data as unknown as CashSessionSummary;
+}
+
+export async function closeCashSessionBlind(
+  sessionId: string,
+  countedBreakdown: Breakdown,
+  notes: string,
+): Promise<CashSessionSummary> {
+  const clean = compactBreakdown(countedBreakdown);
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const profile = assertLocalPerm(state, 'cash.session');
+    const session = state.sessions.find((s) => s.id === sessionId && s.status === 'open');
+    if (!session) throw new Error('La sesión no está abierta');
+    const base = buildLocalSessionSummary(state, sessionId, true);
+    const expected = base.expected_cash ?? 0;
+    const counted = round2(breakdownTotal(clean));
+    const diff = round2(counted - expected);
+    const now = new Date().toISOString();
+    session.status = 'closed';
+    session.closed_by = profile.id;
+    session.closed_at = now;
+    session.expected_cash = expected;
+    session.counted_cash = counted;
+    session.difference = diff;
+    session.closing_breakdown = clean as unknown as Json;
+    session.closing_notes = notes;
+    const full: CashSessionSummary = {
+      ...base,
+      counted_cash: counted,
+      difference: diff,
+      counted_drawer: clean,
+      closed_at: now,
+    };
+    session.summary = full as unknown as Json;
+    pushLocalAudit(
+      state,
+      diff === 0 ? 'cash.close_session' : 'cash.close_difference',
+      'cash_sessions',
+      session.id,
+      { expected, counted, difference: diff, notes },
+      session.register_id,
+    );
+    await saveLocalState(state);
+    return full;
+  }
+
+  const { data, error } = await supabase.rpc('close_cash_session', {
+    p_session_id: sessionId,
+    p_counted: clean as unknown as Json,
+    p_notes: notes,
+  });
+  if (error) throw error;
+  return data as unknown as CashSessionSummary;
+}
+
+export async function logManualDrawerOpen(registerId: string, reason: string): Promise<void> {
+  if (!reason.trim()) throw new Error('El motivo es obligatorio');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'cash.open_drawer_manual');
+    pushLocalAudit(state, 'cash.drawer_manual_open', 'cash_registers', registerId, { reason: reason.trim() }, registerId);
+    await saveLocalState(state);
+    return;
+  }
+  const { error } = await supabase.rpc('log_manual_drawer_open', {
+    p_register_id: registerId,
+    p_reason: reason.trim(),
+  });
+  if (error) throw error;
+}
+
+export async function logClientAuditEvent(
+  action: 'pos.item_removed' | 'pos.cart_cleared' | 'pos.sale_held' | 'sales.reprint' | 'pos.drawer_failed' | 'pos.offline_sale',
+  entity: string,
+  entityId: string,
+  details: Record<string, unknown>,
+  registerId?: string,
+): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    pushLocalAudit(state, action, entity, entityId, details, registerId ?? null);
+    await saveLocalState(state);
+    return;
+  }
+  try {
+    const { error } = await supabase.rpc('log_client_event', {
+      p_action: action,
+      p_entity: entity,
+      p_entity_id: entityId,
+      p_details: details as Json,
+      p_register_id: registerId,
+    });
+    if (error) throw error;
+  } catch (err) {
+    if (isNetworkError(err)) {
+      await enqueueOutbox({
+        id: uid(),
+        type: 'log_client_event',
+        payload: { action, entity, entityId, details, registerId },
+      });
+    }
+  }
+}
+
+function localProductCost(state: LocalStoreState, product: ProductRow): number {
+  if (!product.is_kit) return product.cost;
+  const kit = state.catalog.kits.find((k) => k.product_id === product.id);
+  if (!kit) return 0;
+  return state.catalog.kitItems
+    .filter((ki) => ki.kit_id === kit.id)
+    .reduce((sum, ki) => {
+      const comp = state.catalog.products.find((p) => p.id === ki.component_id);
+      return sum + (comp?.cost ?? 0) * ki.quantity;
+    }, 0);
+}
+
+function localMoveStock(
+  state: LocalStoreState,
+  productId: string,
+  delta: number,
+  type: KardexType,
+  refType: string | null,
+  refId: string | null,
+  notes: string | null,
+  checkStock: boolean,
+): KardexMovementRow {
+  const product = state.catalog.products.find((p) => p.id === productId);
+  if (!product) throw new Error('Producto no encontrado');
+  if (checkStock && delta < 0 && !state.branch.allow_negative_stock && round3(product.stock + delta) < 0) {
+    throw new Error(`Stock insuficiente para "${product.name}": disponible ${product.stock}, requerido ${-delta}`);
+  }
+  const before = product.stock;
+  const after = round3(before + delta);
+  product.stock = after;
+  const mov: KardexMovementRow = {
+    id: state.counters.seq++,
+    branch_id: product.branch_id,
+    product_id: product.id,
+    movement_type: type,
+    quantity: delta,
+    balance_before: before,
+    balance_after: after,
+    unit_cost: product.cost,
+    reference_type: refType,
+    reference_id: refId,
+    user_id: activeLocalProfile(state).id,
+    notes,
+    created_at: new Date().toISOString(),
+  };
+  state.kardex.unshift(mov);
+  return mov;
+}
+
+function executeLocalPosSale(state: LocalStoreState, payload: PosSalePayload): SaleDocument {
+  const profile = assertLocalPerm(state, 'pos.sell');
+  const existing = state.sales.find((s) => s.client_uuid === payload.client_uuid);
+  if (existing) {
+    return { ...buildLocalSaleDoc(state, existing.id), duplicate: true };
+  }
+
+  const session = state.sessions.find((s) => s.id === payload.session_id && s.status === 'open');
+  if (!session) throw new Error('No hay un turno de caja abierto. Abra caja antes de vender.');
+  if (payload.items.length === 0) throw new Error('La venta no tiene artículos');
+
+  const customer = payload.customer_id ? state.customers.find((c) => c.id === payload.customer_id) ?? null : null;
+  if (payload.customer_id && !customer) throw new Error('Cliente no encontrado');
+
+  const saleId = uid();
+  const folio = ++state.counters.folio;
+  const now = new Date().toISOString();
+  const canEditPrice = localHasPerm(state, 'pos.edit_price');
+  const canOverCap = localHasPerm(state, 'pos.discount_over_cap');
+
+  let subtotal = 0;
+  let discountTotal = 0;
+  let taxTotal = 0;
+  let costTotal = 0;
+
+  const createdItems: SaleItemRow[] = [];
+  for (const item of payload.items) {
+    const product = state.catalog.products.find((p) => p.id === item.product_id && p.active);
+    if (!product) throw new Error('Producto no disponible');
+    const pres = item.presentation_id
+      ? state.catalog.presentations.find((pp) => pp.id === item.presentation_id && pp.product_id === product.id && pp.active) ?? null
+      : null;
+    if (item.presentation_id && !pres) throw new Error(`Presentación no válida para ${product.name}`);
+
+    const factor = pres ? pres.factor : 1;
+    const listPrice = pres ? pres.price : product.price;
+    const unit = state.catalog.units.find((u) => u.id === product.base_unit_id);
+    if (item.quantity <= 0) throw new Error(`Cantidad inválida en ${product.name}`);
+    if (!Number.isInteger(item.quantity) && !(product.allow_fraction || unit?.allows_decimal)) {
+      throw new Error(`"${product.name}" no admite cantidades fraccionadas`);
+    }
+
+    if (item.unit_price !== listPrice) {
+      if (!canEditPrice) throw new Error(`El precio de "${product.name}" está bloqueado (C$ ${listPrice})`);
+      pushLocalAudit(
+        state,
+        'pos.price_override',
+        'sales',
+        saleId,
+        { product: product.name, list_price: listPrice, sold_price: item.unit_price },
+        session.register_id,
+      );
+    }
+
+    const priced = priceCartLine({
+      quantity: item.quantity,
+      factor,
+      unitPrice: item.unit_price,
+      discountAmount: item.discount,
+      isTaxable: product.is_taxable,
+      taxRate: product.tax_rate,
+      unitCostBase: localProductCost(state, product),
+    });
+
+    if (item.discount < 0 || item.discount > priced.gross) {
+      throw new Error(`Descuento inválido en ${product.name}`);
+    }
+    if (priced.gross > 0 && (priced.discount / priced.gross) * 100 > profile.max_discount_pct + 0.001) {
+      if (!canOverCap) {
+        throw new Error(`El descuento en "${product.name}" supera su tope autorizado (${profile.max_discount_pct} %)`);
+      }
+      pushLocalAudit(
+        state,
+        'pos.discount_over_cap',
+        'sales',
+        saleId,
+        { product: product.name, gross: priced.gross, discount: priced.discount },
+        session.register_id,
+      );
+    }
+
+    if (product.is_kit) {
+      const kit = state.catalog.kits.find((k) => k.product_id === product.id);
+      const comps = kit ? state.catalog.kitItems.filter((ki) => ki.kit_id === kit.id) : [];
+      for (const comp of comps) {
+        localMoveStock(
+          state,
+          comp.component_id,
+          -round3(comp.quantity * priced.baseQuantity),
+          'sale',
+          'sale',
+          saleId,
+          `Kit: ${product.name}`,
+          !payload.offline,
+        );
+      }
+    } else {
+      localMoveStock(state, product.id, -priced.baseQuantity, 'sale', 'sale', saleId, null, !payload.offline);
+    }
+
+    const row: SaleItemRow = {
+      id: state.counters.seq++,
+      sale_id: saleId,
+      product_id: product.id,
+      presentation_id: pres?.id ?? null,
+      description: pres && pres.factor !== 1 ? `${product.name} (${pres.name})` : product.name,
+      specs: product.specs,
+      quantity: item.quantity,
+      factor,
+      base_quantity: priced.baseQuantity,
+      unit_price: item.unit_price,
+      discount: priced.discount,
+      tax_rate: priced.taxRate,
+      tax_amount: priced.taxAmount,
+      subtotal: priced.subtotal,
+      total: priced.total,
+      unit_cost: localProductCost(state, product) * factor,
+      cost_total: priced.costTotal,
+      returned_quantity: 0,
+    };
+    createdItems.push(row);
+    subtotal = round2(subtotal + priced.gross);
+    discountTotal = round2(discountTotal + priced.discount);
+    taxTotal = round2(taxTotal + priced.taxAmount);
+    costTotal = round2(costTotal + priced.costTotal);
+  }
+
+  const total = round2(subtotal - discountTotal + taxTotal);
+  const rounding = round2(payload.cash_rounding ?? 0);
+  let paid = 0;
+  let cash = 0;
+  let credit = 0;
+  let storeCredit = 0;
+
+  const createdPayments: SalePaymentRow[] = [];
+  for (const pay of payload.payments) {
+    if (pay.amount <= 0) continue;
+    const amt = round2(pay.amount);
+    paid = round2(paid + amt);
+    if (pay.method === 'cash') cash = round2(cash + amt);
+    if (pay.method === 'credit') credit = round2(credit + amt);
+    if (pay.method === 'store_credit') storeCredit = round2(storeCredit + amt);
+    createdPayments.push({
+      id: state.counters.seq++,
+      sale_id: saleId,
+      method: pay.method,
+      amount: amt,
+      reference: pay.reference ?? null,
+      created_at: now,
+    });
+  }
+
+  if (Math.abs(paid + rounding - total) > 0.004) {
+    throw new Error(`Los pagos (C$ ${paid + rounding}) no coinciden con el total (C$ ${total})`);
+  }
+
+  const received = round2(breakdownTotal(payload.received_breakdown));
+  const change = round2(breakdownTotal(payload.change_breakdown));
+
+  if (cash > 0) {
+    if (Math.abs(received - change - cash) > 0.004) {
+      throw new Error(`Efectivo recibido (C$ ${received}) menos vuelto (C$ ${change}) no coincide con C$ ${cash}`);
+    }
+    const afterReceived = mergeBreakdown(state.drawerBySession[session.id] ?? [], payload.received_breakdown, 1);
+    const afterChange = mergeBreakdown(afterReceived, payload.change_breakdown, -1);
+    state.drawerBySession[session.id] = afterChange;
+
+    state.cashMovements.push({
+      id: state.counters.seq++,
+      session_id: session.id,
+      branch_id: session.branch_id,
+      register_id: session.register_id,
+      movement_type: 'sale',
+      amount: received,
+      breakdown: payload.received_breakdown as unknown as Json,
+      reason: `Venta #${folio}`,
+      sale_id: saleId,
+      user_id: profile.id,
+      created_at: now,
+    });
+    if (change > 0) {
+      state.cashMovements.push({
+        id: state.counters.seq++,
+        session_id: session.id,
+        branch_id: session.branch_id,
+        register_id: session.register_id,
+        movement_type: 'change',
+        amount: -change,
+        breakdown: payload.change_breakdown as unknown as Json,
+        reason: `Vuelto venta #${folio}`,
+        sale_id: saleId,
+        user_id: profile.id,
+        created_at: now,
+      });
+    }
+  }
+
+  if ((credit > 0 || storeCredit > 0) && !customer) {
+    throw new Error('Seleccione un cliente para crédito o saldo a favor');
+  }
+
+  let dueDate: string | null = null;
+  if (credit > 0 && customer) {
+    const today = new Date().toISOString().slice(0, 10);
+    const overdue = state.sales
+      .filter((s) => s.customer_id === customer.id && s.balance_due > 0 && s.due_date && s.due_date < today && s.status !== 'voided')
+      .reduce((acc, s) => acc + s.balance_due, 0);
+    if (overdue > 0) throw new Error(`Crédito bloqueado: ${customer.name} tiene C$ ${overdue.toFixed(2)} vencidos`);
+    if (customer.credit_limit <= 0) throw new Error(`${customer.name} no tiene crédito autorizado`);
+    if (round2(customer.balance + credit) > customer.credit_limit) {
+      throw new Error(`Crédito excedido: disponible C$ ${(customer.credit_limit - customer.balance).toFixed(2)}`);
+    }
+    customer.balance = round2(customer.balance + credit);
+    const d = new Date();
+    d.setDate(d.getDate() + customer.credit_days);
+    dueDate = d.toISOString().slice(0, 10);
+  }
+
+  if (storeCredit > 0 && customer) {
+    if (customer.store_credit < storeCredit) throw new Error(`Saldo a favor insuficiente (C$ ${customer.store_credit})`);
+    customer.store_credit = round2(customer.store_credit - storeCredit);
+  }
+
+  const saleRow: SaleRow = {
+    id: saleId,
+    folio,
+    client_uuid: payload.client_uuid,
+    branch_id: session.branch_id,
+    register_id: session.register_id,
+    session_id: session.id,
+    customer_id: customer?.id ?? null,
+    user_id: profile.id,
+    status: 'completed',
+    subtotal,
+    discount_total: discountTotal,
+    tax_total: taxTotal,
+    total,
+    cost_total: costTotal,
+    profit_total: round2(subtotal - discountTotal - costTotal),
+    cash_received: received,
+    change_given: change,
+    cash_rounding: rounding,
+    received_breakdown: payload.received_breakdown as unknown as Json,
+    change_breakdown: payload.change_breakdown as unknown as Json,
+    is_credit: credit > 0,
+    due_date: dueDate,
+    balance_due: credit,
+    quote_id: payload.quote_id ?? null,
+    notes: payload.notes ?? null,
+    offline: Boolean(payload.offline),
+    created_at: now,
+  };
+
+  state.sales.unshift(saleRow);
+  state.saleItems.push(...createdItems);
+  state.salePayments.push(...createdPayments);
+
+  if (payload.quote_id) {
+    const q = state.quotes.find((qt) => qt.id === payload.quote_id);
+    if (q) {
+      q.status = 'converted';
+      q.converted_sale_id = saleId;
+    }
+  }
+
+  const lowCoins = lowCoinAlerts(state.drawerBySession[session.id] ?? [], state.denominations);
+  return { ...buildLocalSaleDoc(state, saleId), low_coins: lowCoins, duplicate: false };
+}
+
+function buildLocalSaleDoc(state: LocalStoreState, saleId: string): SaleDocument {
+  const sale = state.sales.find((s) => s.id === saleId);
+  if (!sale) throw new Error('Venta no encontrada');
+  const items = state.saleItems.filter((i) => i.sale_id === saleId);
+  const payments = state.salePayments.filter((p) => p.sale_id === saleId);
+  const customer = sale.customer_id ? state.customers.find((c) => c.id === sale.customer_id) ?? null : null;
+  const cashier = state.profiles.find((p) => p.id === sale.user_id);
+  const register = state.registers.find((r) => r.id === sale.register_id) ?? state.registers[0];
+  return {
+    sale: structuredClone(sale),
+    items: structuredClone(items),
+    payments: structuredClone(payments),
+    customer: customer ? structuredClone(customer) : null,
+    cashier_name: cashier?.full_name ?? 'Cajero',
+    register: structuredClone(register),
+    branch: structuredClone(state.branch),
+  };
+}
+
+export async function processPosSale(
+  payload: PosSalePayload,
+  registerId: string,
+): Promise<{ doc: SaleDocument; queuedOffline: boolean }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    const doc = executeLocalPosSale(copy, payload);
+    await saveLocalState(copy);
+    return { doc, queuedOffline: false };
+  }
+
+  try {
+    const { data, error } = await supabase.rpc('process_pos_sale', {
+      p_payload: payload as unknown as Json,
+    });
+    if (error) throw error;
+    return { doc: data as unknown as SaleDocument, queuedOffline: false };
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+
+    // Respaldo offline RNF-03: descontamos stock y gaveta en la caché local y encolamos para Supabase.
+    const ctx = await idbGet<AppContextData>('cached_context');
+    const cat = await idbGet<CatalogBundle>(SNAPSHOT_CATALOG_KEY);
+    const sessCache = await idbGet<{ session: CashSessionRow | null; drawer: Breakdown }>(`cached_session_${registerId}`);
+    const customers = (await idbGet<CustomerRow[]>('cached_customers')) ?? [];
+    if (!ctx || !cat || !sessCache?.session) throw err;
+
+    const offlinePayload: PosSalePayload = { ...payload, offline: true };
+    const cashPay = offlinePayload.payments.filter((p) => p.method === 'cash').reduce((a, b) => a + b.amount, 0);
+    let nextDrawer = sessCache.drawer;
+    if (cashPay > 0) {
+      nextDrawer = mergeBreakdown(
+        mergeBreakdown(nextDrawer, offlinePayload.received_breakdown, 1),
+        offlinePayload.change_breakdown,
+        -1,
+      );
+    }
+
+    const now = new Date().toISOString();
+    let sub = 0;
+    let disc = 0;
+    let tax = 0;
+    const saleId = offlinePayload.client_uuid;
+    const items: SaleItemRow[] = offlinePayload.items.map((it, idx) => {
+      const prod = cat.products.find((p) => p.id === it.product_id);
+      if (!prod) throw new Error('Producto no encontrado en caché offline');
+      const pres = it.presentation_id ? cat.presentations.find((pp) => pp.id === it.presentation_id) : undefined;
+      const factor = pres?.factor ?? 1;
+      const priced = priceCartLine({
+        quantity: it.quantity,
+        factor,
+        unitPrice: it.unit_price,
+        discountAmount: it.discount,
+        isTaxable: prod.is_taxable,
+        taxRate: prod.tax_rate,
+        unitCostBase: prod.cost,
+      });
+      prod.stock = round3(prod.stock - priced.baseQuantity);
+      sub = round2(sub + priced.gross);
+      disc = round2(disc + priced.discount);
+      tax = round2(tax + priced.taxAmount);
+      return {
+        id: idx + 1,
+        sale_id: saleId,
+        product_id: prod.id,
+        presentation_id: pres?.id ?? null,
+        description: pres && pres.factor !== 1 ? `${prod.name} (${pres.name})` : prod.name,
+        specs: prod.specs,
+        quantity: it.quantity,
+        factor,
+        base_quantity: priced.baseQuantity,
+        unit_price: it.unit_price,
+        discount: priced.discount,
+        tax_rate: priced.taxRate,
+        tax_amount: priced.taxAmount,
+        subtotal: priced.subtotal,
+        total: priced.total,
+        unit_cost: prod.cost * factor,
+        cost_total: priced.costTotal,
+        returned_quantity: 0,
+      };
+    });
+
+    await idbSet(SNAPSHOT_CATALOG_KEY, cat);
+    await idbSet(`cached_session_${registerId}`, { session: sessCache.session, drawer: nextDrawer });
+    await enqueueOutbox({
+      id: uid(),
+      type: 'process_pos_sale',
+      payload: offlinePayload as unknown as Record<string, unknown>,
+    });
+
+    const total = round2(sub - disc + tax);
+    const register = ctx.registers.find((r) => r.id === registerId) ?? ctx.registers[0];
+    const doc: SaleDocument = {
+      sale: {
+        id: saleId,
+        folio: Math.floor(Date.now() / 1000) % 100000,
+        client_uuid: offlinePayload.client_uuid,
+        branch_id: ctx.branch.id,
+        register_id: registerId,
+        session_id: sessCache.session.id,
+        customer_id: offlinePayload.customer_id ?? null,
+        user_id: ctx.profile.id,
+        status: 'completed',
+        subtotal: sub,
+        discount_total: disc,
+        tax_total: tax,
+        total,
+        cost_total: 0,
+        profit_total: 0,
+        cash_received: round2(breakdownTotal(offlinePayload.received_breakdown)),
+        change_given: round2(breakdownTotal(offlinePayload.change_breakdown)),
+        cash_rounding: round2(offlinePayload.cash_rounding ?? 0),
+        received_breakdown: offlinePayload.received_breakdown as unknown as Json,
+        change_breakdown: offlinePayload.change_breakdown as unknown as Json,
+        is_credit: offlinePayload.payments.some((p) => p.method === 'credit'),
+        due_date: null,
+        balance_due: offlinePayload.payments.filter((p) => p.method === 'credit').reduce((a, b) => a + b.amount, 0),
+        quote_id: offlinePayload.quote_id ?? null,
+        notes: offlinePayload.notes ?? null,
+        offline: true,
+        created_at: now,
+      },
+      items,
+      payments: offlinePayload.payments.map((p, idx) => ({
+        id: idx + 1,
+        sale_id: saleId,
+        method: p.method,
+        amount: p.amount,
+        reference: p.reference ?? null,
+        created_at: now,
+      })),
+      customer: offlinePayload.customer_id ? customers.find((c) => c.id === offlinePayload.customer_id) ?? null : null,
+      cashier_name: ctx.profile.full_name,
+      register,
+      branch: ctx.branch,
+      low_coins: lowCoinAlerts(nextDrawer, ctx.denominations),
+    };
+    return { doc, queuedOffline: true };
+  }
+}
+
+export async function flushOfflineOutbox(): Promise<{ synced: number; remaining: number; lastError: string | null }> {
+  if (useLocalEngine() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+    const pending = await listOutbox();
+    return { synced: 0, remaining: pending.length, lastError: null };
+  }
+
+  const items: OutboxRecord[] = await listOutbox();
+  const sessionIdMap = new Map<string, string>();
+  let synced = 0;
+  let lastError: string | null = null;
+
+  for (const item of items) {
+    try {
+      if (item.type === 'open_cash_session') {
+        const tempId = String(item.payload.tempSessionId ?? '');
+        const registerId = String(item.payload.registerId);
+        const { data, error } = await supabase.rpc('open_cash_session', {
+          p_register_id: registerId,
+          p_breakdown: item.payload.breakdown as Json,
+        });
+        if (error) throw error;
+        if (tempId && data?.id) sessionIdMap.set(tempId, data.id);
+      } else if (item.type === 'process_pos_sale') {
+        const rawPayload = { ...item.payload } as unknown as PosSalePayload;
+        if (sessionIdMap.has(rawPayload.session_id)) {
+          rawPayload.session_id = sessionIdMap.get(rawPayload.session_id)!;
+        }
+        const { error } = await supabase.rpc('process_pos_sale', {
+          p_payload: rawPayload as unknown as Json,
+        });
+        if (error) throw error;
+      } else if (item.type === 'register_cash_movement') {
+        let sessId = String(item.payload.sessionId);
+        if (sessionIdMap.has(sessId)) sessId = sessionIdMap.get(sessId)!;
+        const { error } = await supabase.rpc('register_cash_movement', {
+          p_session_id: sessId,
+          p_type: item.payload.type as 'deposit' | 'withdrawal',
+          p_breakdown: item.payload.breakdown as Json,
+          p_reason: String(item.payload.reason),
+        });
+        if (error) throw error;
+      } else if (item.type === 'log_client_event') {
+        const { error } = await supabase.rpc('log_client_event', {
+          p_action: String(item.payload.action),
+          p_entity: String(item.payload.entity),
+          p_entity_id: String(item.payload.entityId),
+          p_details: (item.payload.details ?? {}) as Json,
+          p_register_id: item.payload.registerId ? String(item.payload.registerId) : undefined,
+        });
+        if (error) throw error;
+      }
+      await removeOutbox(item.id);
+      synced++;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      lastError = msg;
+      await updateOutboxError(item.id, msg);
+      if (isNetworkError(err)) break;
+    }
+  }
+
+  const remaining = (await listOutbox()).length;
+  return { synced, remaining, lastError };
+}
+
+export async function fetchSalesHistory(limit = 80): Promise<SaleRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return structuredClone(state.sales.slice(0, limit));
+  }
+  const { data, error } = await supabase
+    .from('sales')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchSaleDocument(saleId: string): Promise<SaleDocument> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return buildLocalSaleDoc(state, saleId);
+  }
+  const { data, error } = await supabase.rpc('sale_document', { p_sale_id: saleId });
+  if (error) throw error;
+  return data as unknown as SaleDocument;
+}
+
+export async function processSaleReturn(params: {
+  sale_id: string;
+  session_id?: string;
+  reason: string;
+  refund_method: 'cash' | 'store_credit' | 'transfer' | 'card';
+  refund_breakdown?: Breakdown;
+  void?: boolean;
+  items?: Array<{ sale_item_id: number; quantity: number }>;
+}): Promise<{ refund: number; applied_to_balance: number }> {
+  if (!params.reason.trim()) throw new Error('El motivo es obligatorio');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    assertLocalPerm(copy, params.void ? 'sales.void' : 'sales.return');
+    const sale = copy.sales.find((s) => s.id === params.sale_id);
+    if (!sale) throw new Error('Venta no encontrada');
+    if (sale.status === 'returned' || sale.status === 'voided') {
+      throw new Error('La venta ya fue devuelta o anulada');
+    }
+
+    const saleItems = copy.saleItems.filter((i) => i.sale_id === sale.id && i.quantity > i.returned_quantity);
+    let totalReturn = 0;
+
+    for (const item of saleItems) {
+      const qty = params.void
+        ? round3(item.quantity - item.returned_quantity)
+        : (params.items?.find((x) => x.sale_item_id === item.id)?.quantity ?? 0);
+      if (qty <= 0) continue;
+      if (qty > round3(item.quantity - item.returned_quantity)) {
+        throw new Error(`Cantidad a devolver de "${item.description}" supera lo pendiente`);
+      }
+      const lineAmount = round2((item.total * qty) / item.quantity);
+      const product = copy.catalog.products.find((p) => p.id === item.product_id);
+      if (product) {
+        const baseBack = round3(qty * item.factor);
+        if (product.is_kit) {
+          const kit = copy.catalog.kits.find((k) => k.product_id === product.id);
+          const comps = kit ? copy.catalog.kitItems.filter((ki) => ki.kit_id === kit.id) : [];
+          for (const comp of comps) {
+            localMoveStock(copy, comp.component_id, round3(comp.quantity * baseBack), 'return', 'sale', sale.id, `Devolución kit ${product.name}`, false);
+          }
+        } else {
+          localMoveStock(copy, product.id, baseBack, 'return', 'sale', sale.id, `Devolución venta #${sale.folio}`, false);
+        }
+      }
+      item.returned_quantity = round3(item.returned_quantity + qty);
+      totalReturn = round2(totalReturn + lineAmount);
+    }
+
+    if (totalReturn <= 0) throw new Error('No se indicaron artículos a devolver');
+
+    let appliedToBalance = 0;
+    if (sale.balance_due > 0) {
+      appliedToBalance = Math.min(totalReturn, sale.balance_due);
+      sale.balance_due = round2(sale.balance_due - appliedToBalance);
+      const cust = copy.customers.find((c) => c.id === sale.customer_id);
+      if (cust) cust.balance = round2(cust.balance - appliedToBalance);
+    }
+
+    const refund = round2(totalReturn - appliedToBalance);
+    if (refund > 0) {
+      if (params.refund_method === 'cash') {
+        const sess = copy.sessions.find((s) => s.id === params.session_id && s.status === 'open');
+        if (!sess) throw new Error('Se requiere un turno de caja abierto para reembolsar efectivo');
+        const bd = compactBreakdown(params.refund_breakdown ?? []);
+        if (Math.abs(breakdownTotal(bd) - refund) > 0.004) {
+          throw new Error(`El desglose de reembolso no suma C$ ${refund.toFixed(2)}`);
+        }
+        copy.drawerBySession[sess.id] = mergeBreakdown(copy.drawerBySession[sess.id] ?? [], bd, -1);
+        copy.cashMovements.push({
+          id: copy.counters.seq++,
+          session_id: sess.id,
+          branch_id: sess.branch_id,
+          register_id: sess.register_id,
+          movement_type: 'refund',
+          amount: -refund,
+          breakdown: bd as unknown as Json,
+          reason: `Devolución venta #${sale.folio}`,
+          sale_id: sale.id,
+          user_id: activeLocalProfile(copy).id,
+          created_at: new Date().toISOString(),
+        });
+      } else if (params.refund_method === 'store_credit') {
+        const cust = copy.customers.find((c) => c.id === sale.customer_id);
+        if (!cust) throw new Error('La venta no tiene cliente asignado para emitir nota de crédito');
+        cust.store_credit = round2(cust.store_credit + refund);
+      }
+    }
+
+    const remainingQty = copy.saleItems
+      .filter((i) => i.sale_id === sale.id)
+      .reduce((acc, i) => acc + (i.quantity - i.returned_quantity), 0);
+
+    sale.status = remainingQty <= 0 ? (params.void ? 'voided' : 'returned') : 'partially_returned';
+    pushLocalAudit(
+      copy,
+      params.void ? 'sales.void' : 'sales.return',
+      'sales',
+      sale.id,
+      { folio: sale.folio, amount: totalReturn, refund_method: params.refund_method, reason: params.reason },
+      sale.register_id,
+    );
+    await saveLocalState(copy);
+    return { refund, applied_to_balance: appliedToBalance };
+  }
+
+  const { data, error } = await supabase.rpc('process_sale_return', {
+    p_payload: params as unknown as Json,
+  });
+  if (error) throw error;
+  const res = data as unknown as { refund: number; applied_to_balance: number };
+  return res;
+}
+
+export async function createQuickTaxon(
+  kind: 'brand' | 'category' | 'subcategory' | 'unit',
+  payload: { name: string; category_id?: string; abbreviation?: string; allows_decimal?: boolean },
+): Promise<{ id: string; name: string }> {
+  const cleanName = payload.name.trim();
+  if (!cleanName) throw new Error('El nombre es obligatorio');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    if (!localHasPerm(state, 'catalog.edit') && !localHasPerm(state, 'pos.create_product')) {
+      throw new Error('Sin permiso para crear clasificadores');
+    }
+    const id = uid();
+    const now = new Date().toISOString();
+    if (kind === 'brand') state.catalog.brands.push({ id, name: cleanName, created_at: now });
+    else if (kind === 'category') state.catalog.categories.push({ id, name: cleanName, created_at: now });
+    else if (kind === 'subcategory') {
+      if (!payload.category_id) throw new Error('Seleccione primero una categoría');
+      state.catalog.subcategories.push({ id, category_id: payload.category_id, name: cleanName, created_at: now });
+    } else {
+      state.catalog.units.push({
+        id,
+        name: cleanName,
+        abbreviation: (payload.abbreviation || cleanName.slice(0, 3)).trim(),
+        allows_decimal: Boolean(payload.allows_decimal),
+        created_at: now,
+      });
+    }
+    await saveLocalState(state);
+    return { id, name: cleanName };
+  }
+
+  if (kind === 'brand') {
+    const { data, error } = await supabase.from('brands').insert({ name: cleanName }).select('*').single();
+    if (error) throw error;
+    return { id: data.id, name: data.name };
+  }
+  if (kind === 'category') {
+    const { data, error } = await supabase.from('categories').insert({ name: cleanName }).select('*').single();
+    if (error) throw error;
+    return { id: data.id, name: data.name };
+  }
+  if (kind === 'subcategory') {
+    if (!payload.category_id) throw new Error('Seleccione primero una categoría');
+    const { data, error } = await supabase
+      .from('subcategories')
+      .insert({ name: cleanName, category_id: payload.category_id })
+      .select('*')
+      .single();
+    if (error) throw error;
+    return { id: data.id, name: data.name };
+  }
+  const { data, error } = await supabase
+    .from('units')
+    .insert({
+      name: cleanName,
+      abbreviation: (payload.abbreviation || cleanName.slice(0, 3)).trim(),
+      allows_decimal: Boolean(payload.allows_decimal),
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  return { id: data.id, name: data.name };
+}
+
+export interface UpsertProductInput {
+  id?: string;
+  branch_id: string;
+  sku: string | null;
+  barcode: string | null;
+  name: string;
+  specs: string | null;
+  description: string | null;
+  brand_id: string | null;
+  category_id: string | null;
+  subcategory_id: string | null;
+  base_unit_id: string | null;
+  cost: number;
+  price: number;
+  is_taxable: boolean;
+  tax_rate: number;
+  min_margin_pct: number;
+  initial_stock?: number;
+  min_stock: number;
+  reorder_qty: number;
+  allow_fraction: boolean;
+  price_locked: boolean;
+  is_kit: boolean;
+  aisle: string | null;
+  shelf: string | null;
+  bin: string | null;
+  preferred_supplier_id: string | null;
+  active: boolean;
+  presentations: Array<{
+    id?: string;
+    name: string;
+    barcode: string | null;
+    factor: number;
+    price: number;
+  }>;
+  aliases: string[];
+  kitComponents: Array<{ component_id: string; quantity: number }>;
+  relations: Array<{ related_id: string; relation: 'similar' | 'complement' }>;
+}
+
+export async function saveProductComplete(input: UpsertProductInput): Promise<ProductRow> {
+  const cleanName = input.name.trim();
+  if (!cleanName) throw new Error('El nombre del producto es obligatorio');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    if (input.id) {
+      assertLocalPerm(copy, 'catalog.edit');
+    } else if (!localHasPerm(copy, 'catalog.edit') && !localHasPerm(copy, 'pos.create_product')) {
+      throw new Error('Sin permiso para crear productos');
+    }
+
+    const now = new Date().toISOString();
+    const cleanBarcode = input.barcode?.trim() || null;
+    if (cleanBarcode) {
+      const clashProd = copy.catalog.products.find((p) => p.barcode === cleanBarcode && p.id !== input.id);
+      const clashPres = copy.catalog.presentations.find((pp) => pp.barcode === cleanBarcode && pp.product_id !== input.id);
+      if (clashProd || clashPres) throw new Error(`El código de barras ${cleanBarcode} ya está asignado`);
+    }
+
+    let product: ProductRow;
+    if (input.id) {
+      const existing = copy.catalog.products.find((p) => p.id === input.id);
+      if (!existing) throw new Error('Producto no encontrado');
+      if (existing.cost !== input.cost && !localHasPerm(copy, 'catalog.edit_cost')) {
+        throw new Error('Permiso requerido: catalog.edit_cost');
+      }
+      if (existing.price !== input.price) {
+        pushLocalAudit(copy, 'product.price_change', 'products', existing.id, {
+          name: cleanName,
+          old_price: existing.price,
+          new_price: input.price,
+        });
+      }
+      Object.assign(existing, {
+        sku: input.sku?.trim() || null,
+        barcode: cleanBarcode,
+        name: cleanName,
+        specs: input.specs?.trim() || null,
+        description: input.description?.trim() || null,
+        brand_id: input.brand_id,
+        category_id: input.category_id,
+        subcategory_id: input.subcategory_id,
+        base_unit_id: input.base_unit_id,
+        cost: input.cost,
+        price: input.price,
+        is_taxable: input.is_taxable,
+        tax_rate: input.tax_rate,
+        min_margin_pct: input.min_margin_pct,
+        min_stock: input.min_stock,
+        reorder_qty: input.reorder_qty,
+        allow_fraction: input.allow_fraction,
+        price_locked: input.price_locked,
+        is_kit: input.is_kit,
+        aisle: input.aisle?.trim() || null,
+        shelf: input.shelf?.trim() || null,
+        bin: input.bin?.trim() || null,
+        preferred_supplier_id: input.preferred_supplier_id,
+        active: input.active,
+        updated_at: now,
+      });
+      product = existing;
+    } else {
+      const initStock = input.is_kit ? 0 : round3(input.initial_stock ?? 0);
+      product = {
+        id: uid(),
+        branch_id: input.branch_id,
+        sku: input.sku?.trim() || null,
+        barcode: cleanBarcode,
+        name: cleanName,
+        specs: input.specs?.trim() || null,
+        description: input.description?.trim() || null,
+        brand_id: input.brand_id,
+        category_id: input.category_id,
+        subcategory_id: input.subcategory_id,
+        base_unit_id: input.base_unit_id,
+        cost: localHasPerm(copy, 'catalog.edit_cost') || localHasPerm(copy, 'catalog.edit') ? input.cost : 0,
+        price: input.price,
+        is_taxable: input.is_taxable,
+        tax_rate: input.tax_rate,
+        min_margin_pct: input.min_margin_pct,
+        stock: initStock,
+        min_stock: input.min_stock,
+        reorder_qty: input.reorder_qty,
+        allow_fraction: input.allow_fraction,
+        price_locked: input.price_locked,
+        is_kit: input.is_kit,
+        aisle: input.aisle?.trim() || null,
+        shelf: input.shelf?.trim() || null,
+        bin: input.bin?.trim() || null,
+        preferred_supplier_id: input.preferred_supplier_id,
+        active: input.active,
+        search_text: '',
+        created_by: activeLocalProfile(copy).id,
+        created_at: now,
+        updated_at: now,
+      };
+      copy.catalog.products.push(product);
+      if (initStock !== 0) {
+        copy.kardex.unshift({
+          id: copy.counters.seq++,
+          branch_id: product.branch_id,
+          product_id: product.id,
+          movement_type: 'initial',
+          quantity: initStock,
+          balance_before: 0,
+          balance_after: initStock,
+          unit_cost: product.cost,
+          reference_type: 'product',
+          reference_id: null,
+          user_id: activeLocalProfile(copy).id,
+          notes: 'Saldo inicial',
+          created_at: now,
+        });
+      }
+    }
+
+    copy.catalog.presentations = copy.catalog.presentations.filter((pp) => pp.product_id !== product.id);
+    input.presentations.forEach((pr, idx) => {
+      if (!pr.name.trim() || pr.factor <= 0) return;
+      copy.catalog.presentations.push({
+        id: pr.id ?? uid(),
+        product_id: product.id,
+        name: pr.name.trim(),
+        barcode: pr.barcode?.trim() || null,
+        factor: pr.factor,
+        price: pr.price,
+        is_default: false,
+        active: true,
+        sort: idx + 1,
+        created_at: now,
+      });
+    });
+
+    copy.catalog.aliases = copy.catalog.aliases.filter((a) => a.product_id !== product.id);
+    const seenAliases = new Set<string>();
+    for (const rawAlias of input.aliases) {
+      const norm = normalizeSearch(rawAlias);
+      if (!norm || seenAliases.has(norm)) continue;
+      seenAliases.add(norm);
+      copy.catalog.aliases.push({
+        id: uid(),
+        product_id: product.id,
+        alias: rawAlias.trim(),
+        normalized: norm,
+        created_at: now,
+      });
+    }
+
+    copy.catalog.relations = copy.catalog.relations.filter((r) => r.product_id !== product.id);
+    for (const rel of input.relations) {
+      if (rel.related_id && rel.related_id !== product.id) {
+        copy.catalog.relations.push({
+          product_id: product.id,
+          related_id: rel.related_id,
+          relation: rel.relation,
+        });
+      }
+    }
+
+    const existingKit = copy.catalog.kits.find((k) => k.product_id === product.id);
+    if (existingKit) {
+      copy.catalog.kitItems = copy.catalog.kitItems.filter((ki) => ki.kit_id !== existingKit.id);
+      copy.catalog.kits = copy.catalog.kits.filter((k) => k.id !== existingKit.id);
+    }
+    if (product.is_kit) {
+      const kitRow: ProductKitRow = { id: uid(), product_id: product.id, notes: null, created_at: now };
+      copy.catalog.kits.push(kitRow);
+      for (const kc of input.kitComponents) {
+        if (kc.component_id && kc.component_id !== product.id && kc.quantity > 0) {
+          copy.catalog.kitItems.push({
+            id: uid(),
+            kit_id: kitRow.id,
+            component_id: kc.component_id,
+            quantity: kc.quantity,
+          });
+        }
+      }
+    }
+
+    product.search_text = normalizeSearch(
+      [
+        product.name,
+        product.sku,
+        product.barcode,
+        product.specs,
+        ...input.aliases,
+        ...input.presentations.map((p) => `${p.name} ${p.barcode ?? ''}`),
+      ]
+        .filter(Boolean)
+        .join(' '),
+    );
+
+    await saveLocalState(copy);
+    return structuredClone(product);
+  }
+
+  const basePayload = {
+    branch_id: input.branch_id,
+    sku: input.sku?.trim() || null,
+    barcode: input.barcode?.trim() || null,
+    name: cleanName,
+    specs: input.specs?.trim() || null,
+    description: input.description?.trim() || null,
+    brand_id: input.brand_id,
+    category_id: input.category_id,
+    subcategory_id: input.subcategory_id,
+    base_unit_id: input.base_unit_id,
+    cost: input.cost,
+    price: input.price,
+    is_taxable: input.is_taxable,
+    tax_rate: input.tax_rate,
+    min_margin_pct: input.min_margin_pct,
+    min_stock: input.min_stock,
+    reorder_qty: input.reorder_qty,
+    allow_fraction: input.allow_fraction,
+    price_locked: input.price_locked,
+    is_kit: input.is_kit,
+    aisle: input.aisle?.trim() || null,
+    shelf: input.shelf?.trim() || null,
+    bin: input.bin?.trim() || null,
+    preferred_supplier_id: input.preferred_supplier_id,
+    active: input.active,
+  };
+
+  let saved: ProductRow;
+  if (input.id) {
+    const { data, error } = await supabase.from('products').update(basePayload).eq('id', input.id).select('*').single();
+    if (error) throw error;
+    saved = data;
+  } else {
+    const { data, error } = await supabase
+      .from('products')
+      .insert({ ...basePayload, stock: input.is_kit ? 0 : round3(input.initial_stock ?? 0) })
+      .select('*')
+      .single();
+    if (error) throw error;
+    saved = data;
+  }
+
+  await supabase.from('product_presentations').delete().eq('product_id', saved.id);
+  const validPres = input.presentations.filter((p) => p.name.trim() && p.factor > 0);
+  if (validPres.length > 0) {
+    const { error } = await supabase.from('product_presentations').insert(
+      validPres.map((pr, idx) => ({
+        product_id: saved.id,
+        name: pr.name.trim(),
+        barcode: pr.barcode?.trim() || null,
+        factor: pr.factor,
+        price: pr.price,
+        sort: idx + 1,
+      })),
+    );
+    if (error) throw error;
+  }
+
+  await supabase.from('product_aliases').delete().eq('product_id', saved.id);
+  const uniqueAliases = [...new Set(input.aliases.map((a) => a.trim()).filter(Boolean))];
+  if (uniqueAliases.length > 0) {
+    const { error } = await supabase
+      .from('product_aliases')
+      .insert(uniqueAliases.map((alias) => ({ product_id: saved.id, alias })));
+    if (error) throw error;
+  }
+
+  await supabase.from('product_relations').delete().eq('product_id', saved.id);
+  const validRels = input.relations.filter((r) => r.related_id && r.related_id !== saved.id);
+  if (validRels.length > 0) {
+    const { error } = await supabase
+      .from('product_relations')
+      .insert(validRels.map((r) => ({ product_id: saved.id, related_id: r.related_id, relation: r.relation })));
+    if (error) throw error;
+  }
+
+  await supabase.from('product_kits').delete().eq('product_id', saved.id);
+  if (saved.is_kit && input.kitComponents.length > 0) {
+    const { data: kit, error: kErr } = await supabase
+      .from('product_kits')
+      .insert({ product_id: saved.id })
+      .select('*')
+      .single();
+    if (kErr) throw kErr;
+    const { error: kiErr } = await supabase.from('product_kit_items').insert(
+      input.kitComponents
+        .filter((c) => c.component_id !== saved.id && c.quantity > 0)
+        .map((c) => ({ kit_id: kit.id, component_id: c.component_id, quantity: c.quantity })),
+    );
+    if (kiErr) throw kiErr;
+  }
+
+  return saved;
+}
+
+export async function registerPurchase(params: {
+  supplier_id: string | null;
+  invoice_number: string;
+  invoice_date: string;
+  cost_method: 'average' | 'last';
+  tax_total: number;
+  notes: string;
+  items: Array<{ product_id: string; unit_name: string; quantity: number; factor: number; unit_cost: number }>;
+}): Promise<{
+  purchase: PurchaseRow;
+  margin_warnings: Array<{ product_id: string; name: string; price: number; new_cost: number; margin_pct: number; min_margin_pct: number }>;
+}> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    const profile = assertLocalPerm(copy, 'purchases.manage');
+    if (params.items.length === 0) throw new Error('La compra no tiene artículos');
+    const now = new Date().toISOString();
+    const purchaseId = uid();
+    let subtotal = 0;
+    const warnings: Array<{ product_id: string; name: string; price: number; new_cost: number; margin_pct: number; min_margin_pct: number }> = [];
+
+    for (const item of params.items) {
+      const prod = copy.catalog.products.find((p) => p.id === item.product_id);
+      if (!prod) throw new Error('Producto no encontrado');
+      if (prod.is_kit) throw new Error(`Los kits no se compran (${prod.name})`);
+      if (item.quantity <= 0 || item.factor <= 0 || item.unit_cost < 0) throw new Error(`Datos inválidos en ${prod.name}`);
+      const baseQty = round3(item.quantity * item.factor);
+      const baseCost = Number((item.unit_cost / item.factor).toFixed(4));
+      const lineTotal = round2(item.quantity * item.unit_cost);
+      const prevStock = Math.max(0, prod.stock);
+      const newCost =
+        params.cost_method === 'last' || prevStock + baseQty === 0
+          ? baseCost
+          : Number(((prevStock * prod.cost + baseQty * baseCost) / (prevStock + baseQty)).toFixed(4));
+
+      copy.purchaseItems.push({
+        id: copy.counters.seq++,
+        purchase_id: purchaseId,
+        product_id: prod.id,
+        unit_name: item.unit_name || 'Unidad',
+        quantity: item.quantity,
+        factor: item.factor,
+        base_quantity: baseQty,
+        unit_cost: item.unit_cost,
+        base_unit_cost: baseCost,
+        total: lineTotal,
+        previous_cost: prod.cost,
+        new_cost: newCost,
+      });
+
+      prod.cost = newCost;
+      localMoveStock(
+        copy,
+        prod.id,
+        baseQty,
+        'purchase',
+        'purchase',
+        purchaseId,
+        `${params.invoice_number} (${item.quantity} ${item.unit_name} x${item.factor})`,
+        false,
+      );
+
+      if (prod.price > 0) {
+        const marginPct = round2(((prod.price - newCost) / prod.price) * 100);
+        if (marginPct < prod.min_margin_pct) {
+          warnings.push({
+            product_id: prod.id,
+            name: prod.name,
+            price: prod.price,
+            new_cost: newCost,
+            margin_pct: marginPct,
+            min_margin_pct: prod.min_margin_pct,
+          });
+        }
+      }
+      subtotal = round2(subtotal + lineTotal);
+    }
+
+    const purchase: PurchaseRow = {
+      id: purchaseId,
+      branch_id: copy.branch.id,
+      supplier_id: params.supplier_id,
+      invoice_number: params.invoice_number || null,
+      invoice_date: params.invoice_date,
+      cost_method: params.cost_method,
+      subtotal,
+      tax_total: round2(params.tax_total),
+      total: round2(subtotal + params.tax_total),
+      notes: params.notes || null,
+      user_id: profile.id,
+      created_at: now,
+    };
+    copy.purchases.unshift(purchase);
+    pushLocalAudit(copy, 'purchases.create', 'purchases', purchase.id, {
+      invoice: purchase.invoice_number,
+      total: purchase.total,
+    });
+    await saveLocalState(copy);
+    return { purchase, margin_warnings: warnings };
+  }
+
+  const { data, error } = await supabase.rpc('process_purchase', { p_payload: params as unknown as Json });
+  if (error) throw error;
+  return data as unknown as {
+    purchase: PurchaseRow;
+    margin_warnings: Array<{ product_id: string; name: string; price: number; new_cost: number; margin_pct: number; min_margin_pct: number }>;
+  };
+}
+
+export async function fetchPurchases(): Promise<PurchaseRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return structuredClone(state.purchases);
+  }
+  const { data, error } = await supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(100);
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function saveSupplier(input: Partial<SupplierRow> & { name: string }): Promise<SupplierRow> {
+  if (!input.name.trim()) throw new Error('Nombre de proveedor obligatorio');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    if (!localHasPerm(state, 'purchases.manage') && !localHasPerm(state, 'catalog.edit')) {
+      throw new Error('Permiso requerido para proveedores');
+    }
+    if (input.id) {
+      const existing = state.catalog.suppliers.find((s) => s.id === input.id);
+      if (!existing) throw new Error('Proveedor no encontrado');
+      Object.assign(existing, {
+        name: input.name.trim(),
+        tax_id: input.tax_id?.trim() || null,
+        phone: input.phone?.trim() || null,
+        email: input.email?.trim() || null,
+        contact_name: input.contact_name?.trim() || null,
+        address: input.address?.trim() || null,
+        active: input.active ?? true,
+      });
+      await saveLocalState(state);
+      return structuredClone(existing);
+    }
+    const sup: SupplierRow = {
+      id: uid(),
+      name: input.name.trim(),
+      tax_id: input.tax_id?.trim() || null,
+      phone: input.phone?.trim() || null,
+      email: input.email?.trim() || null,
+      contact_name: input.contact_name?.trim() || null,
+      address: input.address?.trim() || null,
+      active: true,
+      created_at: new Date().toISOString(),
+    };
+    state.catalog.suppliers.push(sup);
+    await saveLocalState(state);
+    return structuredClone(sup);
+  }
+
+  const payload = {
+    name: input.name.trim(),
+    tax_id: input.tax_id?.trim() || null,
+    phone: input.phone?.trim() || null,
+    email: input.email?.trim() || null,
+    contact_name: input.contact_name?.trim() || null,
+    address: input.address?.trim() || null,
+    active: input.active ?? true,
+  };
+  if (input.id) {
+    const { data, error } = await supabase.from('suppliers').update(payload).eq('id', input.id).select('*').single();
+    if (error) throw error;
+    return data;
+  }
+  const { data, error } = await supabase.from('suppliers').insert(payload).select('*').single();
+  if (error) throw error;
+  return data;
+}
+
+export async function fetchKardex(productId?: string, limit = 150): Promise<KardexMovementRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const filtered = productId ? state.kardex.filter((k) => k.product_id === productId) : state.kardex;
+    return structuredClone(filtered.slice(0, limit));
+  }
+  let query = supabase.from('kardex_movements').select('*').order('created_at', { ascending: false }).limit(limit);
+  if (productId) query = query.eq('product_id', productId);
+  const { data, error } = await query;
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function adjustInventoryStock(
+  productId: string,
+  delta: number,
+  type: 'adjustment_in' | 'adjustment_out' | 'shrinkage',
+  reason: string,
+): Promise<KardexMovementRow> {
+  if (!reason.trim()) throw new Error('El motivo del ajuste es obligatorio');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'inventory.adjust');
+    const signed = type === 'adjustment_in' ? Math.abs(delta) : -Math.abs(delta);
+    if (signed === 0) throw new Error('El ajuste no puede ser cero');
+    const mov = localMoveStock(state, productId, signed, type, 'adjustment', null, reason.trim(), false);
+    pushLocalAudit(state, 'inventory.adjust', 'products', productId, { delta: signed, type, reason: reason.trim() });
+    await saveLocalState(state);
+    return mov;
+  }
+  const signed = type === 'adjustment_in' ? Math.abs(delta) : -Math.abs(delta);
+  const { data, error } = await supabase.rpc('adjust_inventory', {
+    p_product_id: productId,
+    p_delta: signed,
+    p_type: type,
+    p_reason: reason.trim(),
+  });
+  if (error) throw error;
+  return data;
+}
+
+export async function fetchReorderList(): Promise<ReorderRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return state.catalog.products
+      .filter((p) => p.active && !p.is_kit && p.min_stock > 0 && p.stock <= p.min_stock)
+      .map((p) => {
+        const sup = state.catalog.suppliers.find((s) => s.id === p.preferred_supplier_id);
+        const unit = state.catalog.units.find((u) => u.id === p.base_unit_id);
+        return {
+          product_id: p.id,
+          name: p.name,
+          sku: p.sku,
+          stock: p.stock,
+          min_stock: p.min_stock,
+          reorder_qty: p.reorder_qty,
+          cost: p.cost,
+          suggested_qty: Math.max(p.reorder_qty, round3(p.min_stock - p.stock)),
+          supplier_id: p.preferred_supplier_id,
+          supplier_name: sup?.name ?? null,
+          unit: unit?.abbreviation ?? null,
+          branch_id: p.branch_id,
+        };
+      });
+  }
+  const { data, error } = await supabase.from('v_reorder_list').select('*').order('supplier_name');
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function createInventoryCount(
+  branchId: string,
+  name: string,
+  notes: string,
+  productIds: string[],
+): Promise<{ count: InventoryCountRow; items: InventoryCountItemRow[] }> {
+  if (!name.trim()) throw new Error('Indique un nombre para el conteo');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const profile = assertLocalPerm(state, 'inventory.count');
+    const count: InventoryCountRow = {
+      id: uid(),
+      branch_id: branchId,
+      name: name.trim(),
+      status: 'open',
+      notes: notes.trim() || null,
+      created_by: profile.id,
+      created_at: new Date().toISOString(),
+      applied_by: null,
+      applied_at: null,
+    };
+    const targets = state.catalog.products.filter((p) => p.active && !p.is_kit && (productIds.length === 0 || productIds.includes(p.id)));
+    const items: InventoryCountItemRow[] = targets.map((p) => ({
+      id: state.counters.seq++,
+      count_id: count.id,
+      product_id: p.id,
+      expected: p.stock,
+      counted: null,
+      reason: null,
+    }));
+    state.counts.unshift(count);
+    state.countItems.push(...items);
+    await saveLocalState(state);
+    return { count, items };
+  }
+
+  const { data: count, error } = await supabase
+    .from('inventory_counts')
+    .insert({ branch_id: branchId, name: name.trim(), notes: notes.trim() || null })
+    .select('*')
+    .single();
+  if (error) throw error;
+
+  let prodQuery = supabase.from('products').select('id, stock').eq('active', true).eq('is_kit', false);
+  if (productIds.length > 0) prodQuery = prodQuery.in('id', productIds);
+  const { data: prods, error: pErr } = await prodQuery;
+  if (pErr) throw pErr;
+
+  const { data: items, error: iErr } = await supabase
+    .from('inventory_count_items')
+    .insert((prods ?? []).map((p) => ({ count_id: count.id, product_id: p.id, expected: p.stock })))
+    .select('*');
+  if (iErr) throw iErr;
+  return { count, items: items ?? [] };
+}
+
+export async function fetchInventoryCounts(): Promise<{ counts: InventoryCountRow[]; items: InventoryCountItemRow[] }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return { counts: structuredClone(state.counts), items: structuredClone(state.countItems) };
+  }
+  const [counts, items] = await Promise.all([
+    supabase.from('inventory_counts').select('*').order('created_at', { ascending: false }).limit(25),
+    supabase.from('inventory_count_items').select('*'),
+  ]);
+  if (counts.error) throw counts.error;
+  if (items.error) throw items.error;
+  return { counts: counts.data ?? [], items: items.data ?? [] };
+}
+
+export async function updateCountItem(itemId: number, counted: number | null, reason: string | null): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'inventory.count');
+    const row = state.countItems.find((i) => i.id === itemId);
+    if (!row) throw new Error('Ítem no encontrado');
+    row.counted = counted;
+    row.reason = reason;
+    await saveLocalState(state);
+    return;
+  }
+  const { error } = await supabase.from('inventory_count_items').update({ counted, reason }).eq('id', itemId);
+  if (error) throw error;
+}
+
+export async function applyInventoryCount(countId: string): Promise<number> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    const profile = assertLocalPerm(copy, 'inventory.adjust');
+    const count = copy.counts.find((c) => c.id === countId);
+    if (!count || count.status !== 'open') throw new Error('Conteo no disponible');
+    let adjusted = 0;
+    for (const item of copy.countItems.filter((i) => i.count_id === countId && i.counted !== null)) {
+      const prod = copy.catalog.products.find((p) => p.id === item.product_id);
+      if (!prod) continue;
+      const diff = round3((item.counted ?? 0) - prod.stock);
+      if (diff === 0) continue;
+      const reason = item.reason?.trim() || count.notes?.trim() || '';
+      if (!reason) throw new Error(`Falta motivo del ajuste para "${prod.name}"`);
+      localMoveStock(copy, prod.id, diff, 'count', 'inventory_count', countId, reason, false);
+      adjusted++;
+    }
+    count.status = 'applied';
+    count.applied_by = profile.id;
+    count.applied_at = new Date().toISOString();
+    pushLocalAudit(copy, 'inventory.count_applied', 'inventory_counts', countId, { name: count.name, adjusted });
+    await saveLocalState(copy);
+    return adjusted;
+  }
+  const { data, error } = await supabase.rpc('apply_inventory_count', { p_count_id: countId });
+  if (error) throw error;
+  return (data as unknown as { adjusted: number }).adjusted;
+}
+
+export async function saveCustomer(
+  branchId: string,
+  input: Partial<CustomerRow> & { name: string },
+): Promise<CustomerRow> {
+  if (!input.name.trim()) throw new Error('Nombre del cliente obligatorio');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'customers.manage');
+    if (input.id) {
+      const existing = state.customers.find((c) => c.id === input.id);
+      if (!existing) throw new Error('Cliente no encontrado');
+      const limitChanged =
+        (input.credit_limit !== undefined && input.credit_limit !== existing.credit_limit) ||
+        (input.credit_days !== undefined && input.credit_days !== existing.credit_days);
+      if (limitChanged) {
+        assertLocalPerm(state, 'customers.credit');
+        pushLocalAudit(state, 'customer.credit_change', 'customers', existing.id, {
+          name: input.name,
+          old_limit: existing.credit_limit,
+          new_limit: input.credit_limit,
+        });
+      }
+      Object.assign(existing, {
+        name: input.name.trim(),
+        tax_id: input.tax_id?.trim() || null,
+        phone: input.phone?.trim() || null,
+        email: input.email?.trim() || null,
+        address: input.address?.trim() || null,
+        credit_limit: input.credit_limit ?? existing.credit_limit,
+        credit_days: input.credit_days ?? existing.credit_days,
+        notes: input.notes?.trim() || null,
+        active: input.active ?? true,
+      });
+      await saveLocalState(state);
+      return structuredClone(existing);
+    }
+
+    if ((input.credit_limit ?? 0) > 0 || (input.credit_days ?? 0) > 0) {
+      assertLocalPerm(state, 'customers.credit');
+    }
+    const cust: CustomerRow = {
+      id: uid(),
+      branch_id: branchId,
+      name: input.name.trim(),
+      tax_id: input.tax_id?.trim() || null,
+      phone: input.phone?.trim() || null,
+      email: input.email?.trim() || null,
+      address: input.address?.trim() || null,
+      credit_limit: input.credit_limit ?? 0,
+      credit_days: input.credit_days ?? 0,
+      balance: 0,
+      store_credit: 0,
+      notes: input.notes?.trim() || null,
+      active: true,
+      created_at: new Date().toISOString(),
+    };
+    state.customers.push(cust);
+    await saveLocalState(state);
+    return structuredClone(cust);
+  }
+
+  const payload = {
+    branch_id: branchId,
+    name: input.name.trim(),
+    tax_id: input.tax_id?.trim() || null,
+    phone: input.phone?.trim() || null,
+    email: input.email?.trim() || null,
+    address: input.address?.trim() || null,
+    credit_limit: input.credit_limit ?? 0,
+    credit_days: input.credit_days ?? 0,
+    notes: input.notes?.trim() || null,
+    active: input.active ?? true,
+  };
+  if (input.id) {
+    const { data, error } = await supabase.from('customers').update(payload).eq('id', input.id).select('*').single();
+    if (error) throw error;
+    return data;
+  }
+  const { data, error } = await supabase.from('customers').insert(payload).select('*').single();
+  if (error) throw error;
+  return data;
+}
+
+export async function registerCustomerPayment(params: {
+  customer_id: string;
+  sale_id?: string;
+  amount: number;
+  method: 'cash' | 'transfer' | 'card';
+  reference?: string;
+  session_id?: string;
+  received_breakdown?: Breakdown;
+  change_breakdown?: Breakdown;
+}): Promise<{ payment: CustomerCreditPaymentRow; customer: CustomerRow }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    const profile = assertLocalPerm(copy, 'customers.manage');
+    const cust = copy.customers.find((c) => c.id === params.customer_id);
+    if (!cust) throw new Error('Cliente no encontrado');
+    const amt = round2(params.amount);
+    if (amt <= 0 || amt > cust.balance) throw new Error(`Monto inválido (pendiente: C$ ${cust.balance.toFixed(2)})`);
+
+    let left = amt;
+    const allocations: Array<{ sale_id: string; folio: number; amount: number }> = [];
+    const pendingSales = copy.sales
+      .filter((s) => s.customer_id === cust.id && s.balance_due > 0 && s.status !== 'voided' && (!params.sale_id || s.id === params.sale_id))
+      .sort((a, b) => a.created_at.localeCompare(b.created_at));
+
+    for (const s of pendingSales) {
+      if (left <= 0) break;
+      const app = Math.min(left, s.balance_due);
+      s.balance_due = round2(s.balance_due - app);
+      allocations.push({ sale_id: s.id, folio: s.folio, amount: app });
+      left = round2(left - app);
+    }
+    if (left > 0.004) throw new Error('El abono supera el saldo de las facturas seleccionadas');
+    cust.balance = round2(cust.balance - amt);
+
+    let session: CashSessionRow | undefined;
+    if (params.method === 'cash') {
+      session = copy.sessions.find((s) => s.id === params.session_id && s.status === 'open');
+      if (!session) throw new Error('Se requiere turno de caja abierto para recibir abonos en efectivo');
+      const rec = compactBreakdown(params.received_breakdown ?? []);
+      const chg = compactBreakdown(params.change_breakdown ?? []);
+      if (Math.abs(breakdownTotal(rec) - breakdownTotal(chg) - amt) > 0.004) {
+        throw new Error('El efectivo recibido menos vuelto no coincide con el abono');
+      }
+      copy.drawerBySession[session.id] = mergeBreakdown(mergeBreakdown(copy.drawerBySession[session.id] ?? [], rec, 1), chg, -1);
+      copy.cashMovements.push({
+        id: copy.counters.seq++,
+        session_id: session.id,
+        branch_id: session.branch_id,
+        register_id: session.register_id,
+        movement_type: 'credit_payment',
+        amount: amt,
+        breakdown: rec as unknown as Json,
+        reason: `Abono de ${cust.name}`,
+        sale_id: null,
+        user_id: profile.id,
+        created_at: new Date().toISOString(),
+      });
+    }
+
+    const payment: CustomerCreditPaymentRow = {
+      id: uid(),
+      customer_id: cust.id,
+      branch_id: cust.branch_id,
+      session_id: session?.id ?? null,
+      user_id: profile.id,
+      amount: amt,
+      method: params.method,
+      reference: params.reference ?? null,
+      received_breakdown: (params.received_breakdown ?? []) as unknown as Json,
+      change_breakdown: (params.change_breakdown ?? []) as unknown as Json,
+      allocations: allocations as unknown as Json,
+      balance_after: cust.balance,
+      created_at: new Date().toISOString(),
+    };
+    copy.creditPayments.unshift(payment);
+    await saveLocalState(copy);
+    return { payment, customer: structuredClone(cust) };
+  }
+
+  const { data, error } = await supabase.rpc('register_credit_payment', { p_payload: params as unknown as Json });
+  if (error) throw error;
+  return data as unknown as { payment: CustomerCreditPaymentRow; customer: CustomerRow };
+}
+
+export async function fetchCustomerStatement(customerId: string): Promise<{
+  sales: SaleRow[];
+  payments: CustomerCreditPaymentRow[];
+}> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return {
+      sales: structuredClone(state.sales.filter((s) => s.customer_id === customerId && s.is_credit)),
+      payments: structuredClone(state.creditPayments.filter((p) => p.customer_id === customerId)),
+    };
+  }
+  const [sales, payments] = await Promise.all([
+    supabase.from('sales').select('*').eq('customer_id', customerId).eq('is_credit', true).order('created_at', { ascending: false }),
+    supabase.from('customer_credit_payments').select('*').eq('customer_id', customerId).order('created_at', { ascending: false }),
+  ]);
+  if (sales.error) throw sales.error;
+  if (payments.error) throw payments.error;
+  return { sales: sales.data ?? [], payments: payments.data ?? [] };
+}
+
+export async function createQuote(params: {
+  branch_id: string;
+  customer_id: string | null;
+  customer_name: string | null;
+  valid_days: number;
+  notes: string;
+  items: Array<{
+    product_id: string | null;
+    presentation_id: string | null;
+    description: string;
+    quantity: number;
+    factor: number;
+    unit_price: number;
+    discount: number;
+    tax_rate: number;
+    tax_amount: number;
+    subtotal: number;
+    total: number;
+  }>;
+}): Promise<{ quote: QuoteRow; items: QuoteItemRow[] }> {
+  if (params.items.length === 0) throw new Error('La cotización no tiene artículos');
+  const validUntil = new Date();
+  validUntil.setDate(validUntil.getDate() + params.valid_days);
+  const validUntilStr = validUntil.toISOString().slice(0, 10);
+  const subtotal = round2(params.items.reduce((a, i) => a + round2(i.quantity * i.unit_price), 0));
+  const discountTotal = round2(params.items.reduce((a, i) => a + i.discount, 0));
+  const taxTotal = round2(params.items.reduce((a, i) => a + i.tax_amount, 0));
+  const total = round2(subtotal - discountTotal + taxTotal);
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const profile = assertLocalPerm(state, 'quotes.manage');
+    const quote: QuoteRow = {
+      id: uid(),
+      folio: ++state.counters.quoteFolio,
+      branch_id: params.branch_id,
+      customer_id: params.customer_id,
+      customer_name: params.customer_name,
+      user_id: profile.id,
+      valid_days: params.valid_days,
+      valid_until: validUntilStr,
+      status: 'open',
+      subtotal,
+      discount_total: discountTotal,
+      tax_total: taxTotal,
+      total,
+      notes: params.notes || null,
+      converted_sale_id: null,
+      created_at: new Date().toISOString(),
+    };
+    const items: QuoteItemRow[] = params.items.map((i) => ({ ...i, id: uid(), quote_id: quote.id }));
+    state.quotes.unshift(quote);
+    state.quoteItems.push(...items);
+    await saveLocalState(state);
+    return { quote, items };
+  }
+
+  const { data: quote, error } = await supabase
+    .from('quotes')
+    .insert({
+      branch_id: params.branch_id,
+      customer_id: params.customer_id,
+      customer_name: params.customer_name,
+      valid_days: params.valid_days,
+      valid_until: validUntilStr,
+      subtotal,
+      discount_total: discountTotal,
+      tax_total: taxTotal,
+      total,
+      notes: params.notes || null,
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+
+  const { data: items, error: iErr } = await supabase
+    .from('quote_items')
+    .insert(params.items.map((i) => ({ ...i, quote_id: quote.id })))
+    .select('*');
+  if (iErr) throw iErr;
+  return { quote, items: items ?? [] };
+}
+
+export async function fetchQuotes(): Promise<{ quotes: QuoteRow[]; items: QuoteItemRow[] }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return { quotes: structuredClone(state.quotes), items: structuredClone(state.quoteItems) };
+  }
+  const [quotes, items] = await Promise.all([
+    supabase.from('quotes').select('*').order('created_at', { ascending: false }).limit(80),
+    supabase.from('quote_items').select('*'),
+  ]);
+  if (quotes.error) throw quotes.error;
+  if (items.error) throw items.error;
+  return { quotes: quotes.data ?? [], items: items.data ?? [] };
+}
+
+export async function fetchAuditLogs(limit = 150): Promise<AuditLogRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'audit.view');
+    return structuredClone(state.audits.slice(0, limit));
+  }
+  const { data, error } = await supabase
+    .from('audit_logs')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchSalesReport(fromIso: string, toIso: string, groupBy: string): Promise<ReportSalesRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'reports.view');
+    const validSales = state.sales.filter(
+      (s) => s.status !== 'voided' && s.created_at >= fromIso && s.created_at < toIso,
+    );
+    const saleMap = new Map(validSales.map((s) => [s.id, s]));
+    const buckets = new Map<string, { name: string; qty: number; sales: number; tax: number; cost: number; profit: number; tickets: Set<string> }>();
+
+    for (const item of state.saleItems) {
+      const sale = saleMap.get(item.sale_id);
+      if (!sale) continue;
+      const effQty = item.quantity - item.returned_quantity;
+      if (effQty <= 0) continue;
+      const ratio = effQty / item.quantity;
+      const prod = state.catalog.products.find((p) => p.id === item.product_id);
+      let key = sale.created_at.slice(0, 10);
+      let name = key;
+      if (groupBy === 'brand') {
+        const b = state.catalog.brands.find((x) => x.id === prod?.brand_id);
+        key = b?.id ?? '-';
+        name = b?.name ?? 'Sin marca';
+      } else if (groupBy === 'category') {
+        const c = state.catalog.categories.find((x) => x.id === prod?.category_id);
+        key = c?.id ?? '-';
+        name = c?.name ?? 'Sin categoría';
+      } else if (groupBy === 'subcategory') {
+        const c = state.catalog.categories.find((x) => x.id === prod?.category_id);
+        const sc = state.catalog.subcategories.find((x) => x.id === prod?.subcategory_id);
+        key = sc?.id ?? '-';
+        name = c && sc ? `${c.name} / ${sc.name}` : 'Sin subcategoría';
+      } else if (groupBy === 'product') {
+        key = prod?.id ?? item.product_id;
+        name = prod?.name ?? item.description;
+      }
+      const cur = buckets.get(key) ?? { name, qty: 0, sales: 0, tax: 0, cost: 0, profit: 0, tickets: new Set() };
+      cur.qty = round3(cur.qty + effQty);
+      cur.sales = round2(cur.sales + item.subtotal * ratio);
+      cur.tax = round2(cur.tax + item.tax_amount * ratio);
+      cur.cost = round2(cur.cost + item.cost_total * ratio);
+      cur.profit = round2(cur.profit + (item.subtotal - item.cost_total) * ratio);
+      cur.tickets.add(sale.id);
+      buckets.set(key, cur);
+    }
+
+    return [...buckets.entries()]
+      .map(([group_key, v]) => ({
+        group_key,
+        group_name: v.name,
+        quantity: v.qty,
+        sales: v.sales,
+        tax: v.tax,
+        cost: v.cost,
+        profit: v.profit,
+        tickets: v.tickets.size,
+      }))
+      .sort((a, b) => b.sales - a.sales);
+  }
+
+  const { data, error } = await supabase.rpc('report_sales', {
+    p_from: fromIso,
+    p_to: toIso,
+    p_group: groupBy,
+  });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchValuationReport(groupBy: string): Promise<ReportValuationRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'reports.view');
+    const buckets = new Map<string, ReportValuationRow>();
+    for (const p of state.catalog.products.filter((x) => x.active && !x.is_kit)) {
+      let name = 'Sin categoría';
+      if (groupBy === 'brand') name = state.catalog.brands.find((b) => b.id === p.brand_id)?.name ?? 'Sin marca';
+      else if (groupBy === 'subcategory') {
+        const c = state.catalog.categories.find((x) => x.id === p.category_id);
+        const sc = state.catalog.subcategories.find((x) => x.id === p.subcategory_id);
+        name = c && sc ? `${c.name} / ${sc.name}` : 'Sin subcategoría';
+      } else {
+        name = state.catalog.categories.find((c) => c.id === p.category_id)?.name ?? 'Sin categoría';
+      }
+      const stock = Math.max(0, p.stock);
+      const cur = buckets.get(name) ?? { group_name: name, products: 0, units: 0, cost_value: 0, retail_value: 0 };
+      cur.products += 1;
+      cur.units = round3(cur.units + stock);
+      cur.cost_value = round2(cur.cost_value + stock * p.cost);
+      cur.retail_value = round2(cur.retail_value + stock * p.price);
+      buckets.set(name, cur);
+    }
+    return [...buckets.values()].sort((a, b) => b.cost_value - a.cost_value);
+  }
+  const { data, error } = await supabase.rpc('report_inventory_valuation', { p_group: groupBy });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchRotationReport(fromIso: string, toIso: string): Promise<ReportRotationRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'reports.view');
+    const days = Math.max(1, (new Date(toIso).getTime() - new Date(fromIso).getTime()) / 86_400_000);
+    return state.catalog.products
+      .filter((p) => p.active && !p.is_kit)
+      .map((p) => {
+        const movs = state.kardex.filter((k) => k.product_id === p.id && k.created_at >= fromIso && k.created_at < toIso);
+        const sold = movs.filter((m) => m.movement_type === 'sale').reduce((a, m) => a + Math.abs(m.quantity), 0);
+        const ret = movs.filter((m) => m.movement_type === 'return').reduce((a, m) => a + m.quantity, 0);
+        const netSold = round3(sold - ret);
+        return {
+          product_id: p.id,
+          name: p.name,
+          sold: netSold,
+          stock: p.stock,
+          rotation: p.stock > 0 ? round2(sold / p.stock) : null,
+          days_of_stock: sold > 0 ? Number((p.stock / (sold / days)).toFixed(1)) : null,
+        };
+      })
+      .sort((a, b) => b.sold - a.sold);
+  }
+  const { data, error } = await supabase.rpc('report_rotation', { p_from: fromIso, p_to: toIso });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchDeadStockReport(days: number): Promise<ReportDeadStockRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'reports.view');
+    const cutoff = new Date(Date.now() - days * 86_400_000).toISOString();
+    return state.catalog.products
+      .filter((p) => {
+        if (!p.active || p.is_kit || p.stock <= 0) return false;
+        return !state.kardex.some((k) => k.product_id === p.id && k.movement_type === 'sale' && k.created_at >= cutoff);
+      })
+      .map((p) => {
+        const lastSale = state.kardex.find((k) => k.product_id === p.id && k.movement_type === 'sale');
+        return {
+          product_id: p.id,
+          name: p.name,
+          stock: p.stock,
+          cost_value: round2(p.stock * p.cost),
+          last_movement: lastSale?.created_at ?? null,
+        };
+      })
+      .sort((a, b) => b.cost_value - a.cost_value);
+  }
+  const { data, error } = await supabase.rpc('report_dead_stock', { p_days: days });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchReceivablesReport(): Promise<ReportReceivableRow[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'customers.manage');
+    const today = Date.now();
+    return state.sales
+      .filter((s) => s.balance_due > 0 && s.status !== 'voided')
+      .map((s) => {
+        const cust = state.customers.find((c) => c.id === s.customer_id);
+        const overdue = s.due_date ? Math.max(0, Math.floor((today - new Date(s.due_date).getTime()) / 86_400_000)) : 0;
+        return {
+          customer_id: s.customer_id ?? '',
+          customer_name: cust?.name ?? 'Cliente',
+          sale_id: s.id,
+          folio: s.folio,
+          created_at: s.created_at,
+          due_date: s.due_date,
+          balance_due: s.balance_due,
+          days_overdue: overdue,
+        };
+      });
+  }
+  const { data, error } = await supabase.rpc('report_receivables');
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function fetchUsersAndPermissions(): Promise<{
+  profiles: ProfileRow[];
+  rolePermissions: Record<AppRole, PermissionKey[]>;
+}> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return {
+      profiles: structuredClone(state.profiles),
+      rolePermissions: structuredClone(state.rolePermissions),
+    };
+  }
+  const [prof, perms] = await Promise.all([
+    supabase.from('profiles').select('*').order('created_at'),
+    supabase.from('role_permissions').select('*'),
+  ]);
+  if (prof.error) throw prof.error;
+  if (perms.error) throw perms.error;
+  const map: Record<AppRole, PermissionKey[]> = { admin: ALL_PERMISSIONS, cashier: [], warehouse: [] };
+  for (const row of perms.data ?? []) {
+    if (row.role !== 'admin') map[row.role].push(row.permission as PermissionKey);
+  }
+  return { profiles: prof.data ?? [], rolePermissions: map };
+}
+
+export async function updateUserProfile(
+  userId: string,
+  patch: Pick<ProfileRow, 'role' | 'active' | 'max_discount_pct' | 'full_name'>,
+): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'users.manage');
+    const p = state.profiles.find((x) => x.id === userId);
+    if (!p) throw new Error('Perfil no encontrado');
+    Object.assign(p, patch);
+    await saveLocalState(state);
+    return;
+  }
+  const { error } = await supabase.from('profiles').update(patch).eq('id', userId);
+  if (error) throw error;
+}
+
+export async function toggleRolePermission(role: 'cashier' | 'warehouse', permission: PermissionKey, enabled: boolean): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'users.manage');
+    const cur = new Set(state.rolePermissions[role]);
+    if (enabled) cur.add(permission);
+    else cur.delete(permission);
+    state.rolePermissions[role] = [...cur];
+    await saveLocalState(state);
+    return;
+  }
+  if (enabled) {
+    const { error } = await supabase.from('role_permissions').insert({ role, permission });
+    if (error) throw error;
+  } else {
+    const { error } = await supabase.from('role_permissions').delete().eq('role', role).eq('permission', permission);
+    if (error) throw error;
+  }
+}
+
+export async function updateBranchSettings(patch: {
+  name: string;
+  legal_name: string | null;
+  address: string | null;
+  phone: string | null;
+  tax_id: string | null;
+  receipt_footer: string;
+  default_tax_rate: number;
+  allow_negative_stock: boolean;
+}): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'settings.manage');
+    Object.assign(state.branch, patch);
+    await saveLocalState(state);
+    return;
+  }
+  const ctx = await fetchAppContext();
+  if (!ctx) throw new Error('Sesión no activa');
+  const { error } = await supabase.from('branches').update(patch).eq('id', ctx.branch.id);
+  if (error) throw error;
+}
+
+export async function updateDenominationThreshold(value: number, lowThreshold: number): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'settings.manage');
+    const d = state.denominations.find((x) => x.value === value);
+    if (d) d.low_threshold = Math.max(0, Math.floor(lowThreshold));
+    await saveLocalState(state);
+    return;
+  }
+  const { error } = await supabase
+    .from('currency_denominations')
+    .update({ low_threshold: Math.max(0, Math.floor(lowThreshold)) })
+    .eq('value', value);
+  if (error) throw error;
+}
+
+export async function createCashRegister(input: { name: string; code: string; drawer_pin: 2 | 5 }): Promise<CashRegisterRow> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'settings.manage');
+    const reg: CashRegisterRow = {
+      id: uid(),
+      branch_id: state.branch.id,
+      name: input.name.trim(),
+      code: input.code.trim().toUpperCase(),
+      drawer_pin: input.drawer_pin,
+      active: true,
+      created_at: new Date().toISOString(),
+    };
+    state.registers.push(reg);
+    await saveLocalState(state);
+    return reg;
+  }
+  const ctx = await fetchAppContext();
+  if (!ctx) throw new Error('Sesión no activa');
+  const { data, error } = await supabase
+    .from('cash_registers')
+    .insert({
+      branch_id: ctx.branch.id,
+      name: input.name.trim(),
+      code: input.code.trim().toUpperCase(),
+      drawer_pin: input.drawer_pin,
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+  return data;
+}

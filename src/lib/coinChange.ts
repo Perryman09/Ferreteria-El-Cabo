@@ -1,0 +1,167 @@
+import { toCents } from './money';
+
+export interface BreakdownEntry {
+  value: number;
+  qty: number;
+}
+export type Breakdown = BreakdownEntry[];
+
+export interface ChangeResult {
+  breakdown: Breakdown;
+  amount: number;
+  pieces: number;
+}
+
+export interface ChangePlan {
+  /** Monto de vuelto solicitado. */
+  target: number;
+  /** Combinación exacta con la menor cantidad de piezas, o null si las piezas disponibles no lo permiten. */
+  exact: ChangeResult | null;
+  /** Mejor combinación posible por debajo del vuelto exacto (el cliente recibe menos). */
+  below: ChangeResult | null;
+  /** Mejor combinación posible por encima del vuelto exacto (la ferretería absorbe la diferencia). */
+  above: ChangeResult | null;
+}
+
+function gcd(a: number, b: number): number {
+  while (b) [a, b] = [b, a % b];
+  return a;
+}
+
+export function breakdownTotal(breakdown: Breakdown): number {
+  return breakdown.reduce((sum, e) => sum + toCents(e.value) * e.qty, 0) / 100;
+}
+
+export function breakdownPieces(breakdown: Breakdown): number {
+  return breakdown.reduce((sum, e) => sum + e.qty, 0);
+}
+
+/** Suma o resta desgloses por denominación. Nunca deja cantidades negativas sin avisar: lanza error. */
+export function mergeBreakdown(base: Breakdown, delta: Breakdown, sign: 1 | -1): Breakdown {
+  const map = new Map<number, number>();
+  for (const e of base) map.set(toCents(e.value), (map.get(toCents(e.value)) ?? 0) + e.qty);
+  for (const e of delta) {
+    const key = toCents(e.value);
+    const next = (map.get(key) ?? 0) + sign * e.qty;
+    if (next < 0) throw new Error(`No hay suficientes piezas de C$ ${e.value}`);
+    map.set(key, next);
+  }
+  return [...map.entries()]
+    .map(([cents, qty]) => ({ value: cents / 100, qty }))
+    .sort((a, b) => b.value - a.value);
+}
+
+export function compactBreakdown(breakdown: Breakdown): Breakdown {
+  return breakdown.filter((e) => e.qty > 0).sort((a, b) => b.value - a.value);
+}
+
+/**
+ * Vuelto óptimo con piezas limitadas (bounded coin change).
+ *
+ * Programación dinámica 0/1 sobre "paquetes" obtenidos por descomposición binaria de cada
+ * denominación (1, 2, 4, ... piezas), en unidades del MCD de las denominaciones para reducir la tabla.
+ * Minimiza la cantidad de piezas físicas y encuentra soluciones que un algoritmo voraz pierde cuando
+ * falta una denominación intermedia (p. ej. 30 con piezas de 25, 10 y 10 y 10, sin monedas de 5).
+ */
+export function planChange(target: number, available: Breakdown, maxSearchCents = 200_000): ChangePlan {
+  const targetCents = toCents(target);
+  const plan: ChangePlan = { target, exact: null, below: null, above: null };
+  if (targetCents <= 0) {
+    plan.exact = { breakdown: [], amount: 0, pieces: 0 };
+    return plan;
+  }
+
+  const denoms = available
+    .map((e) => ({ cents: toCents(e.value), qty: Math.max(0, Math.floor(e.qty)) }))
+    .filter((e) => e.cents > 0 && e.qty > 0);
+  if (denoms.length === 0) return plan;
+
+  const unit = denoms.reduce((g, d) => gcd(g, d.cents), denoms[0].cents);
+  const totalAvailable = denoms.reduce((s, d) => s + d.cents * d.qty, 0);
+  // Se busca hasta un poco más del vuelto para poder ofrecer la alternativa "por encima".
+  const largest = Math.max(...denoms.map((d) => d.cents));
+  const limitCents = Math.min(totalAvailable, targetCents + largest, maxSearchCents);
+  const size = Math.floor(limitCents / unit);
+
+  // Paquetes: [valor en unidades, piezas, índice de denominación]
+  const packs: Array<[number, number, number]> = [];
+  denoms.forEach((d, idx) => {
+    let remaining = d.qty;
+    let k = 1;
+    while (remaining > 0) {
+      const take = Math.min(k, remaining);
+      const value = (d.cents / unit) * take;
+      if (value <= size) packs.push([value, take, idx]);
+      remaining -= take;
+      k *= 2;
+    }
+  });
+
+  const INF = 0x3fffffff;
+  const dp = new Int32Array(size + 1).fill(INF);
+  dp[0] = 0;
+  const taken = new Uint8Array(packs.length * (size + 1));
+
+  packs.forEach(([value, pieces], p) => {
+    const row = p * (size + 1);
+    for (let a = size; a >= value; a--) {
+      const prev = dp[a - value];
+      if (prev !== INF && prev + pieces < dp[a]) {
+        dp[a] = prev + pieces;
+        taken[row + a] = 1;
+      }
+    }
+  });
+
+  const rebuild = (amountUnits: number): ChangeResult => {
+    const counts = new Array<number>(denoms.length).fill(0);
+    let a = amountUnits;
+    for (let p = packs.length - 1; p >= 0 && a > 0; p--) {
+      if (taken[p * (size + 1) + a]) {
+        const [value, pieces, idx] = packs[p];
+        counts[idx] += pieces;
+        a -= value;
+      }
+    }
+    const breakdown = compactBreakdown(denoms.map((d, i) => ({ value: d.cents / 100, qty: counts[i] })));
+    return { breakdown, amount: (amountUnits * unit) / 100, pieces: dp[amountUnits] };
+  };
+
+  if (targetCents % unit === 0 && targetCents / unit <= size && dp[targetCents / unit] !== INF) {
+    plan.exact = rebuild(targetCents / unit);
+    return plan;
+  }
+
+  const t = Math.min(Math.floor(targetCents / unit), size);
+  for (let a = t; a >= 0; a--) {
+    if (dp[a] !== INF && a * unit < targetCents) {
+      plan.below = rebuild(a);
+      break;
+    }
+  }
+  for (let a = Math.ceil(targetCents / unit); a <= size; a++) {
+    if (dp[a] !== INF && a * unit > targetCents) {
+      plan.above = rebuild(a);
+      break;
+    }
+  }
+  return plan;
+}
+
+export interface LowCoinAlert {
+  value: number;
+  qty: number;
+  threshold: number;
+}
+
+export function lowCoinAlerts(drawer: Breakdown, thresholds: Array<{ value: number; low_threshold: number; active: boolean }>): LowCoinAlert[] {
+  return thresholds
+    .filter((t) => t.active && t.low_threshold > 0)
+    .map((t) => ({
+      value: t.value,
+      threshold: t.low_threshold,
+      qty: drawer.find((d) => toCents(d.value) === toCents(t.value))?.qty ?? 0,
+    }))
+    .filter((a) => a.qty < a.threshold)
+    .sort((a, b) => a.value - b.value);
+}

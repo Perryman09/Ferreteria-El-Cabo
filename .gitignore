@@ -1,0 +1,11 @@
+node_modules
+dist
+*.local
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+.vercel
+.DS_Store
+Thumbs.db
+npm-debug.log*

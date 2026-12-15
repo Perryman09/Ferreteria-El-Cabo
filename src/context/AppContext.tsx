@@ -1,0 +1,782 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react';
+import { lowCoinAlerts, type Breakdown, type LowCoinAlert } from '@/lib/coinChange';
+import { listOutbox } from '@/lib/offlineDb';
+import { round2, round3 } from '@/lib/money';
+import { ProductSearchIndex } from '@/lib/search';
+import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import {
+  fetchActiveCashSession,
+  fetchAppContext,
+  fetchCatalogBundle,
+  fetchCustomers,
+  flushOfflineOutbox,
+  isLocalEvaluationEnabled,
+  logClientAuditEvent,
+  setLocalEvaluationEnabled,
+  switchLocalRole,
+} from '@/services/posBackend';
+import type { AppRole, CashRegisterRow, CashSessionRow, CustomerRow, QuoteItemRow, QuoteRow } from '@/types/database';
+import type {
+  AppContextData,
+  CartLine,
+  CatalogBundle,
+  HeldCart,
+  PermissionKey,
+  SaleDocument,
+} from '@/types/domain';
+
+export interface ToastNotice {
+  id: string;
+  text: string;
+  tone: 'info' | 'ok' | 'warn' | 'danger';
+}
+
+interface PersistedCartState {
+  lines: CartLine[];
+  customerId: string | null;
+  quoteId: string | null;
+  notes: string;
+  globalDiscountPct: number;
+  held: HeldCart[];
+}
+
+const CART_STORAGE_KEY = 'elcabo_pos_cart_v1';
+const THEME_KEY = 'elcabo_theme_v1';
+const REGISTER_KEY = 'elcabo_register_v1';
+
+const EMPTY_CATALOG: CatalogBundle = {
+  products: [],
+  brands: [],
+  categories: [],
+  subcategories: [],
+  units: [],
+  suppliers: [],
+  presentations: [],
+  aliases: [],
+  relations: [],
+  kits: [],
+  kitItems: [],
+};
+
+function loadPersistedCart(): PersistedCartState {
+  try {
+    const raw = localStorage.getItem(CART_STORAGE_KEY);
+    if (!raw) return { lines: [], customerId: null, quoteId: null, notes: '', globalDiscountPct: 0, held: [] };
+    const parsed = JSON.parse(raw) as Partial<PersistedCartState>;
+    return {
+      lines: Array.isArray(parsed.lines) ? parsed.lines : [],
+      customerId: parsed.customerId ?? null,
+      quoteId: parsed.quoteId ?? null,
+      notes: parsed.notes ?? '',
+      globalDiscountPct: Number(parsed.globalDiscountPct) || 0,
+      held: Array.isArray(parsed.held) ? parsed.held : [],
+    };
+  } catch {
+    return { lines: [], customerId: null, quoteId: null, notes: '', globalDiscountPct: 0, held: [] };
+  }
+}
+
+interface AppStateValue {
+  loading: boolean;
+  authError: string | null;
+  ctx: AppContextData | null;
+  catalog: CatalogBundle;
+  searchIndex: ProductSearchIndex;
+  customers: CustomerRow[];
+  selectedRegister: CashRegisterRow | null;
+  selectRegister: (registerId: string) => void;
+  activeSession: CashSessionRow | null;
+  drawer: Breakdown;
+  lowCoins: LowCoinAlert[];
+  hasPermission: (perm: PermissionKey) => boolean;
+  refreshAll: () => Promise<void>;
+  refreshCatalog: () => Promise<void>;
+  refreshCustomers: () => Promise<void>;
+  refreshSession: () => Promise<void>;
+  enterLocalMode: () => Promise<void>;
+  changeLocalRole: (role: AppRole) => Promise<void>;
+  signOut: () => Promise<void>;
+
+  cartLines: CartLine[];
+  cartCustomerId: string | null;
+  setCartCustomerId: (id: string | null) => void;
+  cartQuoteId: string | null;
+  cartNotes: string;
+  setCartNotes: (notes: string) => void;
+  globalDiscountPct: number;
+  setGlobalDiscountPct: (pct: number) => void;
+  addProductToCart: (productId: string, presentationId?: string | null, qty?: number) => boolean;
+  loadQuoteIntoCart: (quote: QuoteRow, items: QuoteItemRow[]) => void;
+  updateCartLine: (lineId: string, patch: Partial<Pick<CartLine, 'quantity' | 'presentationId' | 'unitPrice' | 'discountPct'>>) => void;
+  removeCartLine: (lineId: string) => void;
+  clearCart: (recordAudit?: boolean) => void;
+  heldCarts: HeldCart[];
+  holdCurrentCart: (label?: string) => void;
+  resumeHeldCart: (heldId: string) => void;
+  discardHeldCart: (heldId: string) => void;
+
+  activeReceipt: SaleDocument | null;
+  receiptAutoPrint: boolean;
+  openReceipt: (doc: SaleDocument, autoPrint?: boolean) => void;
+  closeReceipt: () => void;
+
+  isOnline: boolean;
+  pendingSyncCount: number;
+  isSyncing: boolean;
+  lastSyncError: string | null;
+  syncNow: () => Promise<void>;
+
+  theme: 'light' | 'dark';
+  toggleTheme: () => void;
+  notices: ToastNotice[];
+  notify: (text: string, tone?: ToastNotice['tone']) => void;
+  dismissNotice: (id: string) => void;
+
+  directPosScan: boolean;
+  setDirectPosScan: (v: boolean) => void;
+}
+
+const AppStateContext = createContext<AppStateValue | null>(null);
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [loading, setLoading] = useState(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [ctx, setCtx] = useState<AppContextData | null>(null);
+  const [catalog, setCatalog] = useState<CatalogBundle>(EMPTY_CATALOG);
+  const [customers, setCustomers] = useState<CustomerRow[]>([]);
+  const [selectedRegisterId, setSelectedRegisterId] = useState<string>(() => localStorage.getItem(REGISTER_KEY) ?? '');
+  const [activeSession, setActiveSession] = useState<CashSessionRow | null>(null);
+  const [drawer, setDrawer] = useState<Breakdown>([]);
+
+  const initialCart = useMemo(() => loadPersistedCart(), []);
+  const [cartLines, setCartLines] = useState<CartLine[]>(initialCart.lines);
+  const [cartCustomerId, setCartCustomerId] = useState<string | null>(initialCart.customerId);
+  const [cartQuoteId, setCartQuoteId] = useState<string | null>(initialCart.quoteId);
+  const [cartNotes, setCartNotes] = useState<string>(initialCart.notes);
+  const [globalDiscountPct, setGlobalDiscountPct] = useState<number>(initialCart.globalDiscountPct);
+  const [heldCarts, setHeldCarts] = useState<HeldCart[]>(initialCart.held);
+
+  const [activeReceipt, setActiveReceipt] = useState<SaleDocument | null>(null);
+  const [receiptAutoPrint, setReceiptAutoPrint] = useState(false);
+
+  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [isSyncing, setIsSyncing] = useState(false);
+  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light',
+  );
+  const [notices, setNotices] = useState<ToastNotice[]>([]);
+  const [directPosScan, setDirectPosScan] = useState(false);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem(THEME_KEY, theme);
+  }, [theme]);
+
+  useEffect(() => {
+    const payload: PersistedCartState = {
+      lines: cartLines,
+      customerId: cartCustomerId,
+      quoteId: cartQuoteId,
+      notes: cartNotes,
+      globalDiscountPct,
+      held: heldCarts,
+    };
+    localStorage.setItem(CART_STORAGE_KEY, JSON.stringify(payload));
+  }, [cartLines, cartCustomerId, cartQuoteId, cartNotes, globalDiscountPct, heldCarts]);
+
+  const notify = useCallback((text: string, tone: ToastNotice['tone'] = 'info') => {
+    const id = crypto.randomUUID();
+    setNotices((prev) => [...prev.slice(-3), { id, text, tone }]);
+    window.setTimeout(() => {
+      setNotices((prev) => prev.filter((n) => n.id !== id));
+    }, 5500);
+  }, []);
+
+  const dismissNotice = useCallback((id: string) => {
+    setNotices((prev) => prev.filter((n) => n.id !== id));
+  }, []);
+
+  const searchIndex = useMemo(
+    () =>
+      new ProductSearchIndex({
+        products: catalog.products,
+        brands: catalog.brands,
+        categories: catalog.categories,
+        subcategories: catalog.subcategories,
+        units: catalog.units,
+        presentations: catalog.presentations,
+        aliases: catalog.aliases,
+        relations: catalog.relations,
+      }),
+    [catalog],
+  );
+
+  const selectedRegister = useMemo(() => {
+    if (!ctx || ctx.registers.length === 0) return null;
+    return (
+      ctx.registers.find((r) => r.id === selectedRegisterId) ??
+      ctx.registers.find((r) => r.id === ctx.profile.default_register_id) ??
+      ctx.registers[0]
+    );
+  }, [ctx, selectedRegisterId]);
+
+  const selectRegister = useCallback((registerId: string) => {
+    setSelectedRegisterId(registerId);
+    localStorage.setItem(REGISTER_KEY, registerId);
+  }, []);
+
+  const refreshOutboxCount = useCallback(async () => {
+    const list = await listOutbox();
+    setPendingSyncCount(list.length);
+  }, []);
+
+  const refreshCatalog = useCallback(async () => {
+    const bundle = await fetchCatalogBundle();
+    setCatalog(bundle);
+  }, []);
+
+  const refreshCustomers = useCallback(async () => {
+    const list = await fetchCustomers();
+    setCustomers(list);
+  }, []);
+
+  const refreshSession = useCallback(async () => {
+    if (!selectedRegister) {
+      setActiveSession(null);
+      setDrawer([]);
+      return;
+    }
+    const { session, drawer: d } = await fetchActiveCashSession(selectedRegister.id);
+    setActiveSession(session);
+    setDrawer(d);
+  }, [selectedRegister]);
+
+  const refreshAll = useCallback(async () => {
+    setLoading(true);
+    setAuthError(null);
+    try {
+      const appCtx = await fetchAppContext();
+      setCtx(appCtx);
+      if (appCtx) {
+        if (!appCtx.profile.active) {
+          setAuthError('Su cuenta está pendiente de activación por un administrador.');
+        } else {
+          const [cat, custs] = await Promise.all([fetchCatalogBundle(), fetchCustomers()]);
+          setCatalog(cat);
+          setCustomers(custs);
+        }
+      }
+      await refreshOutboxCount();
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [refreshOutboxCount]);
+
+  useEffect(() => {
+    void refreshAll();
+    if (isSupabaseConfigured && !isLocalEvaluationEnabled()) {
+      const { data: sub } = supabase.auth.onAuthStateChange(() => {
+        void refreshAll();
+      });
+      return () => sub.subscription.unsubscribe();
+    }
+    return undefined;
+  }, [refreshAll]);
+
+  useEffect(() => {
+    if (ctx && ctx.profile.active && selectedRegister) {
+      void refreshSession();
+    }
+  }, [ctx, selectedRegister, refreshSession]);
+
+  const syncNow = useCallback(async () => {
+    if (isSyncing) return;
+    setIsSyncing(true);
+    try {
+      const res = await flushOfflineOutbox();
+      setPendingSyncCount(res.remaining);
+      setLastSyncError(res.lastError);
+      if (res.synced > 0) {
+        notify(`${res.synced} operación(es) offline sincronizadas con Supabase.`, 'ok');
+        await Promise.all([refreshCatalog(), refreshCustomers(), refreshSession()]);
+      }
+    } finally {
+      setIsSyncing(false);
+    }
+  }, [isSyncing, notify, refreshCatalog, refreshCustomers, refreshSession]);
+
+  useEffect(() => {
+    const onOnline = () => {
+      setIsOnline(true);
+      void syncNow();
+    };
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, [syncNow]);
+
+  const hasPermission = useCallback(
+    (perm: PermissionKey) => {
+      if (!ctx || !ctx.profile.active) return false;
+      if (ctx.profile.role === 'admin') return true;
+      return ctx.permissions.includes(perm);
+    },
+    [ctx],
+  );
+
+  const enterLocalMode = useCallback(async () => {
+    setLocalEvaluationEnabled(true);
+    await refreshAll();
+  }, [refreshAll]);
+
+  const changeLocalRole = useCallback(
+    async (role: AppRole) => {
+      await switchLocalRole(role);
+      await refreshAll();
+      notify(`Rol activo en modo local: ${role}`, 'info');
+    },
+    [refreshAll, notify],
+  );
+
+  const signOut = useCallback(async () => {
+    if (isLocalEvaluationEnabled()) {
+      setLocalEvaluationEnabled(false);
+      setCtx(null);
+      return;
+    }
+    if (isSupabaseConfigured) {
+      await supabase.auth.signOut();
+    }
+    setCtx(null);
+  }, []);
+
+  const calcUnitCostBase = useCallback(
+    (productId: string): number => {
+      const prod = catalog.products.find((p) => p.id === productId);
+      if (!prod) return 0;
+      if (!prod.is_kit) return prod.cost;
+      const kit = catalog.kits.find((k) => k.product_id === prod.id);
+      if (!kit) return 0;
+      return catalog.kitItems
+        .filter((ki) => ki.kit_id === kit.id)
+        .reduce((sum, ki) => {
+          const comp = catalog.products.find((p) => p.id === ki.component_id);
+          return sum + (comp?.cost ?? 0) * ki.quantity;
+        }, 0);
+    },
+    [catalog],
+  );
+
+  const addProductToCart = useCallback(
+    (productId: string, presentationId: string | null = null, qty = 1): boolean => {
+      const catItem = searchIndex.getById(productId);
+      if (!catItem || !catItem.product.active) {
+        notify('Producto no disponible.', 'warn');
+        return false;
+      }
+      const { product } = catItem;
+      const pres = presentationId
+        ? catItem.presentations.find((p) => p.id === presentationId) ?? null
+        : null;
+      const factor = pres ? pres.factor : 1;
+      const listPrice = pres ? pres.price : product.price;
+      const allowFrac = product.allow_fraction || catItem.unitAllowsDecimal;
+
+      if (!product.is_kit && product.stock <= 0 && !ctx?.branch.allow_negative_stock) {
+        notify(`"${product.name}" no tiene stock disponible.`, 'warn');
+        return false;
+      }
+
+      setCartLines((prev) => {
+        const existingIdx = prev.findIndex(
+          (l) => l.productId === product.id && l.presentationId === (pres?.id ?? null),
+        );
+        if (existingIdx >= 0) {
+          const cur = prev[existingIdx];
+          const nextQty = round3(cur.quantity + qty);
+          const gross = round2(nextQty * cur.unitPrice);
+          const discAmt = round2((gross * cur.discountPct) / 100);
+          const copy = [...prev];
+          copy[existingIdx] = { ...cur, quantity: nextQty, discountAmount: discAmt, stockAvailable: product.stock };
+          return copy;
+        }
+        const gross = round2(qty * listPrice);
+        const discPct = globalDiscountPct;
+        const discAmt = round2((gross * discPct) / 100);
+        const newLine: CartLine = {
+          lineId: crypto.randomUUID(),
+          productId: product.id,
+          presentationId: pres?.id ?? null,
+          name: product.name,
+          presentationName: pres?.name ?? null,
+          specs: product.specs,
+          brandName: catItem.brandName,
+          unitAbbr: catItem.unitAbbr,
+          quantity: qty,
+          factor,
+          unitPrice: listPrice,
+          listPrice,
+          unitCostBase: calcUnitCostBase(product.id),
+          discountPct: discPct,
+          discountAmount: discAmt,
+          isTaxable: product.is_taxable,
+          taxRate: product.tax_rate,
+          allowFraction: allowFrac,
+          priceLocked: product.price_locked,
+          stockAvailable: product.stock,
+          isKit: product.is_kit,
+        };
+        return [...prev, newLine];
+      });
+      return true;
+    },
+    [searchIndex, ctx, globalDiscountPct, calcUnitCostBase, notify],
+  );
+
+  const loadQuoteIntoCart = useCallback(
+    (quote: QuoteRow, items: QuoteItemRow[]) => {
+      const nextLines: CartLine[] = [];
+      for (const qi of items) {
+        if (!qi.product_id) continue;
+        const catItem = searchIndex.getById(qi.product_id);
+        if (!catItem) continue;
+        const { product } = catItem;
+        const pres = qi.presentation_id
+          ? catItem.presentations.find((p) => p.id === qi.presentation_id) ?? null
+          : null;
+        const gross = round2(qi.quantity * qi.unit_price);
+        const discPct = gross > 0 ? round2((qi.discount / gross) * 100) : 0;
+        nextLines.push({
+          lineId: crypto.randomUUID(),
+          productId: product.id,
+          presentationId: pres?.id ?? null,
+          name: product.name,
+          presentationName: pres?.name ?? null,
+          specs: product.specs,
+          brandName: catItem.brandName,
+          unitAbbr: catItem.unitAbbr,
+          quantity: qi.quantity,
+          factor: pres ? pres.factor : 1,
+          unitPrice: qi.unit_price,
+          listPrice: pres ? pres.price : product.price,
+          unitCostBase: calcUnitCostBase(product.id),
+          discountPct: discPct,
+          discountAmount: qi.discount,
+          isTaxable: product.is_taxable,
+          taxRate: product.tax_rate,
+          allowFraction: product.allow_fraction || catItem.unitAllowsDecimal,
+          priceLocked: product.price_locked,
+          stockAvailable: product.stock,
+          isKit: product.is_kit,
+        });
+      }
+      setCartLines(nextLines);
+      setCartCustomerId(quote.customer_id);
+      setCartQuoteId(quote.id);
+      setCartNotes(quote.notes ?? `Cotización #${quote.folio}`);
+      setGlobalDiscountPct(0);
+    },
+    [searchIndex, calcUnitCostBase],
+  );
+
+  const updateCartLine = useCallback(
+    (
+      lineId: string,
+      patch: Partial<Pick<CartLine, 'quantity' | 'presentationId' | 'unitPrice' | 'discountPct'>>,
+    ) => {
+      const maxCap = ctx?.profile.max_discount_pct ?? 5;
+      const canOverCap = hasPermission('pos.discount_over_cap');
+      const canEditPrice = hasPermission('pos.edit_price');
+
+      setCartLines((prev) =>
+        prev.map((line) => {
+          if (line.lineId !== lineId) return line;
+          const catItem = searchIndex.getById(line.productId);
+          let factor = line.factor;
+          let listPrice = line.listPrice;
+          let unitPrice = line.unitPrice;
+          let presId = line.presentationId;
+          let presName = line.presentationName;
+
+          if (patch.presentationId !== undefined && catItem) {
+            const pres = patch.presentationId
+              ? catItem.presentations.find((p) => p.id === patch.presentationId) ?? null
+              : null;
+            presId = pres?.id ?? null;
+            presName = pres?.name ?? null;
+            factor = pres ? pres.factor : 1;
+            listPrice = pres ? pres.price : catItem.product.price;
+            unitPrice = listPrice;
+          }
+
+          if (patch.unitPrice !== undefined) {
+            if (line.priceLocked && !canEditPrice) {
+              notify('Precio unitario bloqueado para este perfil.', 'warn');
+            } else if (!canEditPrice) {
+              notify('No tiene permiso para modificar precios unitarios.', 'warn');
+            } else {
+              unitPrice = Math.max(0, round2(patch.unitPrice));
+            }
+          }
+
+          let quantity = line.quantity;
+          if (patch.quantity !== undefined && Number.isFinite(patch.quantity) && patch.quantity > 0) {
+            quantity = line.allowFraction ? round3(patch.quantity) : Math.max(1, Math.round(patch.quantity));
+          }
+
+          let discountPct = line.discountPct;
+          if (patch.discountPct !== undefined && Number.isFinite(patch.discountPct)) {
+            const requested = Math.max(0, Math.min(100, round2(patch.discountPct)));
+            if (requested > maxCap && !canOverCap) {
+              notify(`Tope máximo de descuento autorizado: ${maxCap}%`, 'warn');
+              discountPct = maxCap;
+            } else {
+              discountPct = requested;
+            }
+          }
+
+          const gross = round2(quantity * unitPrice);
+          const discountAmount = round2((gross * discountPct) / 100);
+
+          return {
+            ...line,
+            presentationId: presId,
+            presentationName: presName,
+            factor,
+            listPrice,
+            unitPrice,
+            quantity,
+            discountPct,
+            discountAmount,
+          };
+        }),
+      );
+    },
+    [ctx, hasPermission, searchIndex, notify],
+  );
+
+  const applyGlobalDiscount = useCallback(
+    (pct: number) => {
+      const maxCap = ctx?.profile.max_discount_pct ?? 5;
+      const canOverCap = hasPermission('pos.discount_over_cap');
+      const clamped = Math.max(0, Math.min(100, round2(pct || 0)));
+      const allowed = clamped > maxCap && !canOverCap ? maxCap : clamped;
+      if (clamped > maxCap && !canOverCap) {
+        notify(`Descuento ajustado a su tope autorizado (${maxCap}%).`, 'warn');
+      }
+      setGlobalDiscountPct(allowed);
+      setCartLines((prev) =>
+        prev.map((l) => {
+          const gross = round2(l.quantity * l.unitPrice);
+          return { ...l, discountPct: allowed, discountAmount: round2((gross * allowed) / 100) };
+        }),
+      );
+    },
+    [ctx, hasPermission, notify],
+  );
+
+  const removeCartLine = useCallback(
+    (lineId: string) => {
+      setCartLines((prev) => {
+        const target = prev.find((l) => l.lineId === lineId);
+        if (target) {
+          void logClientAuditEvent(
+            'pos.item_removed',
+            'products',
+            target.productId,
+            { name: target.name, quantity: target.quantity, unit_price: target.unitPrice },
+            selectedRegister?.id,
+          );
+        }
+        return prev.filter((l) => l.lineId !== lineId);
+      });
+    },
+    [selectedRegister],
+  );
+
+  const clearCart = useCallback(
+    (recordAudit = false) => {
+      if (recordAudit && cartLines.length > 0) {
+        void logClientAuditEvent(
+          'pos.cart_cleared',
+          'pos_cart',
+          'active',
+          { items_count: cartLines.length },
+          selectedRegister?.id,
+        );
+      }
+      setCartLines([]);
+      setCartCustomerId(null);
+      setCartQuoteId(null);
+      setCartNotes('');
+      setGlobalDiscountPct(0);
+    },
+    [cartLines.length, selectedRegister],
+  );
+
+  const holdCurrentCart = useCallback(
+    (label?: string) => {
+      if (cartLines.length === 0) return;
+      const customerName = cartCustomerId
+        ? customers.find((c) => c.id === cartCustomerId)?.name ?? null
+        : null;
+      const held: HeldCart = {
+        id: crypto.randomUUID(),
+        label: label?.trim() || customerName || `Espera #${heldCarts.length + 1}`,
+        customerId: cartCustomerId,
+        customerName,
+        quoteId: cartQuoteId,
+        notes: cartNotes,
+        globalDiscountPct,
+        lines: cartLines,
+        pausedAt: new Date().toISOString(),
+      };
+      setHeldCarts((prev) => [...prev, held]);
+      void logClientAuditEvent(
+        'pos.sale_held',
+        'pos_cart',
+        held.id,
+        { label: held.label, items: cartLines.length },
+        selectedRegister?.id,
+      );
+      clearCart(false);
+      notify(`Venta puesta en espera: ${held.label}`, 'info');
+    },
+    [cartLines, cartCustomerId, cartQuoteId, cartNotes, globalDiscountPct, heldCarts.length, customers, selectedRegister, clearCart, notify],
+  );
+
+  const resumeHeldCart = useCallback(
+    (heldId: string) => {
+      const target = heldCarts.find((h) => h.id === heldId);
+      if (!target) return;
+      if (cartLines.length > 0) {
+        const currentCustomer = cartCustomerId
+          ? customers.find((c) => c.id === cartCustomerId)?.name ?? null
+          : null;
+        const autoHeld: HeldCart = {
+          id: crypto.randomUUID(),
+          label: currentCustomer || `Espera #${heldCarts.length + 1}`,
+          customerId: cartCustomerId,
+          customerName: currentCustomer,
+          quoteId: cartQuoteId,
+          notes: cartNotes,
+          globalDiscountPct,
+          lines: cartLines,
+          pausedAt: new Date().toISOString(),
+        };
+        setHeldCarts((prev) => [...prev.filter((h) => h.id !== heldId), autoHeld]);
+      } else {
+        setHeldCarts((prev) => prev.filter((h) => h.id !== heldId));
+      }
+      setCartLines(target.lines);
+      setCartCustomerId(target.customerId);
+      setCartQuoteId(target.quoteId);
+      setCartNotes(target.notes);
+      setGlobalDiscountPct(target.globalDiscountPct);
+    },
+    [heldCarts, cartLines, cartCustomerId, cartQuoteId, cartNotes, globalDiscountPct, customers],
+  );
+
+  const discardHeldCart = useCallback((heldId: string) => {
+    setHeldCarts((prev) => prev.filter((h) => h.id !== heldId));
+  }, []);
+
+  const openReceipt = useCallback((doc: SaleDocument, autoPrint = false) => {
+    setActiveReceipt(doc);
+    setReceiptAutoPrint(autoPrint);
+  }, []);
+
+  const closeReceipt = useCallback(() => {
+    setActiveReceipt(null);
+    setReceiptAutoPrint(false);
+  }, []);
+
+  const lowCoins = useMemo(
+    () => (ctx && activeSession ? lowCoinAlerts(drawer, ctx.denominations) : []),
+    [ctx, activeSession, drawer],
+  );
+
+  const toggleTheme = useCallback(() => {
+    setTheme((t) => (t === 'light' ? 'dark' : 'light'));
+  }, []);
+
+  const value: AppStateValue = {
+    loading,
+    authError,
+    ctx,
+    catalog,
+    searchIndex,
+    customers,
+    selectedRegister,
+    selectRegister,
+    activeSession,
+    drawer,
+    lowCoins,
+    hasPermission,
+    refreshAll,
+    refreshCatalog,
+    refreshCustomers,
+    refreshSession,
+    enterLocalMode,
+    changeLocalRole,
+    signOut,
+    cartLines,
+    cartCustomerId,
+    setCartCustomerId,
+    cartQuoteId,
+    cartNotes,
+    setCartNotes,
+    globalDiscountPct,
+    setGlobalDiscountPct: applyGlobalDiscount,
+    addProductToCart,
+    loadQuoteIntoCart,
+    updateCartLine,
+    removeCartLine,
+    clearCart,
+    heldCarts,
+    holdCurrentCart,
+    resumeHeldCart,
+    discardHeldCart,
+    activeReceipt,
+    receiptAutoPrint,
+    openReceipt,
+    closeReceipt,
+    isOnline,
+    pendingSyncCount,
+    isSyncing,
+    lastSyncError,
+    syncNow,
+    theme,
+    toggleTheme,
+    notices,
+    notify,
+    dismissNotice,
+    directPosScan,
+    setDirectPosScan,
+  };
+
+  return <AppStateContext.Provider value={value}>{children}</AppStateContext.Provider>;
+}
+
+export function useApp(): AppStateValue {
+  const ctx = useContext(AppStateContext);
+  if (!ctx) throw new Error('useApp debe usarse dentro de AppProvider');
+  return ctx;
+}
