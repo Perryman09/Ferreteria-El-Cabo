@@ -16,6 +16,7 @@ import type {
   AppRole,
   AuditLogRow,
   BrandRow,
+  CashMovementRow,
   CashRegisterRow,
   CashSessionRow,
   CategoryRow,
@@ -3118,4 +3119,382 @@ export async function createCashRegister(input: { name: string; code: string; dr
     .single();
   if (error) throw error;
   return data;
+}
+
+export interface DashboardRawDataset {
+  sales: SaleRow[];
+  saleItems: SaleItemRow[];
+  salePayments: SalePaymentRow[];
+  purchases: PurchaseRow[];
+  cashMovements: CashMovementRow[];
+  profiles: ProfileRow[];
+}
+
+export async function fetchDashboardRawDataset(): Promise<DashboardRawDataset> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return {
+      sales: structuredClone(state.sales),
+      saleItems: structuredClone(state.saleItems),
+      salePayments: structuredClone(state.salePayments),
+      purchases: structuredClone(state.purchases),
+      cashMovements: structuredClone(state.cashMovements),
+      profiles: structuredClone(state.profiles),
+    };
+  }
+
+  try {
+    const [sales, saleItems, salePayments, purchases, cashMovements, profiles] = await Promise.all([
+      supabase.from('sales').select('*').order('created_at', { ascending: false }).limit(2000),
+      supabase.from('sale_items').select('*').limit(6000),
+      supabase.from('sale_payments').select('*').limit(4000),
+      supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
+      supabase.from('cash_movements').select('*').order('created_at', { ascending: false }).limit(1000),
+      supabase.from('profiles').select('*').order('full_name'),
+    ]);
+
+    for (const r of [sales, saleItems, salePayments, purchases, cashMovements, profiles]) {
+      if (r.error) throw r.error;
+    }
+
+    const dataset: DashboardRawDataset = {
+      sales: sales.data ?? [],
+      saleItems: saleItems.data ?? [],
+      salePayments: salePayments.data ?? [],
+      purchases: purchases.data ?? [],
+      cashMovements: cashMovements.data ?? [],
+      profiles: profiles.data ?? [],
+    };
+    await idbSet('cached_dashboard_dataset', dataset);
+    return dataset;
+  } catch (err) {
+    if (isNetworkError(err)) {
+      const cached = await idbGet<DashboardRawDataset>('cached_dashboard_dataset');
+      if (cached) return cached;
+    }
+    throw err;
+  }
+}
+
+/** Genera operaciones de muestra [DEMO] distribuidas en 35 días únicamente en Modo Local cuando el usuario lo solicita. */
+export async function seedDemoOperationsHistory(): Promise<void> {
+  if (!useLocalEngine()) return;
+  await seedDemoHardwareCatalog();
+  const state = await getLocalState();
+  if (state.sales.length >= 10) return;
+
+  const now = new Date();
+  const branchId = state.branch.id;
+  const reg = state.registers[0];
+  const sup = state.catalog.suppliers[0];
+
+  // Añadir departamentos adicionales y casos de stock agotado / baja rotación para probar todos los bloques del Dashboard.
+  let catElec = state.catalog.categories.find((c) => c.name.includes('Electricidad'));
+  if (!catElec) {
+    catElec = { id: uid(), name: 'Electricidad e Iluminación', created_at: now.toISOString() };
+    state.catalog.categories.push(catElec);
+  }
+  let catPint = state.catalog.categories.find((c) => c.name.includes('Pinturas'));
+  if (!catPint) {
+    catPint = { id: uid(), name: 'Pinturas y Acabados', created_at: now.toISOString() };
+    state.catalog.categories.push(catPint);
+  }
+
+  if (!state.catalog.products.some((p) => p.sku === 'DEMO-ELC-BRK20')) {
+    const oldDate = new Date(now.getTime() - 95 * 86_400_000).toISOString();
+    state.catalog.products.push(
+      {
+        id: uid(),
+        branch_id: branchId,
+        sku: 'DEMO-ELC-BRK20',
+        barcode: '7501206677020',
+        name: '[DEMO] Breaker termomagnético 1x20A',
+        specs: 'Riel enchufable 120/240V',
+        description: null,
+        brand_id: state.catalog.brands[0]?.id ?? null,
+        category_id: catElec.id,
+        subcategory_id: null,
+        base_unit_id: 'u-und',
+        cost: 95,
+        price: 155,
+        is_taxable: true,
+        tax_rate: 15,
+        min_margin_pct: 25,
+        stock: 0,
+        min_stock: 10,
+        reorder_qty: 24,
+        allow_fraction: false,
+        price_locked: true,
+        is_kit: false,
+        aisle: 'E1',
+        shelf: 'N2',
+        bin: 'B1',
+        preferred_supplier_id: sup?.id ?? null,
+        active: true,
+        search_text: 'demo breaker termomagnetico 1x20a demo elc brk20',
+        created_by: 'local-admin',
+        created_at: oldDate,
+        updated_at: oldDate,
+      },
+      {
+        id: uid(),
+        branch_id: branchId,
+        sku: 'DEMO-PNT-ESM1G',
+        barcode: '7501206688100',
+        name: '[DEMO] Esmalte anticorrosivo negro 1 gal',
+        specs: 'Acabado brillante industrial',
+        description: null,
+        brand_id: state.catalog.brands[1]?.id ?? null,
+        category_id: catPint.id,
+        subcategory_id: null,
+        base_unit_id: 'u-gal',
+        cost: 410,
+        price: 620,
+        is_taxable: true,
+        tax_rate: 15,
+        min_margin_pct: 22,
+        stock: 9,
+        min_stock: 4,
+        reorder_qty: 12,
+        allow_fraction: false,
+        price_locked: true,
+        is_kit: false,
+        aisle: 'P3',
+        shelf: 'N1',
+        bin: 'A2',
+        preferred_supplier_id: sup?.id ?? null,
+        active: true,
+        search_text: 'demo esmalte anticorrosivo negro 1 gal',
+        created_by: 'local-admin',
+        created_at: oldDate,
+        updated_at: oldDate,
+      },
+      {
+        id: uid(),
+        branch_id: branchId,
+        sku: 'DEMO-EST-90D',
+        barcode: '7501206688999',
+        name: '[DEMO] Barniz marino poliuretano 1 gal',
+        specs: 'Alta resistencia UV',
+        description: null,
+        brand_id: state.catalog.brands[1]?.id ?? null,
+        category_id: catPint.id,
+        subcategory_id: null,
+        base_unit_id: 'u-gal',
+        cost: 540,
+        price: 790,
+        is_taxable: true,
+        tax_rate: 15,
+        min_margin_pct: 25,
+        stock: 7,
+        min_stock: 2,
+        reorder_qty: 6,
+        allow_fraction: false,
+        price_locked: true,
+        is_kit: false,
+        aisle: 'P3',
+        shelf: 'N3',
+        bin: 'A5',
+        preferred_supplier_id: sup?.id ?? null,
+        active: true,
+        search_text: 'demo barniz marino poliuretano 1 gal',
+        created_by: 'local-admin',
+        created_at: oldDate,
+        updated_at: oldDate,
+      },
+    );
+  }
+
+  let contractor = state.customers[0];
+  if (!contractor) {
+    contractor = {
+      id: uid(),
+      branch_id: branchId,
+      name: '[DEMO] Constructora del Pacífico S.A.',
+      tax_id: 'J0310000441122',
+      phone: '8888-1122',
+      email: null,
+      address: 'Carretera Norte km 5',
+      credit_limit: 15000,
+      credit_days: 30,
+      balance: 0,
+      store_credit: 0,
+      notes: null,
+      active: true,
+      created_at: now.toISOString(),
+    };
+    state.customers.push(contractor);
+  }
+
+  let session = state.sessions[0];
+  if (!session) {
+    session = {
+      id: uid(),
+      branch_id: branchId,
+      register_id: reg.id,
+      opened_by: 'local-admin',
+      opened_at: now.toISOString(),
+      opening_amount: 1500,
+      opening_breakdown: [{ value: 500, qty: 2 }, { value: 100, qty: 4 }, { value: 20, qty: 5 }] as unknown as Json,
+      status: 'open',
+      closed_by: null,
+      closed_at: null,
+      expected_cash: null,
+      counted_cash: null,
+      difference: null,
+      closing_breakdown: null,
+      closing_notes: null,
+      summary: null,
+    };
+    state.sessions.push(session);
+  }
+
+  const sellable = state.catalog.products.filter(
+    (p) => !p.is_kit && p.sku !== 'DEMO-EST-90D' && p.price > 0,
+  );
+
+  // Sembrar 18 ventas realistas entre hoy (distintas horas), ayer, últimos 7 días y mes anterior
+  const offsetsHours = [
+    -0.4, -1.6, -3.2, -5.1, // Hoy
+    -23, -27, // Ayer
+    -49, -74, -98, -125, -148, // Últimos 7 días
+    -240, -340, -480, // Este mes / mes pasado
+    -680, -760, -840, // Período previo de comparación
+  ];
+
+  const methods: PaymentMethod[] = ['cash', 'cash', 'card', 'transfer', 'credit'];
+
+  offsetsHours.forEach((h, idx) => {
+    const ts = new Date(now.getTime() + h * 3_600_000);
+    const tsIso = ts.toISOString();
+    const saleId = uid();
+    const folio = ++state.counters.folio;
+    const method = methods[idx % methods.length];
+    const cashierId = idx % 2 === 0 ? 'local-admin' : 'local-cashier';
+
+    const p1 = sellable[idx % sellable.length];
+    const p2 = sellable[(idx + 2) % sellable.length];
+    const chosen = p1.id === p2.id ? [p1] : [p1, p2];
+
+    let sub = 0;
+    let tax = 0;
+    let cost = 0;
+
+    for (const prod of chosen) {
+      const qty = prod.allow_fraction && idx % 3 === 0 ? 2.5 : (idx % 4) + 1;
+      const lineSub = round2(qty * prod.price);
+      const lineTax = prod.is_taxable ? round2((lineSub * prod.tax_rate) / 100) : 0;
+      const lineCost = round2(qty * prod.cost);
+      sub = round2(sub + lineSub);
+      tax = round2(tax + lineTax);
+      cost = round2(cost + lineCost);
+
+      state.saleItems.push({
+        id: state.counters.seq++,
+        sale_id: saleId,
+        product_id: prod.id,
+        presentation_id: null,
+        description: prod.name,
+        specs: prod.specs,
+        quantity: qty,
+        factor: 1,
+        base_quantity: qty,
+        unit_price: prod.price,
+        discount: 0,
+        tax_rate: prod.is_taxable ? prod.tax_rate : 0,
+        tax_amount: lineTax,
+        subtotal: lineSub,
+        total: round2(lineSub + lineTax),
+        unit_cost: prod.cost,
+        cost_total: lineCost,
+        returned_quantity: 0,
+      });
+    }
+
+    const total = round2(sub + tax);
+    const isCredit = method === 'credit';
+    const due = new Date(ts.getTime() + (idx === 4 ? -3 : 20) * 86_400_000).toISOString().slice(0, 10);
+
+    if (isCredit) {
+      contractor.balance = round2(contractor.balance + total);
+    }
+
+    state.sales.push({
+      id: saleId,
+      folio,
+      client_uuid: uid(),
+      branch_id: branchId,
+      register_id: reg.id,
+      session_id: session.id,
+      customer_id: isCredit || idx % 3 === 0 ? contractor.id : null,
+      user_id: cashierId,
+      status: 'completed',
+      subtotal: sub,
+      discount_total: 0,
+      tax_total: tax,
+      total,
+      cost_total: cost,
+      profit_total: round2(sub - cost),
+      cash_received: method === 'cash' ? total : 0,
+      change_given: 0,
+      cash_rounding: 0,
+      received_breakdown: [] as unknown as Json,
+      change_breakdown: [] as unknown as Json,
+      is_credit: isCredit,
+      due_date: isCredit ? due : null,
+      balance_due: isCredit ? total : 0,
+      quote_id: null,
+      notes: null,
+      offline: false,
+      created_at: tsIso,
+    });
+
+    state.salePayments.push({
+      id: state.counters.seq++,
+      sale_id: saleId,
+      method,
+      amount: total,
+      reference: method === 'transfer' ? `TRF-${100 + idx}` : method === 'card' ? `POS-${400 + idx}` : null,
+      created_at: tsIso,
+    });
+  });
+
+  state.sales.sort((a, b) => b.created_at.localeCompare(a.created_at));
+
+  if (state.purchases.length === 0 && sup) {
+    const purDate1 = new Date(now.getTime() - 2 * 86_400_000).toISOString();
+    const purDate2 = new Date(now.getTime() - 12 * 86_400_000).toISOString();
+    state.purchases.push(
+      {
+        id: uid(),
+        branch_id: branchId,
+        supplier_id: sup.id,
+        invoice_number: 'DEMO-FAC-1042',
+        invoice_date: purDate1.slice(0, 10),
+        cost_method: 'average',
+        subtotal: 3450,
+        tax_total: 517.5,
+        total: 3967.5,
+        notes: 'Reposición quincenal [DEMO]',
+        user_id: 'local-admin',
+        created_at: purDate1,
+      },
+      {
+        id: uid(),
+        branch_id: branchId,
+        supplier_id: sup.id,
+        invoice_number: 'DEMO-FAC-0988',
+        invoice_date: purDate2.slice(0, 10),
+        cost_method: 'average',
+        subtotal: 2800,
+        tax_total: 420,
+        total: 3220,
+        notes: 'Ingreso tubería y solventes [DEMO]',
+        user_id: 'local-admin',
+        created_at: purDate2,
+      },
+    );
+  }
+
+  await saveLocalState(state);
 }

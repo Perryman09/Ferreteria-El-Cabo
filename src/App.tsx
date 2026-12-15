@@ -2,6 +2,7 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppProvider, useApp } from '@/context/AppContext';
 import { AppShell } from '@/components/AppShell';
 import { LoginPage } from '@/pages/LoginPage';
+import { DashboardPage } from '@/pages/DashboardPage';
 import { PosPage } from '@/pages/PosPage';
 import { CashPage } from '@/pages/CashPage';
 import { SalesPage } from '@/pages/SalesPage';
@@ -15,7 +16,7 @@ import { AuditPage } from '@/pages/AuditPage';
 import { SettingsPage } from '@/pages/SettingsPage';
 
 function AuthenticatedRoutes() {
-  const { loading, ctx, hasPermission } = useApp();
+  const { loading, ctx } = useApp();
 
   if (loading) {
     return (
@@ -29,11 +30,10 @@ function AuthenticatedRoutes() {
     return <LoginPage />;
   }
 
-  const defaultRoute = hasPermission('pos.sell') ? '/pos' : '/products';
-
   return (
     <AppShell>
       <Routes>
+        <Route path="/dashboard" element={<DashboardPage />} />
         <Route path="/pos" element={<PosPage />} />
         <Route path="/cash" element={<CashPage />} />
         <Route path="/sales" element={<SalesPage />} />
@@ -45,7 +45,7 @@ function AuthenticatedRoutes() {
         <Route path="/reports" element={<ReportsPage />} />
         <Route path="/audit" element={<AuditPage />} />
         <Route path="/settings" element={<SettingsPage />} />
-        <Route path="*" element={<Navigate to={defaultRoute} replace />} />
+        <Route path="*" element={<Navigate to="/dashboard" replace />} />
       </Routes>
     </AppShell>
   );

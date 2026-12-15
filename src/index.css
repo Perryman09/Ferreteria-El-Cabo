@@ -1,64 +1,92 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #f6f7f9;
+  --bg: #f8fafc;
   --surface: #ffffff;
-  --surface-muted: #f1f3f6;
-  --surface-hover: #e9ecf1;
+  --surface-muted: #f1f5f9;
+  --surface-hover: #e2e8f0;
   --ink: #0f172a;
-  --ink-muted: #526075;
-  --ink-subtle: #7b8798;
-  --border: #d5dae2;
-  --divider: #e6e9ef;
+  --ink-muted: #475569;
+  --ink-subtle: #64748b;
+  --border: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --divider: #e2e8f0;
   --accent: #0f172a;
   --accent-hover: #1e293b;
   --accent-ink: #ffffff;
+  --brand-emerald: #10b981;
+  --brand-blue: #3b82f6;
+  --brand-indigo: #6366f1;
+  --brand-amber: #f59e0b;
+  --brand-rose: #f43f5e;
   --charge: #059669;
   --charge-hover: #047857;
   --charge-ink: #ffffff;
-  --focus-ring: rgba(15, 23, 42, 0.16);
+  --focus-ring: rgba(15, 23, 42, 0.14);
   --focus-border: #0f172a;
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
-  --shadow-lg: 0 20px 45px -12px rgba(15, 23, 42, 0.22);
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-sm: 0 1px 3px rgba(15, 23, 42, 0.05), 0 1px 2px rgba(15, 23, 42, 0.03);
+  --shadow-bento:
+    0 1px 2px rgba(15, 23, 42, 0.03),
+    0 6px 18px -6px rgba(15, 23, 42, 0.06),
+    0 18px 38px -18px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 24px 52px -12px rgba(15, 23, 42, 0.22);
+  --chart-grid: #e2e8f0;
+  --chart-revenue: #2563eb;
+  --chart-cost: #94a3b8;
+  --chart-profit: #10b981;
   --danger-bg: #fef2f2;
   --danger-ink: #b91c1c;
   --danger-border: #fecaca;
   --warn-bg: #fffbeb;
-  --warn-ink: #92400e;
+  --warn-ink: #b45309;
   --warn-border: #fde68a;
   --ok-bg: #ecfdf5;
-  --ok-ink: #065f46;
+  --ok-ink: #047857;
   --ok-border: #a7f3d0;
 }
 
 [data-theme="dark"] {
   --bg: #09090b;
-  --surface: #111114;
-  --surface-muted: #18181d;
-  --surface-hover: #222229;
-  --ink: #f8fafc;
-  --ink-muted: #9ca3af;
-  --ink-subtle: #6b7280;
-  --border: #2a2a33;
-  --divider: #1f1f26;
-  --accent: #f8fafc;
-  --accent-hover: #e2e8f0;
+  --surface: #121215;
+  --surface-muted: #18181c;
+  --surface-hover: #222228;
+  --ink: #fafafa;
+  --ink-muted: #a1a1aa;
+  --ink-subtle: #71717a;
+  --border: #27272a;
+  --border-strong: #3f3f46;
+  --divider: #27272a;
+  --accent: #fafafa;
+  --accent-hover: #e4e4e7;
   --accent-ink: #09090b;
+  --brand-emerald: #34d399;
+  --brand-blue: #60a5fa;
+  --brand-indigo: #818cf8;
+  --brand-amber: #fbbf24;
+  --brand-rose: #fb7185;
   --charge: #10b981;
   --charge-hover: #059669;
   --charge-ink: #031911;
-  --focus-ring: rgba(248, 250, 252, 0.14);
-  --focus-border: #e2e8f0;
+  --focus-ring: rgba(250, 250, 250, 0.14);
+  --focus-border: #e4e4e7;
   --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
-  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.4);
-  --shadow-lg: 0 24px 54px -12px rgba(0, 0, 0, 0.72);
-  --danger-bg: rgba(239, 68, 68, 0.12);
-  --danger-ink: #fca5a5;
-  --danger-border: rgba(239, 68, 68, 0.28);
-  --warn-bg: rgba(245, 158, 11, 0.11);
+  --shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.42);
+  --shadow-bento:
+    0 1px 0 rgba(255, 255, 255, 0.03) inset,
+    0 8px 24px -8px rgba(0, 0, 0, 0.55),
+    0 20px 44px -20px rgba(0, 0, 0, 0.65);
+  --shadow-lg: 0 28px 60px -12px rgba(0, 0, 0, 0.78);
+  --chart-grid: #27272a;
+  --chart-revenue: #60a5fa;
+  --chart-cost: #52525b;
+  --chart-profit: #34d399;
+  --danger-bg: rgba(244, 63, 94, 0.12);
+  --danger-ink: #fda4af;
+  --danger-border: rgba(244, 63, 94, 0.28);
+  --warn-bg: rgba(245, 158, 11, 0.12);
   --warn-ink: #fcd34d;
-  --warn-border: rgba(245, 158, 11, 0.26);
+  --warn-border: rgba(245, 158, 11, 0.28);
   --ok-bg: rgba(16, 185, 129, 0.12);
   --ok-ink: #6ee7b7;
   --ok-border: rgba(16, 185, 129, 0.28);
@@ -87,7 +115,7 @@ body {
 h1,
 h2,
 h3 {
-  letter-spacing: -0.02em;
+  letter-spacing: -0.022em;
 }
 
 table,
@@ -102,22 +130,36 @@ input[type="number"],
 }
 
 @layer components {
+  .bento-card {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 1.25rem;
+    box-shadow: var(--shadow-bento);
+  }
+
+  .bento-card-lg {
+    background-color: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 1.5rem;
+    box-shadow: var(--shadow-bento);
+  }
+
   .surface-card {
     background-color: var(--surface);
-    border: 1px solid var(--divider);
-    border-radius: 14px;
-    box-shadow: var(--shadow-xs);
+    border: 1px solid var(--border);
+    border-radius: 1rem;
+    box-shadow: var(--shadow-bento);
   }
 
   .modal-backdrop {
-    background-color: rgba(9, 9, 11, 0.52);
-    backdrop-filter: blur(4px);
+    background-color: rgba(9, 9, 11, 0.54);
+    backdrop-filter: blur(5px);
   }
 
   .modal-panel {
     background-color: var(--surface);
-    border: 1px solid var(--divider);
-    border-radius: 16px;
+    border: 1px solid var(--border);
+    border-radius: 1.25rem;
     box-shadow: var(--shadow-lg);
   }
 
@@ -127,9 +169,9 @@ input[type="number"],
     padding: 0.45rem 0.75rem;
     background-color: var(--surface);
     color: var(--ink);
-    border: 1px solid var(--border);
-    border-radius: 9px;
-    font-size: 0.85rem;
+    border: 1px solid var(--border-strong);
+    border-radius: 0.65rem;
+    font-size: 0.84rem;
     transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
   }
 
@@ -150,7 +192,7 @@ input[type="number"],
   .field-input:disabled {
     background-color: var(--surface-muted);
     color: var(--ink-muted);
-    border-color: var(--divider);
+    border-color: var(--border);
     cursor: not-allowed;
   }
 
@@ -161,12 +203,12 @@ input[type="number"],
     gap: 0.42rem;
     min-height: 38px;
     padding: 0.42rem 0.85rem;
-    border-radius: 9px;
+    border-radius: 0.65rem;
     border: 1px solid var(--border);
     background-color: var(--surface);
     color: var(--ink);
     font-weight: 500;
-    font-size: 0.825rem;
+    font-size: 0.82rem;
     cursor: pointer;
     text-decoration: none;
     box-shadow: var(--shadow-xs);
@@ -175,7 +217,7 @@ input[type="number"],
 
   .btn:hover:not(:disabled) {
     background-color: var(--surface-muted);
-    border-color: var(--ink-subtle);
+    border-color: var(--border-strong);
   }
 
   .btn:active:not(:disabled) {
@@ -205,7 +247,7 @@ input[type="number"],
     border-color: var(--charge);
     color: var(--charge-ink);
     font-weight: 600;
-    box-shadow: 0 4px 14px rgba(5, 150, 105, 0.22);
+    box-shadow: 0 6px 16px -3px rgba(16, 185, 129, 0.28);
   }
 
   .btn-charge:hover:not(:disabled) {
@@ -257,24 +299,25 @@ input[type="number"],
     flex-wrap: wrap;
     gap: 0.25rem;
     padding: 0.25rem;
-    border-radius: 11px;
+    border-radius: 0.85rem;
     background-color: var(--surface-muted);
-    border: 1px solid var(--divider);
+    border: 1px solid var(--border);
   }
 
   .pill-tab {
+    position: relative;
     display: inline-flex;
     align-items: center;
     gap: 0.38rem;
     padding: 0.38rem 0.78rem;
-    border-radius: 8px;
+    border-radius: 0.62rem;
     font-size: 0.78rem;
     font-weight: 500;
     color: var(--ink-muted);
     background: transparent;
     border: 0;
     cursor: pointer;
-    transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+    transition: color 140ms ease;
   }
 
   .pill-tab:hover {
@@ -292,11 +335,11 @@ input[type="number"],
     display: inline-flex;
     align-items: center;
     gap: 0.35rem;
-    padding: 0.18rem 0.58rem;
+    padding: 0.2rem 0.62rem;
     border-radius: 9999px;
     font-size: 0.72rem;
     font-weight: 500;
-    border: 1px solid var(--divider);
+    border: 1px solid var(--border);
     background-color: var(--surface-muted);
     color: var(--ink-muted);
   }
@@ -308,12 +351,12 @@ input[type="number"],
   }
 
   .data-table thead tr {
-    border-bottom: 1px solid var(--divider);
+    border-bottom: 1px solid var(--border);
     background-color: var(--surface-muted);
   }
 
   .data-table th {
-    padding: 0.65rem 0.85rem;
+    padding: 0.68rem 0.9rem;
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--ink-muted);
@@ -321,8 +364,8 @@ input[type="number"],
   }
 
   .data-table td {
-    padding: 0.7rem 0.85rem;
-    border-bottom: 1px solid var(--divider);
+    padding: 0.72rem 0.9rem;
+    border-bottom: 1px solid var(--border);
   }
 
   .data-table tbody tr:last-child td {

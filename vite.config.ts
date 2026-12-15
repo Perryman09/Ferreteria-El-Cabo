@@ -14,6 +14,7 @@ export default defineConfig({
         manualChunks: {
           react: ['react', 'react-dom', 'react-router-dom'],
           supabase: ['@supabase/supabase-js'],
+          visuals: ['recharts', 'motion'],
           exports: ['xlsx', 'jspdf', 'jspdf-autotable'],
         },
       },

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { motion } from 'motion/react';
 import {
   ArrowLeftRight,
   BarChart3,
@@ -8,6 +9,7 @@ import {
   FileText,
   Hammer,
   History,
+  LayoutDashboard,
   LockOpen,
   LogOut,
   Menu,
@@ -44,6 +46,7 @@ interface NavEntry {
 }
 
 const NAV_ITEMS: NavEntry[] = [
+  { to: '/dashboard', label: 'Dashboard Ejecutivo', icon: LayoutDashboard },
   { to: '/pos', label: 'Punto de Venta', icon: ShoppingCart, permission: 'pos.sell' },
   { to: '/cash', label: 'Control de Caja', icon: Vault, permission: 'cash.session' },
   { to: '/sales', label: 'Facturas y Devoluciones', icon: History, permission: 'sales.reprint' },
@@ -171,7 +174,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     </div>
   );
 
-  const renderNavLinks = () => (
+  const renderNavLinks = (pillGroup = 'sidebar-nav') => (
     <nav aria-label="Navegación principal" className="space-y-0.5">
       {visibleNav.map((item) => {
         const Icon = item.icon;
@@ -181,26 +184,35 @@ export function AppShell({ children }: { children: ReactNode }) {
             key={item.to}
             type="button"
             onClick={() => requestNavigate(item.to)}
-            className="flex w-full items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-[13px] transition-colors"
+            className="relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-[13px] transition-colors"
             style={{
-              backgroundColor: active ? 'var(--accent)' : 'transparent',
               color: active ? 'var(--accent-ink)' : 'var(--ink-muted)',
               fontWeight: active ? 600 : 500,
             }}
           >
-            <Icon size={16} strokeWidth={active ? 2.2 : 1.85} />
-            <span className="truncate">{item.label}</span>
-            {item.to === '/pos' && cartLines.length > 0 && (
-              <span
-                className="ml-auto rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums"
-                style={{
-                  backgroundColor: active ? 'rgba(255,255,255,0.2)' : 'var(--surface-muted)',
-                  color: active ? 'var(--accent-ink)' : 'var(--ink)',
-                }}
-              >
-                {cartLines.length}
-              </span>
+            {active && (
+              <motion.span
+                layoutId={pillGroup}
+                transition={{ type: 'spring', stiffness: 440, damping: 36 }}
+                className="absolute inset-0 rounded-lg"
+                style={{ backgroundColor: 'var(--accent)' }}
+              />
             )}
+            <span className="relative z-10 flex w-full items-center gap-2.5">
+              <Icon size={16} strokeWidth={active ? 2.2 : 1.85} />
+              <span className="truncate">{item.label}</span>
+              {item.to === '/pos' && cartLines.length > 0 && (
+                <span
+                  className="ml-auto rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums"
+                  style={{
+                    backgroundColor: active ? 'rgba(128,128,128,0.28)' : 'var(--surface-muted)',
+                    color: active ? 'var(--accent-ink)' : 'var(--ink)',
+                  }}
+                >
+                  {cartLines.length}
+                </span>
+              )}
+            </span>
           </button>
         );
       })}
@@ -344,7 +356,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <div className="space-y-3.5">
               <div className="px-1 pt-0.5">{renderBrandHeader()}</div>
-              {renderNavLinks()}
+              {renderNavLinks('sidebar-fixed')}
             </div>
             {renderSidebarFooter()}
           </aside>
@@ -441,10 +453,10 @@ export function AppShell({ children }: { children: ReactNode }) {
                 <button
                   type="button"
                   className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                  onClick={() => requestNavigate('/products')}
+                  onClick={() => requestNavigate('/dashboard')}
                 >
                   <ArrowLeftRight size={13} />
-                  <span>Módulos</span>
+                  <span>Dashboard</span>
                 </button>
               )}
             </div>
@@ -481,7 +493,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   <X size={16} />
                 </button>
               </div>
-              {renderNavLinks()}
+              {renderNavLinks('sidebar-drawer')}
             </div>
             {renderSidebarFooter()}
           </div>
