@@ -175,7 +175,7 @@ export function ProfitLossChart({
                       </div>
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-4">
-                          <span style={{ color: 'var(--ink-muted)' }}>Ingresos s/IVA:</span>
+                          <span style={{ color: 'var(--ink-muted)' }}>Ingresos netos:</span>
                           <span className="font-semibold">{formatMoney(row.revenue)}</span>
                         </div>
                         <div className="flex items-center justify-between gap-4">
@@ -394,7 +394,7 @@ export function CategoryPerformanceChart({
   return (
     <div className="flex h-full flex-col justify-between">
       <div className="mb-3">
-        <h2 className="text-sm font-semibold">Ventas y Margen por Departamento</h2>
+        <h2 className="text-sm font-semibold">Ventas y Margen por Categoría</h2>
         <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
           Ingresos netos y rentabilidad real por categoría ferretera
         </p>

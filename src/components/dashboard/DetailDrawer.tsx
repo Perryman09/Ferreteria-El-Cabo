@@ -207,7 +207,7 @@ export function DetailDrawer({
                             style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
                           >
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                              Precio público {p.is_taxable ? `(IVA ${p.tax_rate}%)` : '(Exento)'}
+                              Precio público {p.is_taxable ? '' : '(Exento)'}
                             </div>
                             <div className="mt-0.5 text-lg font-bold">{formatMoney(snap.finalPrice)}</div>
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
@@ -224,7 +224,7 @@ export function DetailDrawer({
                               <div className="text-sm font-bold">{formatQty(selection.soldUnitsInPeriod)}</div>
                             </div>
                             <div>
-                              <div style={{ color: 'var(--ink-muted)' }}>Ingresos s/IVA</div>
+                              <div style={{ color: 'var(--ink-muted)' }}>Ingresos netos</div>
                               <div className="text-sm font-bold">{formatMoney(selection.revenueInPeriod)}</div>
                             </div>
                             <div>

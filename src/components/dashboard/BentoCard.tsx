@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { motion } from 'motion/react';
 import { ArrowDownRight, ArrowUpRight, Minus } from 'lucide-react';
 
@@ -111,6 +111,7 @@ interface BentoCardProps {
   largeRadius?: boolean;
   hero?: boolean;
   onClick?: () => void;
+  style?: CSSProperties;
 }
 
 export function BentoCard({
@@ -119,6 +120,7 @@ export function BentoCard({
   largeRadius = false,
   hero = false,
   onClick,
+  style,
 }: BentoCardProps) {
   const baseClass = hero ? 'bento-hero' : largeRadius ? 'bento-card-lg' : 'bento-card';
   return (
@@ -126,6 +128,7 @@ export function BentoCard({
       variants={bentoItemVariants}
       whileHover={onClick ? { y: -2 } : undefined}
       onClick={onClick}
+      style={style}
       role={onClick ? 'button' : undefined}
       tabIndex={onClick ? 0 : undefined}
       onKeyDown={

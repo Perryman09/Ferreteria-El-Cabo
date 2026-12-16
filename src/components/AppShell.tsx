@@ -1,26 +1,35 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
 import {
   ArrowLeftRight,
-  BarChart3,
-  Boxes,
+  Award,
+  Building2,
+  Calendar,
+  ChevronDown,
+  Contact,
   Cpu,
   FileText,
+  FolderTree,
   Hammer,
   History,
   LayoutDashboard,
+  Lock,
   LockOpen,
   LogOut,
   Menu,
   Moon,
   Package,
+  PlusCircle,
+  Receipt,
   RefreshCw,
-  Settings,
-  ShieldAlert,
+  RotateCcw,
+  Ruler,
   ShoppingCart,
   Sun,
   Truck,
+  User,
+  UserCog,
   Users,
   Vault,
   WifiOff,
@@ -34,31 +43,123 @@ import type { AppRole } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { GlobalScannerModal } from './GlobalScannerModal';
 import { HardwareSettingsModal } from './HardwareSettingsModal';
+import { CloseCashModal } from './CloseCashModal';
 import { ManualDrawerModal } from './ManualDrawerModal';
 import { ProductFormModal } from './ProductFormModal';
 import { ReceiptModal } from './ReceiptModal';
 
-interface NavEntry {
+interface NavChildEntry {
+  to: string;
+  label: string;
+  icon: typeof ShoppingCart;
+  permission?: PermissionKey;
+  matchActive?: boolean;
+}
+
+interface NavLeafItem {
+  kind: 'link';
+  id: string;
   to: string;
   label: string;
   icon: typeof ShoppingCart;
   permission?: PermissionKey;
 }
 
-const NAV_ITEMS: NavEntry[] = [
-  { to: '/dashboard', label: 'Dashboard Ejecutivo', icon: LayoutDashboard },
-  { to: '/pos', label: 'Punto de Venta', icon: ShoppingCart, permission: 'pos.sell' },
-  { to: '/cash', label: 'Control de Caja', icon: Vault, permission: 'cash.session' },
-  { to: '/sales', label: 'Facturas y Devoluciones', icon: History, permission: 'sales.reprint' },
-  { to: '/products', label: 'Catálogo de Productos', icon: Package },
-  { to: '/inventory', label: 'Inventario y Kardex', icon: Boxes },
-  { to: '/purchases', label: 'Compras y Proveedores', icon: Truck, permission: 'purchases.manage' },
-  { to: '/customers', label: 'Clientes y Crédito', icon: Users, permission: 'customers.manage' },
-  { to: '/quotes', label: 'Cotizaciones', icon: FileText, permission: 'quotes.manage' },
-  { to: '/reports', label: 'Reportes Financieros', icon: BarChart3, permission: 'reports.view' },
-  { to: '/audit', label: 'Auditoría', icon: ShieldAlert, permission: 'audit.view' },
-  { to: '/settings', label: 'Configuración y Roles', icon: Settings, permission: 'settings.manage' },
+interface NavGroupItem {
+  kind: 'group';
+  id: string;
+  label: string;
+  icon: typeof ShoppingCart;
+  children: NavChildEntry[];
+}
+
+type NavNode = NavLeafItem | NavGroupItem;
+
+const NAV_ITEMS: NavNode[] = [
+  {
+    kind: 'link',
+    id: 'dashboard',
+    to: '/dashboard',
+    label: 'Dashboard Ejecutivo',
+    icon: LayoutDashboard,
+  },
+  {
+    kind: 'link',
+    id: 'pos',
+    to: '/pos',
+    label: 'Punto de Venta',
+    icon: ShoppingCart,
+    permission: 'pos.sell',
+  },
+  {
+    kind: 'group',
+    id: 'sales-group',
+    label: 'Ventas',
+    icon: Receipt,
+    children: [
+      { to: '/sales', label: 'Historial de Ventas', icon: History, permission: 'sales.reprint' },
+      { to: '/quotes', label: 'Cotizaciones', icon: FileText, permission: 'quotes.manage' },
+      { to: '/sales/returns', label: 'Devoluciones', icon: RotateCcw, permission: 'sales.reprint' },
+      { to: '/pos', label: 'Agregar Venta', icon: PlusCircle, permission: 'pos.sell', matchActive: false },
+    ],
+  },
+  {
+    kind: 'group',
+    id: 'catalog-group',
+    label: 'Catálogo de Productos',
+    icon: Package,
+    children: [
+      { to: '/products', label: 'Productos', icon: Package },
+      { to: '/catalog/brands', label: 'Marca', icon: Award },
+      { to: '/catalog/categories', label: 'Categoría', icon: FolderTree },
+      { to: '/catalog/units', label: 'Unidades', icon: Ruler },
+    ],
+  },
+  {
+    kind: 'link',
+    id: 'purchases',
+    to: '/purchases',
+    label: 'Compras',
+    icon: Truck,
+    permission: 'purchases.manage',
+  },
+  {
+    kind: 'group',
+    id: 'directory-group',
+    label: 'Terceros / Directorio',
+    icon: Contact,
+    children: [
+      { to: '/suppliers', label: 'Proveedores', icon: Building2, permission: 'purchases.manage' },
+      { to: '/customers', label: 'Clientes', icon: Users, permission: 'customers.manage' },
+    ],
+  },
+  {
+    kind: 'link',
+    id: 'cash',
+    to: '/cash',
+    label: 'Control de Caja',
+    icon: Vault,
+    permission: 'cash.session',
+  },
+  {
+    kind: 'link',
+    id: 'users',
+    to: '/users',
+    label: 'Gestión de Usuarios',
+    icon: UserCog,
+    permission: 'users.manage',
+  },
 ];
+
+function formatTodayLabel(date: Date): string {
+  const formatted = new Intl.DateTimeFormat('es-ES', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  }).format(date);
+  return formatted.charAt(0).toUpperCase() + formatted.slice(1);
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const {
@@ -100,8 +201,54 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState<string | null>(null);
+  const [closeCashOpen, setCloseCashOpen] = useState(false);
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
+    const initial: Record<string, boolean> = {};
+    for (const item of NAV_ITEMS) {
+      if (item.kind === 'group') {
+        const hasActiveChild = item.children.some(
+          (child) => child.matchActive !== false && location.pathname === child.to,
+        );
+        if (hasActiveChild) initial[item.id] = true;
+      }
+    }
+    return initial;
+  });
 
-  const visibleNav = NAV_ITEMS.filter((item) => !item.permission || hasPermission(item.permission));
+  useEffect(() => {
+    for (const item of NAV_ITEMS) {
+      if (item.kind === 'group') {
+        const hasActiveChild = item.children.some(
+          (child) => child.matchActive !== false && location.pathname === child.to,
+        );
+        if (hasActiveChild) {
+          setOpenGroups((prev) => (prev[item.id] ? prev : { ...prev, [item.id]: true }));
+        }
+      }
+    }
+  }, [location.pathname]);
+
+  const toggleGroup = (groupId: string) => {
+    setOpenGroups((prev) => ({ ...prev, [groupId]: !prev[groupId] }));
+  };
+
+  const todayLabel = useMemo(() => formatTodayLabel(new Date()), []);
+
+  const visibleNav: NavNode[] = NAV_ITEMS.reduce<NavNode[]>((acc, item) => {
+    if (item.kind === 'link') {
+      if (!item.permission || hasPermission(item.permission)) {
+        acc.push(item);
+      }
+      return acc;
+    }
+    const visibleChildren = item.children.filter(
+      (child) => !child.permission || hasPermission(child.permission),
+    );
+    if (visibleChildren.length > 0) {
+      acc.push({ ...item, children: visibleChildren });
+    }
+    return acc;
+  }, []);
 
   const requestNavigate = (to: string) => {
     setDrawerMenuOpen(false);
@@ -117,6 +264,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   useGlobalBarcodeScanner({
     enabled: Boolean(ctx),
     onScan: (code) => {
+      // Catálogo de productos: la propia página decide (detalle si existe, alta si no existe).
+      if (location.pathname === '/products') {
+        window.dispatchEvent(new CustomEvent<string>('catalog:barcode-scan', { detail: code }));
+        return;
+      }
       const hit = searchIndex.findByBarcode(code);
       if (isPosFocus && directPosScan && hit) {
         addProductToCart(hit.item.product.id, hit.presentation?.id ?? null, 1);
@@ -160,14 +312,14 @@ export function AppShell({ children }: { children: ReactNode }) {
   const renderBrandHeader = () => (
     <div className="flex items-center gap-2.5">
       <div
-        className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
         style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
       >
-        <Hammer size={15} strokeWidth={2.2} />
+        <Hammer size={16} strokeWidth={2.2} />
       </div>
-      <div className="min-w-0">
-        <div className="truncate text-sm font-semibold leading-tight">{ctx.branch.name}</div>
-        <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+      <div className="rail-label min-w-0">
+        <div className="truncate text-[15px] font-bold leading-tight">{ctx.branch.name}</div>
+        <div className="truncate text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
           {selectedRegister ? `${selectedRegister.name} · ${selectedRegister.code}` : 'Sin caja asignada'}
         </div>
       </div>
@@ -175,52 +327,113 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   const renderNavLinks = (pillGroup = 'sidebar-nav') => (
-    <nav aria-label="Navegación principal" className="space-y-0.5">
+    <nav aria-label="Navegación principal" className="space-y-1">
       {visibleNav.map((item) => {
-        const Icon = item.icon;
-        const active = location.pathname === item.to;
-        return (
-          <button
-            key={item.to}
-            type="button"
-            onClick={() => requestNavigate(item.to)}
-            className="relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-1.5 text-left text-[13px] transition-colors"
-            style={{
-              color: active ? 'var(--accent-ink)' : 'var(--ink-muted)',
-              fontWeight: active ? 600 : 500,
-            }}
-          >
-            {active && (
-              <motion.span
-                layoutId={pillGroup}
-                transition={{ type: 'spring', stiffness: 440, damping: 36 }}
-                className="absolute inset-0 rounded-lg"
-                style={{ backgroundColor: 'var(--accent)' }}
-              />
-            )}
-            <span className="relative z-10 flex w-full items-center gap-2.5">
-              <Icon size={16} strokeWidth={active ? 2.2 : 1.85} />
-              <span className="truncate">{item.label}</span>
-              {item.to === '/pos' && cartLines.length > 0 && (
-                <span
-                  className="ml-auto rounded-full px-1.5 py-0.5 text-[11px] font-semibold tabular-nums"
-                  style={{
-                    backgroundColor: active ? 'rgba(128,128,128,0.28)' : 'var(--surface-muted)',
-                    color: active ? 'var(--accent-ink)' : 'var(--ink)',
-                  }}
-                >
-                  {cartLines.length}
-                </span>
+        if (item.kind === 'link') {
+          const Icon = item.icon;
+          const active = location.pathname === item.to;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => requestNavigate(item.to)}
+              className="relative flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[14px] transition-colors"
+              style={{
+                color: active ? 'var(--accent-ink)' : 'var(--ink)',
+                fontWeight: active ? 700 : 600,
+              }}
+            >
+              {active && (
+                <motion.span
+                  layoutId={pillGroup}
+                  transition={{ type: 'spring', stiffness: 440, damping: 36 }}
+                  className="absolute inset-0 rounded-lg"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                />
               )}
-            </span>
-          </button>
+              <span className="relative z-10 flex w-full items-center gap-2.5">
+                <Icon size={17} strokeWidth={active ? 2.3 : 2} />
+                <span className="rail-label truncate">{item.label}</span>
+                {item.to === '/pos' && cartLines.length > 0 && (
+                  <span
+                    className="rail-label ml-auto rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums"
+                    style={{
+                      backgroundColor: active ? 'rgba(128,128,128,0.28)' : 'var(--surface-muted)',
+                      color: active ? 'var(--accent-ink)' : 'var(--ink)',
+                    }}
+                  >
+                    {cartLines.length}
+                  </span>
+                )}
+              </span>
+            </button>
+          );
+        }
+
+        const GroupIcon = item.icon;
+        const isOpen = Boolean(openGroups[item.id]);
+        const hasActiveChild = item.children.some(
+          (child) => child.matchActive !== false && location.pathname === child.to,
+        );
+
+        return (
+          <div key={item.id} className="space-y-0.5">
+            <button
+              type="button"
+              onClick={() => toggleGroup(item.id)}
+              aria-expanded={isOpen}
+              className="flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[14px] transition-colors"
+              style={{
+                backgroundColor: hasActiveChild && !isOpen ? 'var(--surface-muted)' : 'transparent',
+                color: 'var(--ink)',
+                fontWeight: hasActiveChild ? 700 : 600,
+              }}
+            >
+              <GroupIcon size={17} strokeWidth={hasActiveChild ? 2.3 : 2} />
+              <span className="rail-label min-w-0 flex-1 truncate">{item.label}</span>
+              <ChevronDown
+                size={16}
+                strokeWidth={2.2}
+                className={`rail-label shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+                style={{ color: 'var(--ink-muted)' }}
+              />
+            </button>
+
+            {isOpen && (
+              <div
+                className="rail-collapsible ml-4 space-y-0.5 border-l-2 pl-2.5"
+                style={{ borderColor: 'var(--border-strong)' }}
+              >
+                {item.children.map((child) => {
+                  const ChildIcon = child.icon;
+                  const childActive = child.matchActive !== false && location.pathname === child.to;
+                  return (
+                    <button
+                      key={`${item.id}-${child.label}`}
+                      type="button"
+                      onClick={() => requestNavigate(child.to)}
+                      className="relative flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors"
+                      style={{
+                        backgroundColor: childActive ? 'var(--accent)' : 'transparent',
+                        color: childActive ? 'var(--accent-ink)' : 'var(--ink-muted)',
+                        fontWeight: childActive ? 700 : 600,
+                      }}
+                    >
+                      <ChildIcon size={15} strokeWidth={childActive ? 2.3 : 1.95} />
+                      <span className="truncate">{child.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
         );
       })}
     </nav>
   );
 
   const renderSidebarFooter = () => (
-    <div className="space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
+    <div className="rail-collapsible space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
       {ctx.registers.length > 1 && (
         <div>
           <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
@@ -252,6 +465,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           >
             <option value="admin">Administrador</option>
             <option value="cashier">Cajero</option>
+            <option value="seller">Vendedor</option>
             <option value="warehouse">Bodeguero</option>
           </select>
         </div>
@@ -297,7 +511,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               ? 'Administrador'
               : ctx.profile.role === 'cashier'
                 ? 'Cajero'
-                : 'Bodeguero'}{' '}
+                : ctx.profile.role === 'seller'
+                  ? 'Vendedor'
+                  : 'Bodeguero'}{' '}
             · {activeSession ? 'Turno abierto' : 'Caja cerrada'}
           </div>
         </div>
@@ -349,12 +565,16 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div className="flex flex-1">
         {/* Barra lateral fija fuera del Modo Foco del POS (RF-02) */}
+        {/* Riel de solo iconos fijo: se despliega al pasar el mouse y no se desplaza con el contenido */}
+        {!isPosFocus && (
+          <div className="sidebar-rail-spacer hidden shrink-0 lg:block" aria-hidden="true" />
+        )}
         {!isPosFocus && (
           <aside
-            className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col justify-between overflow-y-auto border-r p-3.5 lg:flex"
+            className="sidebar-rail fixed top-0 left-0 z-40 hidden h-screen flex-col justify-between border-r p-3.5 lg:flex"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
-            <div className="space-y-3.5">
+            <div className="sidebar-rail-scroll min-h-0 flex-1 space-y-3.5">
               <div className="px-1 pt-0.5">{renderBrandHeader()}</div>
               {renderNavLinks('sidebar-fixed')}
             </div>
@@ -363,65 +583,108 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
 
         <div className="flex min-w-0 flex-1 flex-col">
-          {/* Barra superior minimalista en Modo Foco POS y en pantallas móviles */}
+          {/* Barra superior global visible en todo el sistema */}
           <header
-            className={`flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2 ${isPosFocus ? '' : 'lg:hidden'}`}
+            className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
             <div className="flex min-w-0 items-center gap-2.5">
               <button
                 type="button"
-                className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                className={`btn min-h-0 px-2.5 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
                 onClick={() => (isPosFocus ? setDrawerMenuOpen(true) : setMobileMenuOpen(true))}
                 aria-label="Abrir menú de navegación (Alt + M)"
               >
-                <Menu size={15} />
+                <Menu size={16} />
                 <span>Menú</span>
                 <span className="kbd-hint hidden sm:inline-flex">Alt+M</span>
               </button>
 
-              <div className="hidden items-center gap-2 sm:flex">
+              <div className={`hidden items-center gap-2 sm:flex ${isPosFocus ? '' : 'lg:hidden'}`}>
                 <div
-                  className="flex h-6 w-6 items-center justify-center rounded-md"
+                  className="flex h-7 w-7 items-center justify-center rounded-md"
                   style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
                 >
-                  <Hammer size={12} strokeWidth={2.3} />
+                  <Hammer size={13} strokeWidth={2.3} />
                 </div>
-                <span className="truncate text-sm font-semibold">{ctx.branch.name}</span>
+                <span className="truncate text-sm font-bold">{ctx.branch.name}</span>
+              </div>
+
+              <div
+                className="flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-semibold sm:text-[13px]"
+                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink)' }}
+              >
+                <Calendar size={15} style={{ color: 'var(--ink-muted)' }} />
+                <span className="truncate">{todayLabel}</span>
               </div>
 
               {selectedRegister && (
                 <span
-                  className="status-pill hidden sm:inline-flex"
+                  className="status-pill hidden xl:inline-flex"
                   style={{
                     backgroundColor: activeSession ? 'var(--ok-bg)' : 'var(--warn-bg)',
                     color: activeSession ? 'var(--ok-ink)' : 'var(--warn-ink)',
                     borderColor: activeSession ? 'var(--ok-border)' : 'var(--warn-border)',
                   }}
                 >
-                  <span
-                    className="h-1.5 w-1.5 rounded-full"
-                    style={{ backgroundColor: activeSession ? 'currentColor' : 'currentColor' }}
-                  />
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: 'currentColor' }} />
                   {selectedRegister.code} · {activeSession ? 'Turno abierto' : 'Caja cerrada'}
                 </span>
               )}
 
               {ctx.isLocalMode && (
-                <span className="status-pill hidden md:inline-flex" title="Operando sobre base local IndexedDB">
+                <span className="status-pill hidden 2xl:inline-flex" title="Operando sobre base local IndexedDB">
                   Modo Local · {ctx.profile.role}
                 </span>
               )}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-2">
+              {selectedRegister && hasPermission('cash.session') && (
+                <button
+                  type="button"
+                  className="btn min-h-0 px-3.5 py-2 text-[13px] font-bold"
+                  style={
+                    activeSession
+                      ? { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }
+                      : { backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }
+                  }
+                  onClick={() => (activeSession ? setCloseCashOpen(true) : requestNavigate('/cash'))}
+                  title={activeSession ? 'Revisar resumen y confirmar cierre de caja' : 'Ir a Control de Caja para abrir turno'}
+                >
+                  {activeSession ? <Lock size={16} strokeWidth={2.3} /> : <LockOpen size={16} strokeWidth={2.3} />}
+                  <span>{activeSession ? 'Cerrar Caja' : 'Abrir Caja'}</span>
+                </button>
+              )}
+
+              {hasPermission('pos.sell') && (
+                <button
+                  type="button"
+                  className="btn btn-charge min-h-0 px-3.5 py-2 text-[13px]"
+                  onClick={() => requestNavigate('/pos')}
+                >
+                  <PlusCircle size={16} strokeWidth={2.3} />
+                  <span>Nueva Venta</span>
+                </button>
+              )}
+
+              <div
+                className="flex items-center gap-2 rounded-lg border px-2.5 py-1.5 sm:px-3"
+                style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--border)' }}
+              >
+                <User size={15} className="shrink-0" style={{ color: 'var(--ink-muted)' }} />
+                <span className="max-w-[140px] truncate text-[13px] font-bold sm:max-w-[190px]" style={{ color: 'var(--ink)' }}>
+                  {ctx.profile.full_name}
+                </span>
+              </div>
+
               <button
                 type="button"
-                className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                className={`btn min-h-0 px-2.5 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
                 onClick={() => setHardwareModalOpen(true)}
                 title="Periféricos 3nStar y CAJA 3"
               >
-                <Cpu size={14} />
+                <Cpu size={15} />
                 <span className="hidden md:inline">
                   3nStar · {hwCfg.transport === 'none' ? 'Web' : hwCfg.transport}
                 </span>
@@ -430,11 +693,11 @@ export function AppShell({ children }: { children: ReactNode }) {
               {hasPermission('cash.open_drawer_manual') && (
                 <button
                   type="button"
-                  className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                  className={`btn min-h-0 px-2.5 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
                   onClick={() => setManualDrawerOpen(true)}
                   title="Apertura manual auditada de gaveta CAJA 3 (Alt + G)"
                 >
-                  <LockOpen size={14} />
+                  <LockOpen size={15} />
                   <span className="hidden md:inline">CAJA 3</span>
                   <span className="kbd-hint hidden lg:inline-flex">Alt+G</span>
                 </button>
@@ -442,11 +705,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 
               <button
                 type="button"
-                className="btn min-h-0 px-2 py-1.5 text-xs"
+                className={`btn min-h-0 px-2 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
                 onClick={toggleTheme}
                 aria-label={theme === 'light' ? 'Activar modo oscuro' : 'Activar modo claro'}
               >
-                {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+                {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
               </button>
 
               {isPosFocus && (
@@ -455,7 +718,7 @@ export function AppShell({ children }: { children: ReactNode }) {
                   className="btn min-h-0 px-2.5 py-1.5 text-xs"
                   onClick={() => requestNavigate('/dashboard')}
                 >
-                  <ArrowLeftRight size={13} />
+                  <ArrowLeftRight size={14} />
                   <span>Dashboard</span>
                 </button>
               )}
@@ -586,6 +849,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           onOpened={(msg) => notify(msg, 'info')}
         />
       )}
+
+      <CloseCashModal open={closeCashOpen} onClose={() => setCloseCashOpen(false)} />
 
       <HardwareSettingsModal open={hardwareModalOpen} onClose={() => setHardwareModalOpen(false)} />
 
