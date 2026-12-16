@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { AnimatePresence, motion } from 'motion/react';
-import { Calendar, FilterX, Search, SlidersHorizontal, X } from 'lucide-react';
-import type { CashRegisterRow, CategoryRow, ProfileRow } from '@/types/database';
+import { Calendar, FilterX, Search, SlidersHorizontal, Tag, Layers, X } from 'lucide-react';
+import type { BrandRow, CashRegisterRow, CategoryRow, ProfileRow } from '@/types/database';
 import { PillTabs } from './PillTabs';
 
 export type DatePreset =
@@ -21,6 +21,7 @@ export interface DashboardFilters {
   customFrom: string;
   customTo: string;
   categoryIds: string[];
+  brandId: string;
   paymentFilter: PaymentFilter;
   registerId: string;
   sellerId: string;
@@ -35,6 +36,7 @@ interface FilterBarProps {
   onReset: () => void;
   activeFilterCount: number;
   categories: CategoryRow[];
+  brands: BrandRow[];
   registers: CashRegisterRow[];
   sellers: ProfileRow[];
   branchName: string;
@@ -83,6 +85,7 @@ export function FilterBar({
   onReset,
   activeFilterCount,
   categories,
+  brands,
   registers,
   sellers,
   branchName,
@@ -90,13 +93,7 @@ export function FilterBar({
 }: FilterBarProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const toggleCategory = (catId: string) => {
-    const exists = filters.categoryIds.includes(catId);
-    const next = exists
-      ? filters.categoryIds.filter((id) => id !== catId)
-      : [...filters.categoryIds, catId];
-    onChange({ categoryIds: next });
-  };
+  const selectedCategoryId = filters.categoryIds.length === 1 ? filters.categoryIds[0] : 'all';
 
   const secondaryCount =
     filters.categoryIds.length +
@@ -218,41 +215,44 @@ export function FilterBar({
           </div>
         </div>
 
-        {/* Tira compacta de departamentos siempre visible en 1 línea horizontal limpia */}
-        {categories.length > 0 && (
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
-            <button
-              type="button"
-              onClick={() => onChange({ categoryIds: [] })}
-              className="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-              style={{
-                backgroundColor: filters.categoryIds.length === 0 ? 'var(--accent)' : 'var(--surface)',
-                borderColor: filters.categoryIds.length === 0 ? 'var(--accent)' : 'var(--border)',
-                color: filters.categoryIds.length === 0 ? 'var(--accent-ink)' : 'var(--ink-muted)',
-              }}
+        {/* Selectores principales de Categoría y Marca (datos reales del catálogo) */}
+        <div className="flex flex-wrap items-center gap-3">
+          <label className="inline-flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--ink)' }}>
+            <Layers size={15} style={{ color: 'var(--ink-muted)' }} />
+            <span>Categoría</span>
+            <select
+              aria-label="Filtrar por categoría"
+              className="field-input min-h-0 h-9 w-auto min-w-[200px] py-1 text-sm font-semibold"
+              value={selectedCategoryId}
+              onChange={(e) => onChange({ categoryIds: e.target.value === 'all' ? [] : [e.target.value] })}
             >
-              Todos los deptos.
-            </button>
-            {categories.map((cat) => {
-              const selected = filters.categoryIds.includes(cat.id);
-              return (
-                <button
-                  key={cat.id}
-                  type="button"
-                  onClick={() => toggleCategory(cat.id)}
-                  className="shrink-0 rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-                  style={{
-                    backgroundColor: selected ? 'var(--accent)' : 'var(--surface)',
-                    borderColor: selected ? 'var(--accent)' : 'var(--border)',
-                    color: selected ? 'var(--accent-ink)' : 'var(--ink-muted)',
-                  }}
-                >
+              <option value="all">Todas las categorías</option>
+              {categories.map((cat) => (
+                <option key={cat.id} value={cat.id}>
                   {cat.name}
-                </button>
-              );
-            })}
-          </div>
-        )}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          <label className="inline-flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--ink)' }}>
+            <Tag size={15} style={{ color: 'var(--ink-muted)' }} />
+            <span>Marca</span>
+            <select
+              aria-label="Filtrar por marca"
+              className="field-input min-h-0 h-9 w-auto min-w-[200px] py-1 text-sm font-semibold"
+              value={filters.brandId}
+              onChange={(e) => onChange({ brandId: e.target.value })}
+            >
+              <option value="all">Todas las marcas</option>
+              {brands.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
 
         {/* Panel expandible de segmentación avanzada (Método de pago, Caja, Vendedor y Switches) */}
         <AnimatePresence initial={false}>

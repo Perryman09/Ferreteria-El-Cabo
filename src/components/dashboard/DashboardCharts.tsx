@@ -394,7 +394,7 @@ export function CategoryPerformanceChart({
   return (
     <div className="flex h-full flex-col justify-between">
       <div className="mb-3">
-        <h2 className="text-sm font-semibold">Ventas y Margen por Departamento</h2>
+        <h2 className="text-sm font-semibold">Ventas y Margen por Categoría</h2>
         <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
           Ingresos netos y rentabilidad real por categoría ferretera
         </p>
