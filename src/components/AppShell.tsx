@@ -14,6 +14,7 @@ import {
   Hammer,
   History,
   LayoutDashboard,
+  Lock,
   LockOpen,
   LogOut,
   Menu,
@@ -42,6 +43,7 @@ import type { AppRole } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { GlobalScannerModal } from './GlobalScannerModal';
 import { HardwareSettingsModal } from './HardwareSettingsModal';
+import { CloseCashModal } from './CloseCashModal';
 import { ManualDrawerModal } from './ManualDrawerModal';
 import { ProductFormModal } from './ProductFormModal';
 import { ReceiptModal } from './ReceiptModal';
@@ -199,6 +201,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState<string | null>(null);
+  const [closeCashOpen, setCloseCashOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
     for (const item of NAV_ITEMS) {
@@ -314,7 +317,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         <Hammer size={16} strokeWidth={2.2} />
       </div>
-      <div className="min-w-0">
+      <div className="rail-label min-w-0">
         <div className="truncate text-[15px] font-bold leading-tight">{ctx.branch.name}</div>
         <div className="truncate text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
           {selectedRegister ? `${selectedRegister.name} · ${selectedRegister.code}` : 'Sin caja asignada'}
@@ -350,10 +353,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
               <span className="relative z-10 flex w-full items-center gap-2.5">
                 <Icon size={17} strokeWidth={active ? 2.3 : 2} />
-                <span className="truncate">{item.label}</span>
+                <span className="rail-label truncate">{item.label}</span>
                 {item.to === '/pos' && cartLines.length > 0 && (
                   <span
-                    className="ml-auto rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums"
+                    className="rail-label ml-auto rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums"
                     style={{
                       backgroundColor: active ? 'rgba(128,128,128,0.28)' : 'var(--surface-muted)',
                       color: active ? 'var(--accent-ink)' : 'var(--ink)',
@@ -387,18 +390,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               }}
             >
               <GroupIcon size={17} strokeWidth={hasActiveChild ? 2.3 : 2} />
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <span className="rail-label min-w-0 flex-1 truncate">{item.label}</span>
               <ChevronDown
                 size={16}
                 strokeWidth={2.2}
-                className={`shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+                className={`rail-label shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
                 style={{ color: 'var(--ink-muted)' }}
               />
             </button>
 
             {isOpen && (
               <div
-                className="ml-4 space-y-0.5 border-l-2 pl-2.5"
+                className="rail-collapsible ml-4 space-y-0.5 border-l-2 pl-2.5"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
                 {item.children.map((child) => {
@@ -430,7 +433,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   const renderSidebarFooter = () => (
-    <div className="space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
+    <div className="rail-collapsible space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
       {ctx.registers.length > 1 && (
         <div>
           <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
@@ -562,12 +565,16 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div className="flex flex-1">
         {/* Barra lateral fija fuera del Modo Foco del POS (RF-02) */}
+        {/* Riel de solo iconos fijo: se despliega al pasar el mouse y no se desplaza con el contenido */}
+        {!isPosFocus && (
+          <div className="sidebar-rail-spacer hidden shrink-0 lg:block" aria-hidden="true" />
+        )}
         {!isPosFocus && (
           <aside
-            className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col justify-between overflow-y-auto border-r p-3.5 lg:flex"
+            className="sidebar-rail fixed top-0 left-0 z-40 hidden h-screen flex-col justify-between border-r p-3.5 lg:flex"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
-            <div className="space-y-3.5">
+            <div className="sidebar-rail-scroll min-h-0 flex-1 space-y-3.5">
               <div className="px-1 pt-0.5">{renderBrandHeader()}</div>
               {renderNavLinks('sidebar-fixed')}
             </div>
@@ -633,6 +640,23 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="flex items-center gap-2">
+              {selectedRegister && hasPermission('cash.session') && (
+                <button
+                  type="button"
+                  className="btn min-h-0 px-3.5 py-2 text-[13px] font-bold"
+                  style={
+                    activeSession
+                      ? { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }
+                      : { backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }
+                  }
+                  onClick={() => (activeSession ? setCloseCashOpen(true) : requestNavigate('/cash'))}
+                  title={activeSession ? 'Revisar resumen y confirmar cierre de caja' : 'Ir a Control de Caja para abrir turno'}
+                >
+                  {activeSession ? <Lock size={16} strokeWidth={2.3} /> : <LockOpen size={16} strokeWidth={2.3} />}
+                  <span>{activeSession ? 'Cerrar Caja' : 'Abrir Caja'}</span>
+                </button>
+              )}
+
               {hasPermission('pos.sell') && (
                 <button
                   type="button"
@@ -825,6 +849,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           onOpened={(msg) => notify(msg, 'info')}
         />
       )}
+
+      <CloseCashModal open={closeCashOpen} onClose={() => setCloseCashOpen(false)} />
 
       <HardwareSettingsModal open={hardwareModalOpen} onClose={() => setHardwareModalOpen(false)} />
 

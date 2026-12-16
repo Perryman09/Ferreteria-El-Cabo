@@ -428,6 +428,56 @@ input[type="number"],
   }
 }
 
+/* Barra lateral global: riel fijo de solo iconos que se despliega al pasar el mouse */
+.sidebar-rail-spacer {
+  width: 72px;
+}
+
+.sidebar-rail {
+  width: 72px;
+  overflow: hidden;
+  transition:
+    width 200ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 200ms ease;
+}
+
+.sidebar-rail:hover,
+.sidebar-rail:has(:focus-visible) {
+  width: 16rem;
+  box-shadow: var(--shadow-lg);
+}
+
+.sidebar-rail-scroll {
+  overflow-x: hidden;
+  overflow-y: hidden;
+  overscroll-behavior: contain;
+}
+
+.sidebar-rail:hover .sidebar-rail-scroll,
+.sidebar-rail:has(:focus-visible) .sidebar-rail-scroll {
+  overflow-y: auto;
+}
+
+.sidebar-rail .rail-label {
+  opacity: 0;
+  white-space: nowrap;
+  transition: opacity 150ms ease;
+}
+
+.sidebar-rail:hover .rail-label,
+.sidebar-rail:has(:focus-visible) .rail-label {
+  opacity: 1;
+}
+
+.sidebar-rail .rail-collapsible {
+  display: none;
+}
+
+.sidebar-rail:hover .rail-collapsible,
+.sidebar-rail:has(:focus-visible) .rail-collapsible {
+  display: block;
+}
+
 /* Impresión térmica aislada 80 mm (3nStar RPT004, ancho útil 74 mm, negro puro #000000) */
 #printable-receipt {
   display: none;
