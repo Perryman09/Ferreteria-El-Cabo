@@ -146,6 +146,7 @@ const DEFAULT_FILTERS: DashboardFilters = {
   customFrom: new Date().toISOString().slice(0, 10),
   customTo: new Date().toISOString().slice(0, 10),
   categoryIds: [],
+  brandId: 'all',
   paymentFilter: 'all',
   registerId: 'all',
   sellerId: 'all',
@@ -224,6 +225,7 @@ export function DashboardPage() {
     let count = 0;
     if (filters.datePreset !== DEFAULT_FILTERS.datePreset) count++;
     if (filters.categoryIds.length > 0) count += filters.categoryIds.length;
+    if (filters.brandId !== 'all') count++;
     if (filters.paymentFilter !== 'all') count++;
     if (filters.registerId !== 'all') count++;
     if (filters.sellerId !== 'all') count++;
@@ -282,12 +284,14 @@ export function DashboardPage() {
   // Motor analítico principal reactivo a todos los filtros globales
   const analytics = useMemo(() => {
     const catSet = filters.categoryIds.length > 0 ? new Set(filters.categoryIds) : null;
+    const brandFilter = filters.brandId !== 'all' ? filters.brandId : null;
     const normQuery = normalizeSearch(filters.searchQuery);
     const rawQ = filters.searchQuery.trim().toLowerCase();
 
     const matchesProductFilter = (productId: string, fallbackDesc?: string): boolean => {
       const prod = productById.get(productId);
       if (catSet && (!prod?.category_id || !catSet.has(prod.category_id))) return false;
+      if (brandFilter && prod?.brand_id !== brandFilter) return false;
       if (!rawQ) return true;
       const catItem = searchIndex.getById(productId);
       if (catItem && normQuery && catItem.indexedText.includes(normQuery)) return true;
@@ -353,7 +357,7 @@ export function DashboardPage() {
         const matchingItems = saleItems.filter(
           (it) => folioMatch || matchesProductFilter(it.product_id, it.description),
         );
-        if (matchingItems.length === 0 && (catSet || rawQ !== '')) continue;
+        if (matchingItems.length === 0 && (catSet || brandFilter || rawQ !== '')) continue;
 
         let saleRelevantBilled = 0;
         let saleContributed = false;
@@ -886,6 +890,7 @@ export function DashboardPage() {
         onReset={resetFilters}
         activeFilterCount={activeFilterCount}
         categories={catalog.categories}
+        brands={catalog.brands}
         registers={ctx.registers}
         sellers={dataset.profiles}
         branchName={ctx.branch.name}
