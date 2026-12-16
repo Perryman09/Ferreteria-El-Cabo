@@ -14,9 +14,6 @@ const METHOD_LABEL: Record<PaymentMethod, string> = {
   store_credit: 'Nota de crédito',
 };
 
-const DEFAULT_POLICY =
-  '15 días para cambios presentando este ticket. No se aceptan devoluciones de efectivo ni cambios en material cortado o eléctrico.';
-
 /** Evita duplicar en la línea secundaria especificaciones o marcas que ya aparecen en el título principal (RF-18). */
 function cleanSecondarySpecs(title: string, specs: string | null): string | null {
   if (!specs) return null;
@@ -38,7 +35,6 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
     minute: '2-digit',
   });
   const paymentSummary = payments.map((p) => METHOD_LABEL[p.method] ?? p.method).join(' + ') || 'Efectivo';
-  const footerPolicy = branch.receipt_footer?.trim() || DEFAULT_POLICY;
 
   return (
     <div className="receipt-printable">
@@ -46,9 +42,9 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
       {branch.legal_name && branch.legal_name.toUpperCase() !== 'FERRETERÍA EL CABO' && (
         <p className="receipt-subline">{branch.legal_name}</p>
       )}
-      {branch.tax_id && <p className="receipt-subline">RUC: {branch.tax_id}</p>}
+      <p className="receipt-subline">RUC: {branch.tax_id?.trim() || '—'}</p>
       {branch.address && <p className="receipt-subline">{branch.address}</p>}
-      {branch.phone && <p className="receipt-subline">Tel: {branch.phone}</p>}
+      <p className="receipt-subline">Teléfono: {branch.phone?.trim() || '—'}</p>
 
       {isReprint && <div className="receipt-reprint-banner">COPIA / REIMPRESIÓN</div>}
 
@@ -59,6 +55,8 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
       </p>
       <p className="receipt-meta">FECHA: {dateStr}</p>
       <p className="receipt-meta">CLIENTE: {customer?.name ?? 'Consumidor final'}</p>
+      <p className="receipt-meta">RUC / CÉDULA: {customer?.tax_id?.trim() || '—'}</p>
+      <p className="receipt-meta">TELÉFONO: {customer?.phone?.trim() || '—'}</p>
       <p className="receipt-meta">PAGO: {paymentSummary}</p>
       <p className="receipt-meta">CAJERO: {cashier_name}</p>
       {sale.is_credit && sale.due_date && <p className="receipt-meta">VENCE: {sale.due_date}</p>}
@@ -87,7 +85,7 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
                   </span>
                 </td>
                 <td className="col-qty">{formatQty(item.quantity)}</td>
-                <td className="col-total">{formatNumber(item.subtotal)}</td>
+                <td className="col-total">{formatNumber(item.total)}</td>
               </tr>
             );
           })}
@@ -96,20 +94,18 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
 
       <hr className="receipt-rule" />
 
-      <div className="receipt-totals-row">
-        <span>SUBTOTAL</span>
-        <span>C$ {formatNumber(sale.subtotal - sale.discount_total)}</span>
-      </div>
       {sale.discount_total > 0 && (
-        <div className="receipt-totals-row">
-          <span>DESCUENTO</span>
-          <span>-C$ {formatNumber(sale.discount_total)}</span>
-        </div>
+        <>
+          <div className="receipt-totals-row">
+            <span>SUBTOTAL</span>
+            <span>C$ {formatNumber(sale.total + sale.discount_total)}</span>
+          </div>
+          <div className="receipt-totals-row">
+            <span>DESCUENTO</span>
+            <span>-C$ {formatNumber(sale.discount_total)}</span>
+          </div>
+        </>
       )}
-      <div className="receipt-totals-row">
-        <span>IVA</span>
-        <span>C$ {formatNumber(sale.tax_total)}</span>
-      </div>
 
       <div className="receipt-grand-total">
         <span>TOTAL (C$)</span>
@@ -132,7 +128,7 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
           </div>
           <div className="receipt-totals-row">
             <span>CAMBIO</span>
-            <span>C$ {formatNumber(sale.change_given)}</span>
+            <span>C$ {formatNumber(Math.round(sale.change_given))}</span>
           </div>
         </>
       )}
@@ -146,8 +142,6 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
 
       <hr className="receipt-rule" />
 
-      <p className="receipt-policy-title">POLÍTICA DE CAMBIOS</p>
-      <p className="receipt-policy-text">{footerPolicy}</p>
       <p className="receipt-thanks">Gracias por su compra en Ferretería El Cabo</p>
 
       <div className="receipt-cut-spacer" aria-hidden="true" />

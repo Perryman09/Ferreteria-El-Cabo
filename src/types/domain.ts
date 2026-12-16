@@ -28,6 +28,8 @@ import type {
   ReorderRow,
   SaleItemRow,
   SalePaymentRow,
+  SaleReturnItemRow,
+  SaleReturnRow,
   SaleRow,
   SubcategoryRow,
   SupplierRow,
@@ -191,6 +193,8 @@ export interface LocalStoreState {
   sales: SaleRow[];
   saleItems: SaleItemRow[];
   salePayments: SalePaymentRow[];
+  saleReturns?: SaleReturnRow[];
+  saleReturnItems?: SaleReturnItemRow[];
   creditPayments: CustomerCreditPaymentRow[];
   purchases: PurchaseRow[];
   purchaseItems: PurchaseItemRow[];

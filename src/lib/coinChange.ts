@@ -148,6 +148,52 @@ export function planChange(target: number, available: Breakdown, maxSearchCents 
   return plan;
 }
 
+/**
+ * Desglosa un monto de efectivo libre en denominaciones estándar (voraz descendente)
+ * para construir `received_breakdown` o `change_breakdown` compatibles con el RPC de ventas.
+ */
+export function greedyCashBreakdown(
+  amount: number,
+  denominations: ReadonlyArray<{ value: number; active?: boolean }>,
+  available?: Breakdown,
+): Breakdown {
+  let remainingCents = Math.max(0, toCents(amount));
+  if (remainingCents === 0) return [];
+
+  const availMap = new Map<number, number>();
+  if (available) {
+    for (const e of available) {
+      availMap.set(toCents(e.value), (availMap.get(toCents(e.value)) ?? 0) + Math.max(0, Math.floor(e.qty)));
+    }
+  }
+
+  const denomCents = Array.from(
+    new Set(
+      denominations
+        .filter((d) => d.active !== false && d.value > 0)
+        .map((d) => toCents(d.value))
+        .concat([100, 1]),
+    ),
+  )
+    .filter((c) => c > 0)
+    .sort((a, b) => b - a);
+
+  const out: Breakdown = [];
+  for (const cents of denomCents) {
+    if (remainingCents <= 0) break;
+    let qty = Math.floor(remainingCents / cents);
+    if (available) {
+      const maxAvail = availMap.get(cents) ?? 0;
+      qty = Math.min(qty, maxAvail);
+    }
+    if (qty > 0) {
+      out.push({ value: cents / 100, qty });
+      remainingCents -= qty * cents;
+    }
+  }
+  return compactBreakdown(out);
+}
+
 export interface LowCoinAlert {
   value: number;
   qty: number;

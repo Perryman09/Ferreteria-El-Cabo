@@ -1,6 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { CheckCircle2, Download, FileSpreadsheet, FileText, MessageCircle, Plus, ShoppingCart, Trash2 } from 'lucide-react';
+import {
+  Ban,
+  CheckCircle2,
+  Download,
+  Eye,
+  FileSpreadsheet,
+  FileText,
+  MessageCircle,
+  Plus,
+  Printer,
+  Search,
+  ShoppingCart,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
@@ -8,10 +22,10 @@ import { useApp } from '@/context/AppContext';
 import { exportToPdf } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { priceCartLine } from '@/lib/pricing';
-import { createQuote, fetchQuotes } from '@/services/posBackend';
+import { cancelQuote, createQuote, fetchQuotes } from '@/services/posBackend';
 import type { QuoteItemRow, QuoteRow } from '@/types/database';
 
-type QuoteFilterTab = 'all' | 'open' | 'converted';
+type QuoteFilterTab = 'all' | 'open' | 'converted' | 'inactive';
 
 interface DraftQuoteLine {
   id: string;
@@ -21,18 +35,31 @@ interface DraftQuoteLine {
   quantity: number;
   factor: number;
   unitPrice: number;
+  discount: number;
   taxRate: number;
   isTaxable: boolean;
 }
 
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
 export function QuotesPage() {
-  const { ctx, customers, searchIndex, loadQuoteIntoCart, notify } = useApp();
+  const { ctx, catalog, customers, searchIndex, hasPermission, loadQuoteIntoCart, notify } = useApp();
   const navigate = useNavigate();
 
   const [quotes, setQuotes] = useState<QuoteRow[]>([]);
   const [quoteItems, setQuoteItems] = useState<QuoteItemRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [filterTab, setFilterTab] = useState<QuoteFilterTab>('all');
+  const [query, setQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   const [creating, setCreating] = useState(false);
   const [customerId, setCustomerId] = useState('');
@@ -42,6 +69,8 @@ export function QuotesPage() {
   const [searchQ, setSearchQ] = useState('');
   const [lines, setLines] = useState<DraftQuoteLine[]>([]);
   const [busy, setBusy] = useState(false);
+
+  const [viewingQuote, setViewingQuote] = useState<QuoteRow | null>(null);
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -60,59 +89,142 @@ export function QuotesPage() {
     void loadData();
   }, [loadData]);
 
+  const today = new Date().toISOString().slice(0, 10);
+
+  const itemsByQuoteId = useMemo(() => {
+    const map = new Map<string, QuoteItemRow[]>();
+    for (const item of quoteItems) {
+      const cur = map.get(item.quote_id);
+      if (cur) cur.push(item);
+      else map.set(item.quote_id, [item]);
+    }
+    return map;
+  }, [quoteItems]);
+
   const searchHits = useMemo(
-    () => (searchQ.trim() ? searchIndex.search(searchQ, 8).results : []),
+    () => (searchQ.trim() ? searchIndex.search(searchQ, 10).results : []),
     [searchIndex, searchQ],
   );
 
-  const filteredQuotes = useMemo(() => {
-    if (filterTab === 'open') return quotes.filter((q) => q.status === 'open');
-    if (filterTab === 'converted') return quotes.filter((q) => q.status === 'converted');
-    return quotes;
-  }, [quotes, filterTab]);
-
   const quoteStats = useMemo(() => {
-    const openQuotes = quotes.filter((q) => q.status === 'open');
+    const openQuotes = quotes.filter((q) => q.status === 'open' && q.valid_until >= today);
     const convertedQuotes = quotes.filter((q) => q.status === 'converted');
+    const inactiveQuotes = quotes.filter(
+      (q) => q.status === 'cancelled' || q.status === 'expired' || (q.status === 'open' && q.valid_until < today),
+    );
     const openAmount = openQuotes.reduce((acc, q) => acc + q.total, 0);
-    const totalQuoted = quotes.reduce((acc, q) => acc + q.total, 0);
+    const totalQuoted = quotes.filter((q) => q.status !== 'cancelled').reduce((acc, q) => acc + q.total, 0);
     const convRate = quotes.length > 0 ? (convertedQuotes.length / quotes.length) * 100 : 0;
     return {
       openCount: openQuotes.length,
       openAmount,
       convertedCount: convertedQuotes.length,
+      inactiveCount: inactiveQuotes.length,
       totalQuoted,
       convRate,
     };
-  }, [quotes]);
+  }, [quotes, today]);
+
+  const filteredQuotes = useMemo(() => {
+    const q = query.trim().toLowerCase().replace(/^#/, '');
+    return quotes.filter((row) => {
+      const isExpired = row.status === 'open' && row.valid_until < today;
+      if (filterTab === 'open' && (row.status !== 'open' || isExpired)) return false;
+      if (filterTab === 'converted' && row.status !== 'converted') return false;
+      if (filterTab === 'inactive' && row.status !== 'cancelled' && row.status !== 'expired' && !isExpired) return false;
+
+      const createdDate = row.created_at.slice(0, 10);
+      if (dateFrom && createdDate < dateFrom) return false;
+      if (dateTo && createdDate > dateTo) return false;
+
+      if (!q) return true;
+      const folioPadded = String(row.folio).padStart(5, '0');
+      const items = itemsByQuoteId.get(row.id) ?? [];
+      return (
+        String(row.folio).includes(q) ||
+        folioPadded.includes(q) ||
+        (row.customer_name ?? '').toLowerCase().includes(q) ||
+        (row.notes ?? '').toLowerCase().includes(q) ||
+        items.some((i) => i.description.toLowerCase().includes(q))
+      );
+    });
+  }, [quotes, filterTab, query, dateFrom, dateTo, today, itemsByQuoteId]);
+
+  const draftTotals = useMemo(() => {
+    let subtotal = 0;
+    let discountTotal = 0;
+    let taxTotal = 0;
+    for (const l of lines) {
+      const calc = priceCartLine({
+        quantity: l.quantity,
+        factor: l.factor,
+        unitPrice: l.unitPrice,
+        discountAmount: l.discount,
+        isTaxable: l.isTaxable,
+        taxRate: l.taxRate,
+        unitCostBase: 0,
+      });
+      subtotal = round2(subtotal + calc.gross);
+      discountTotal = round2(discountTotal + calc.discount);
+      taxTotal = round2(taxTotal + calc.taxAmount);
+    }
+    return {
+      subtotal,
+      discountTotal,
+      netSubtotal: round2(subtotal - discountTotal),
+      taxTotal,
+      total: round2(subtotal - discountTotal + taxTotal),
+    };
+  }, [lines]);
 
   if (!ctx) return null;
+
+  const canManageQuotes = hasPermission('quotes.manage');
+
+  const openNewQuoteEditor = () => {
+    setCustomerId('');
+    setCustomerName('');
+    setValidDays(15);
+    setNotes('');
+    setSearchQ('');
+    setLines([]);
+    setCreating(true);
+  };
 
   const addDraftProduct = (productId: string) => {
     const item = searchIndex.getById(productId);
     if (!item) return;
     const p = item.product;
-    setLines((prev) => [
-      ...prev,
-      {
-        id: crypto.randomUUID(),
-        productId: p.id,
-        presentationId: null,
-        description: p.name,
-        quantity: 1,
-        factor: 1,
-        unitPrice: p.price,
-        taxRate: p.tax_rate,
-        isTaxable: p.is_taxable,
-      },
-    ]);
+    setLines((prev) => {
+      const existingIdx = prev.findIndex((x) => x.productId === p.id && x.presentationId === null);
+      if (existingIdx >= 0) {
+        const copy = [...prev];
+        copy[existingIdx] = { ...copy[existingIdx], quantity: round2(copy[existingIdx].quantity + 1) };
+        return copy;
+      }
+      return [
+        ...prev,
+        {
+          id: crypto.randomUUID(),
+          productId: p.id,
+          presentationId: null,
+          description: p.name,
+          quantity: 1,
+          factor: 1,
+          unitPrice: p.price,
+          discount: 0,
+          taxRate: p.tax_rate,
+          isTaxable: p.is_taxable,
+        },
+      ];
+    });
     setSearchQ('');
   };
 
   const handleSaveQuote = async (e: React.FormEvent) => {
     e.preventDefault();
     if (lines.length === 0) {
-      notify('Agregue al menos un artículo a la proforma.', 'warn');
+      notify('Agregue al menos un producto a la cotización.', 'warn');
       return;
     }
     setBusy(true);
@@ -123,7 +235,7 @@ export function QuotesPage() {
           quantity: l.quantity,
           factor: l.factor,
           unitPrice: l.unitPrice,
-          discountAmount: 0,
+          discountAmount: l.discount,
           isTaxable: l.isTaxable,
           taxRate: l.taxRate,
           unitCostBase: 0,
@@ -135,7 +247,7 @@ export function QuotesPage() {
           quantity: l.quantity,
           factor: l.factor,
           unit_price: l.unitPrice,
-          discount: 0,
+          discount: calc.discount,
           tax_rate: calc.taxRate,
           tax_amount: calc.taxAmount,
           subtotal: calc.subtotal,
@@ -158,7 +270,7 @@ export function QuotesPage() {
       setCustomerName('');
       setNotes('');
       await loadData();
-      notify(`Cotización #${quote.folio} emitida sin descontar stock.`, 'ok');
+      notify(`Cotización #${String(quote.folio).padStart(5, '0')} registrada correctamente.`, 'ok');
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'danger');
     } finally {
@@ -166,8 +278,96 @@ export function QuotesPage() {
     }
   };
 
+  const handlePrintQuote = (q: QuoteRow) => {
+    const items = itemsByQuoteId.get(q.id) ?? [];
+    const folioStr = String(q.folio).padStart(5, '0');
+    const win = window.open('', '_blank', 'width=860,height=720');
+    if (!win) {
+      notify('Habilite las ventanas emergentes para imprimir la cotización o utilice el botón PDF.', 'warn');
+      return;
+    }
+    const rowsHtml = items
+      .map(
+        (it) => `
+        <tr>
+          <td>${escapeHtml(it.description)}</td>
+          <td style="text-align:right">${escapeHtml(formatQty(it.quantity))}</td>
+          <td style="text-align:right">${escapeHtml(formatMoney(it.unit_price))}</td>
+          <td style="text-align:right">${escapeHtml(formatMoney(it.discount))}</td>
+          <td style="text-align:right">${escapeHtml(formatMoney(it.tax_amount))}</td>
+          <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.total))}</td>
+        </tr>`,
+      )
+      .join('');
+
+    win.document.write(`<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Cotización #${folioStr} - ${escapeHtml(ctx.branch.name)}</title>
+  <style>
+    body { font-family: Inter, Arial, sans-serif; color: #0f172a; margin: 28px; font-size: 13px; }
+    .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 20px; }
+    .meta { margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th { background: #0f172a; color: #fff; padding: 8px 10px; text-align: left; font-size: 12px; }
+    td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+    .totals { margin-top: 16px; margin-left: auto; width: 280px; }
+    .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
+    .totals .grand { font-size: 16px; font-weight: 700; border-top: 2px solid #0f172a; padding-top: 8px; margin-top: 4px; }
+    .note { margin-top: 22px; font-size: 11.5px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${escapeHtml(ctx.branch.name)}</h1>
+      ${ctx.branch.tax_id ? `<div>RUC: ${escapeHtml(ctx.branch.tax_id)}</div>` : ''}
+      ${ctx.branch.phone ? `<div>Tel: ${escapeHtml(ctx.branch.phone)}</div>` : ''}
+      ${ctx.branch.address ? `<div>${escapeHtml(ctx.branch.address)}</div>` : ''}
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:18px;font-weight:700">COTIZACIÓN #${folioStr}</div>
+      <div>Emitida: ${escapeHtml(new Date(q.created_at).toLocaleDateString('es-NI'))}</div>
+      <div>Vigente hasta: <strong>${escapeHtml(q.valid_until)}</strong></div>
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Cliente:</strong> ${escapeHtml(q.customer_name ?? 'Consumidor final')}</div>
+    <div><strong>Vigencia:</strong> ${q.valid_days} días</div>
+    ${q.notes ? `<div style="grid-column:span 2"><strong>Notas / Referencia:</strong> ${escapeHtml(q.notes)}</div>` : ''}
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Producto / Descripción</th>
+        <th style="text-align:right">Cant.</th>
+        <th style="text-align:right">P. Unit.</th>
+        <th style="text-align:right">Desc.</th>
+        <th style="text-align:right">IVA</th>
+        <th style="text-align:right">Total</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <div class="totals">
+    <div><span>Subtotal neto:</span><strong>${escapeHtml(formatMoney(q.subtotal - q.discount_total))}</strong></div>
+    ${q.discount_total > 0 ? `<div><span>Descuento:</span><strong>-${escapeHtml(formatMoney(q.discount_total))}</strong></div>` : ''}
+    <div><span>IVA:</span><strong>${escapeHtml(formatMoney(q.tax_total))}</strong></div>
+    <div class="grand"><span>TOTAL:</span><span>${escapeHtml(formatMoney(q.total))}</span></div>
+  </div>
+  <div class="note">
+    Documento informativo sujeto a disponibilidad de existencias al momento de facturar. Precios válidos hasta ${escapeHtml(q.valid_until)}.
+  </div>
+  <script>window.onload = function() { window.print(); };</script>
+</body>
+</html>`);
+    win.document.close();
+  };
+
   const handleExportPdf = (q: QuoteRow) => {
-    const items = quoteItems.filter((i) => i.quote_id === q.id);
+    const items = itemsByQuoteId.get(q.id) ?? [];
     exportToPdf({
       filename: `cotizacion-${String(q.folio).padStart(5, '0')}`,
       title: `Cotización / Proforma #${String(q.folio).padStart(5, '0')}`,
@@ -185,11 +385,11 @@ export function QuotesPage() {
   };
 
   const handleShareWhatsApp = (q: QuoteRow) => {
-    const items = quoteItems.filter((i) => i.quote_id === q.id);
+    const items = itemsByQuoteId.get(q.id) ?? [];
     const cust = q.customer_id ? customers.find((c) => c.id === q.customer_id) : undefined;
     const phone = (cust?.phone ?? '').replace(/\D/g, '');
     const textLines = [
-      `*FERRETERÍA EL CABO*`,
+      `*${ctx.branch.name.toUpperCase()}*`,
       `Cotización #${String(q.folio).padStart(5, '0')}`,
       `Cliente: ${q.customer_name ?? 'Consumidor final'}`,
       `Vigente hasta: ${q.valid_until}`,
@@ -204,76 +404,78 @@ export function QuotesPage() {
   };
 
   const handleConvertToSale = (q: QuoteRow) => {
-    const items = quoteItems.filter((i) => i.quote_id === q.id);
+    const items = itemsByQuoteId.get(q.id) ?? [];
     loadQuoteIntoCart(q, items);
-    notify(`Cotización #${q.folio} cargada en el Punto de Venta.`, 'info');
+    notify(`Cotización #${String(q.folio).padStart(5, '0')} cargada en el Punto de Venta.`, 'info');
     navigate('/pos');
   };
 
-  const today = new Date().toISOString().slice(0, 10);
+  const handleCancelQuote = async (q: QuoteRow) => {
+    if (!window.confirm(`¿Desea cancelar la cotización #${String(q.folio).padStart(5, '0')}?`)) return;
+    try {
+      await cancelQuote(q.id);
+      await loadData();
+      if (viewingQuote?.id === q.id) setViewingQuote(null);
+      notify(`Cotización #${String(q.folio).padStart(5, '0')} cancelada.`, 'info');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger');
+    }
+  };
 
   return (
     <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
+      {/* Encabezado con botón principal destacado "Agregar Cotización" */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Cotizaciones y Proformas</h1>
-          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Vigencia en días sin descontar inventario · Exportables a PDF o WhatsApp · Convertibles a venta en un clic
+          <h1 className="text-2xl font-bold tracking-tight">Cotizaciones y Proformas</h1>
+          <p className="mt-0.5 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Emisión de proformas con selección de cliente, productos y niveles de precio · Impresión directa, PDF y conversión a venta
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <PillTabs
-            layoutId="quotes-filter-tabs"
-            size="sm"
-            value={filterTab}
-            onChange={setFilterTab}
-            options={[
-              { value: 'all', label: 'Todas', count: quotes.length },
-              { value: 'open', label: 'Vigentes', count: quoteStats.openCount },
-              { value: 'converted', label: 'Facturadas', count: quoteStats.convertedCount },
-            ]}
-          />
-          <button type="button" className="btn btn-primary text-xs" onClick={() => setCreating((v) => !v)}>
-            <Plus size={15} /> {creating ? 'Cerrar editor' : 'Nueva cotización'}
-          </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {canManageQuotes && (
+            <button
+              type="button"
+              className="btn btn-charge px-4 py-2.5 text-sm font-bold"
+              onClick={() => (creating ? setCreating(false) : openNewQuoteEditor())}
+            >
+              {creating ? <X size={17} strokeWidth={2.4} /> : <Plus size={17} strokeWidth={2.5} />}
+              <span>{creating ? 'Cerrar Formulario' : 'Agregar Cotización'}</span>
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Franja ejecutiva Bento de 3 tarjetas */}
+      {/* KPIs de Cotizaciones */}
       <div className="grid gap-3.5 sm:grid-cols-3">
         <BentoCard hero className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium" style={{ color: 'var(--hero-muted)' }}>
-              Pipeline en proformas abiertas
+          <div className="flex items-center justify-between text-sm">
+            <span className="font-semibold" style={{ color: 'var(--hero-muted)' }}>
+              Pipeline en cotizaciones vigentes
             </span>
-            <FileText size={15} style={{ color: 'var(--hero-muted)' }} />
+            <FileText size={16} style={{ color: 'var(--hero-muted)' }} />
           </div>
           <div className="mt-2 text-2xl font-bold tracking-tight">
             <AnimatedCounter value={quoteStats.openAmount} format="currency" />
           </div>
-          <div className="mt-2 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
+          <div className="mt-2 text-xs font-medium" style={{ color: 'var(--hero-muted)' }}>
             {quoteStats.openCount} cotización(es) listas para convertir a venta
           </div>
         </BentoCard>
 
         <BentoCard className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
             <span>Proformas convertidas a factura</span>
-            <CheckCircle2 size={15} />
+            <CheckCircle2 size={16} />
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2">
             <span className="text-2xl font-bold tracking-tight">
               <AnimatedCounter value={quoteStats.convertedCount} format="integer" />
             </span>
-            <span className="status-pill font-semibold tabular-nums">
-              {quoteStats.convRate.toFixed(1)}% cierre
-            </span>
+            <span className="status-pill font-bold tabular-nums">{quoteStats.convRate.toFixed(1)}% cierre</span>
           </div>
           <div className="mt-2.5">
-            <div
-              className="h-1.5 w-full overflow-hidden rounded-full"
-              style={{ backgroundColor: 'var(--surface-muted)' }}
-            >
+            <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--surface-muted)' }}>
               <div
                 className="h-full rounded-full transition-all"
                 style={{
@@ -286,28 +488,40 @@ export function QuotesPage() {
         </BentoCard>
 
         <BentoCard className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
             <span>Volumen total cotizado</span>
-            <FileSpreadsheet size={15} />
+            <FileSpreadsheet size={16} />
           </div>
           <div className="mt-2 text-2xl font-bold tracking-tight">
             <AnimatedCounter value={quoteStats.totalQuoted} format="currency" />
           </div>
-          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            Sin bloqueo ni descuento previo de stock (RF-35)
+          <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Sin reserva ni descuento previo de inventario
           </div>
         </BentoCard>
       </div>
 
+      {/* Formulario de creación de cotización */}
       {creating && (
-        <BentoCard largeRadius className="p-5">
+        <BentoCard largeRadius className="border-2 p-5" style={{ borderColor: 'var(--border-strong)' }}>
           <form onSubmit={handleSaveQuote} className="space-y-4">
-            <h2 className="text-base font-semibold">Emitir proforma formal</h2>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
+              <div>
+                <h2 className="text-lg font-bold">Nueva Cotización / Proforma</h2>
+                <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  Seleccione el cliente, agregue productos del catálogo y ajuste precios o presentaciones según corresponda
+                </p>
+              </div>
+              <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs" onClick={() => setCreating(false)}>
+                <X size={14} /> Cerrar
+              </button>
+            </div>
+
             <div className="grid gap-3 sm:grid-cols-4">
               <div>
-                <label className="mb-1 block text-xs font-semibold">Cliente registrado</label>
+                <label className="mb-1 block text-xs font-bold">Cliente registrado</label>
                 <select
-                  className="field-input text-xs"
+                  className="field-input text-sm"
                   value={customerId}
                   onChange={(e) => {
                     setCustomerId(e.target.value);
@@ -315,39 +529,41 @@ export function QuotesPage() {
                     if (c) setCustomerName(c.name);
                   }}
                 >
-                  <option value="">Cliente ocasional...</option>
-                  {customers.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
+                  <option value="">Cliente ocasional / mostrador...</option>
+                  {customers
+                    .filter((c) => c.active)
+                    .map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
+                      </option>
+                    ))}
                 </select>
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Atención a (nombre)</label>
+                <label className="mb-1 block text-xs font-bold">Atención a (nombre en documento)</label>
                 <input
-                  className="field-input text-xs"
-                  placeholder="Nombre del solicitante"
+                  className="field-input text-sm"
+                  placeholder="Nombre del cliente o empresa"
                   value={customerName}
                   onChange={(e) => setCustomerName(e.target.value)}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Vigencia (días)</label>
+                <label className="mb-1 block text-xs font-bold">Vigencia (días)</label>
                 <input
                   type="number"
                   min={1}
-                  max={90}
-                  className="field-input text-xs tabular-nums"
+                  max={180}
+                  className="field-input text-sm tabular-nums"
                   value={validDays}
-                  onChange={(e) => setValidDays(Number(e.target.value))}
+                  onChange={(e) => setValidDays(Math.max(1, Number(e.target.value)))}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Notas / Obra</label>
+                <label className="mb-1 block text-xs font-bold">Notas / Proyecto / Obra</label>
                 <input
-                  className="field-input text-xs"
-                  placeholder="Ej. Entrega en mostrador"
+                  className="field-input text-sm"
+                  placeholder="Ej. Obra Residencial Norte"
                   value={notes}
                   onChange={(e) => setNotes(e.target.value)}
                 />
@@ -355,87 +571,220 @@ export function QuotesPage() {
             </div>
 
             <div>
-              <input
-                className="field-input text-xs"
-                placeholder="Buscar artículo en catálogo para agregar a la proforma..."
-                value={searchQ}
-                onChange={(e) => setSearchQ(e.target.value)}
-              />
+              <label className="mb-1 block text-xs font-bold">Agregar productos a la cotización</label>
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+                  style={{ color: 'var(--ink-subtle)' }}
+                />
+                <input
+                  className="field-input pl-9 text-sm"
+                  placeholder="Buscar producto por nombre, SKU, código de barras o medida..."
+                  value={searchQ}
+                  onChange={(e) => setSearchQ(e.target.value)}
+                />
+              </div>
               {searchHits.length > 0 && (
                 <div
-                  className="mt-1.5 flex flex-wrap gap-1.5 rounded-xl border p-2.5"
+                  className="mt-2 grid gap-1.5 rounded-xl border p-2.5 sm:grid-cols-2 lg:grid-cols-3"
                   style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
                 >
                   {searchHits.map((h) => (
                     <button
                       key={h.product.id}
                       type="button"
-                      className="btn min-h-0 px-2.5 py-1 text-xs tabular-nums"
+                      className="btn justify-between px-3 py-2 text-left text-xs tabular-nums"
                       onClick={() => addDraftProduct(h.product.id)}
                     >
-                      + {h.product.name} ({formatMoney(h.product.price)})
+                      <span className="truncate font-semibold">+ {h.product.name}</span>
+                      <span className="ml-2 shrink-0 font-bold" style={{ color: 'var(--charge)' }}>
+                        {formatMoney(h.product.price)}
+                      </span>
                     </button>
                   ))}
                 </div>
               )}
             </div>
 
-            {lines.length > 0 && (
-              <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+            {lines.length > 0 ? (
+              <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)' }}>
                 <table className="data-table">
                   <thead>
                     <tr className="text-left">
-                      <th>Descripción</th>
+                      <th>Producto / Presentación</th>
+                      <th>Nivel de precio</th>
                       <th className="text-right">Cantidad</th>
-                      <th className="text-right">P. Unit. s/IVA</th>
+                      <th className="text-right">Precio Unit. s/IVA</th>
+                      <th className="text-right">Descuento (C$)</th>
                       <th className="text-right">Total c/IVA</th>
                       <th className="w-10" />
                     </tr>
                   </thead>
                   <tbody>
                     {lines.map((l, idx) => {
-                      const sub = round2(l.quantity * l.unitPrice);
-                      const tax = l.isTaxable ? round2((sub * l.taxRate) / 100) : 0;
+                      const prod = catalog.products.find((p) => p.id === l.productId);
+                      const prodPres = catalog.presentations.filter((pr) => pr.product_id === l.productId && pr.active);
+                      const calc = priceCartLine({
+                        quantity: l.quantity,
+                        factor: l.factor,
+                        unitPrice: l.unitPrice,
+                        discountAmount: l.discount,
+                        isTaxable: l.isTaxable,
+                        taxRate: l.taxRate,
+                        unitCostBase: 0,
+                      });
+
                       return (
                         <tr key={l.id}>
-                          <td className="font-semibold">{l.description}</td>
+                          <td>
+                            <div className="font-bold">{l.description}</div>
+                            {prodPres.length > 0 && (
+                              <select
+                                className="field-input mt-1 h-8 py-1 text-xs"
+                                value={l.presentationId ?? ''}
+                                onChange={(e) => {
+                                  const nextPres = prodPres.find((pr) => pr.id === e.target.value) ?? null;
+                                  const copy = [...lines];
+                                  copy[idx] = {
+                                    ...l,
+                                    presentationId: nextPres?.id ?? null,
+                                    factor: nextPres ? nextPres.factor : 1,
+                                    unitPrice: nextPres ? nextPres.price : (prod?.price ?? l.unitPrice),
+                                    description:
+                                      nextPres && prod
+                                        ? `${prod.name} (${nextPres.name})`
+                                        : (prod?.name ?? l.description),
+                                  };
+                                  setLines(copy);
+                                }}
+                              >
+                                <option value="">Unidad base ({formatMoney(prod?.price ?? l.unitPrice)})</option>
+                                {prodPres.map((pr) => (
+                                  <option key={pr.id} value={pr.id}>
+                                    {pr.name} (×{pr.factor}) — {formatMoney(pr.price)}
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+                          </td>
+
+                          <td>
+                            {prod && !l.presentationId ? (
+                              <div className="flex flex-wrap gap-1">
+                                <button
+                                  type="button"
+                                  className="status-pill cursor-pointer"
+                                  style={{
+                                    borderColor: l.unitPrice === prod.price ? 'var(--accent)' : undefined,
+                                    fontWeight: l.unitPrice === prod.price ? 700 : 600,
+                                  }}
+                                  onClick={() => {
+                                    const copy = [...lines];
+                                    copy[idx] = { ...l, unitPrice: prod.price };
+                                    setLines(copy);
+                                  }}
+                                >
+                                  P1: {formatMoney(prod.price)}
+                                </button>
+                                {prod.price2 > 0 && (
+                                  <button
+                                    type="button"
+                                    className="status-pill cursor-pointer"
+                                    style={{
+                                      borderColor: l.unitPrice === prod.price2 ? 'var(--accent)' : undefined,
+                                      fontWeight: l.unitPrice === prod.price2 ? 700 : 600,
+                                    }}
+                                    onClick={() => {
+                                      const copy = [...lines];
+                                      copy[idx] = { ...l, unitPrice: prod.price2 };
+                                      setLines(copy);
+                                    }}
+                                  >
+                                    P2: {formatMoney(prod.price2)}
+                                  </button>
+                                )}
+                                {prod.price3 > 0 && (
+                                  <button
+                                    type="button"
+                                    className="status-pill cursor-pointer"
+                                    style={{
+                                      borderColor: l.unitPrice === prod.price3 ? 'var(--accent)' : undefined,
+                                      fontWeight: l.unitPrice === prod.price3 ? 700 : 600,
+                                    }}
+                                    onClick={() => {
+                                      const copy = [...lines];
+                                      copy[idx] = { ...l, unitPrice: prod.price3 };
+                                      setLines(copy);
+                                    }}
+                                  >
+                                    P3: {formatMoney(prod.price3)}
+                                  </button>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                                Presentación
+                              </span>
+                            )}
+                          </td>
+
                           <td className="text-right">
                             <input
                               type="number"
                               min={0.001}
                               step="0.001"
-                              className="field-input ml-auto h-8 w-24 text-right text-xs tabular-nums"
+                              className="field-input ml-auto h-9 w-24 text-right text-sm font-semibold tabular-nums"
                               value={l.quantity}
                               onChange={(e) => {
                                 const copy = [...lines];
-                                copy[idx] = { ...l, quantity: Number(e.target.value) };
+                                copy[idx] = { ...l, quantity: Math.max(0.001, Number(e.target.value)) };
                                 setLines(copy);
                               }}
                             />
                           </td>
+
                           <td className="text-right">
                             <input
                               type="number"
                               min={0}
                               step="0.01"
-                              className="field-input ml-auto h-8 w-28 text-right text-xs tabular-nums"
+                              className="field-input ml-auto h-9 w-28 text-right text-sm font-semibold tabular-nums"
                               value={l.unitPrice}
                               onChange={(e) => {
                                 const copy = [...lines];
-                                copy[idx] = { ...l, unitPrice: Number(e.target.value) };
+                                copy[idx] = { ...l, unitPrice: Math.max(0, Number(e.target.value)) };
                                 setLines(copy);
                               }}
                             />
                           </td>
-                          <td className="text-right font-bold tabular-nums">{formatMoney(sub + tax)}</td>
+
+                          <td className="text-right">
+                            <input
+                              type="number"
+                              min={0}
+                              max={calc.gross}
+                              step="0.01"
+                              className="field-input ml-auto h-9 w-24 text-right text-sm tabular-nums"
+                              value={l.discount}
+                              onChange={(e) => {
+                                const copy = [...lines];
+                                copy[idx] = { ...l, discount: Math.max(0, Number(e.target.value)) };
+                                setLines(copy);
+                              }}
+                            />
+                          </td>
+
+                          <td className="text-right font-bold tabular-nums">{formatMoney(calc.total)}</td>
+
                           <td>
                             <button
                               type="button"
-                              className="btn btn-danger min-h-0 px-2 py-1"
+                              className="btn btn-danger min-h-0 px-2 py-1.5"
                               onClick={() => setLines(lines.filter((_, i) => i !== idx))}
                               aria-label="Quitar ítem"
                             >
-                              <Trash2 size={13} />
+                              <Trash2 size={14} />
                             </button>
                           </td>
                         </tr>
@@ -444,29 +793,118 @@ export function QuotesPage() {
                   </tbody>
                 </table>
               </div>
+            ) : (
+              <div
+                className="rounded-xl border border-dashed p-6 text-center text-sm font-medium"
+                style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-muted)' }}
+              >
+                Busque y seleccione productos arriba para armar la cotización.
+              </div>
             )}
 
-            <div className="flex justify-end gap-2">
-              <button type="button" className="btn text-xs" onClick={() => setCreating(false)}>
-                Cancelar
-              </button>
-              <button type="submit" disabled={busy} className="btn btn-primary text-xs">
-                {busy ? 'Guardando...' : 'Guardar cotización'}
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-4 border-t pt-3" style={{ borderColor: 'var(--divider)' }}>
+              <div className="flex flex-wrap items-center gap-4 text-sm tabular-nums">
+                <span>
+                  Subtotal: <strong>{formatMoney(draftTotals.netSubtotal)}</strong>
+                </span>
+                <span>
+                  IVA: <strong>{formatMoney(draftTotals.taxTotal)}</strong>
+                </span>
+                <span className="text-base font-bold">Total: {formatMoney(draftTotals.total)}</span>
+              </div>
+
+              <div className="flex gap-2">
+                <button type="button" className="btn text-sm" onClick={() => setCreating(false)}>
+                  Cancelar
+                </button>
+                <button type="submit" disabled={busy || lines.length === 0} className="btn btn-charge text-sm">
+                  {busy ? 'Guardando...' : 'Guardar Cotización'}
+                </button>
+              </div>
             </div>
           </form>
         </BentoCard>
       )}
 
+      {/* Barra de filtros y búsqueda del listado de cotizaciones */}
+      <BentoCard className="space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <PillTabs
+            layoutId="quotes-filter-tabs"
+            size="sm"
+            value={filterTab}
+            onChange={setFilterTab}
+            options={[
+              { value: 'all', label: 'Todas', count: quotes.length },
+              { value: 'open', label: 'Vigentes', count: quoteStats.openCount },
+              { value: 'converted', label: 'Facturadas', count: quoteStats.convertedCount },
+              { value: 'inactive', label: 'Vencidas / Canceladas', count: quoteStats.inactiveCount },
+            ]}
+          />
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative w-64">
+              <Search
+                size={15}
+                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+                style={{ color: 'var(--ink-subtle)' }}
+              />
+              <input
+                className="field-input pl-9 text-sm"
+                placeholder="Buscar folio, cliente o producto..."
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
+            </div>
+            <input
+              type="date"
+              className="field-input w-38 text-xs tabular-nums"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+              title="Emitida desde"
+            />
+            <input
+              type="date"
+              className="field-input w-38 text-xs tabular-nums"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              title="Emitida hasta"
+            />
+            {(query || dateFrom || dateTo || filterTab !== 'all') && (
+              <button
+                type="button"
+                className="btn min-h-0 px-2.5 py-2 text-xs"
+                onClick={() => {
+                  setQuery('');
+                  setDateFrom('');
+                  setDateTo('');
+                  setFilterTab('all');
+                }}
+              >
+                <X size={14} /> Limpiar
+              </button>
+            )}
+          </div>
+        </div>
+      </BentoCard>
+
+      {/* Tabla listado de cotizaciones */}
       {loading ? (
-        <BentoCard largeRadius className="p-8 text-center text-xs">
+        <BentoCard largeRadius className="p-8 text-center text-sm font-medium">
           <span style={{ color: 'var(--ink-muted)' }}>Cargando cotizaciones...</span>
         </BentoCard>
       ) : filteredQuotes.length === 0 ? (
-        <BentoCard largeRadius className="p-8 text-center text-xs">
-          <span style={{ color: 'var(--ink-muted)' }}>
-            No hay cotizaciones en esta vista. Puede crearlas desde aquí o directamente desde el carrito del Punto de Venta.
-          </span>
+        <BentoCard largeRadius className="space-y-3 p-8 text-center">
+          <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            No hay cotizaciones registradas en esta vista.
+          </p>
+          {canManageQuotes && !creating && (
+            <div>
+              <button type="button" className="btn btn-charge text-sm font-bold" onClick={openNewQuoteEditor}>
+                <Plus size={16} /> Agregar Cotización
+              </button>
+            </div>
+          )}
         </BentoCard>
       ) : (
         <BentoCard largeRadius className="overflow-hidden">
@@ -476,6 +914,7 @@ export function QuotesPage() {
                 <tr className="text-left">
                   <th>Folio</th>
                   <th>Cliente</th>
+                  <th>Artículos</th>
                   <th>Emitida</th>
                   <th>Vigencia</th>
                   <th>Estado</th>
@@ -486,37 +925,62 @@ export function QuotesPage() {
               <tbody>
                 {filteredQuotes.map((q) => {
                   const expired = q.status === 'open' && q.valid_until < today;
+                  const items = itemsByQuoteId.get(q.id) ?? [];
                   return (
                     <tr key={q.id}>
-                      <td className="font-bold tabular-nums">#{String(q.folio).padStart(5, '0')}</td>
-                      <td className="font-medium">{q.customer_name ?? 'Consumidor final'}</td>
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => setViewingQuote(q)}
+                          className="cursor-pointer border-0 bg-transparent p-0 font-bold tabular-nums hover:underline"
+                          style={{ color: 'var(--ink)' }}
+                        >
+                          #{String(q.folio).padStart(5, '0')}
+                        </button>
+                      </td>
+                      <td className="font-semibold">{q.customer_name ?? 'Consumidor final'}</td>
+                      <td className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                        {items.length} ítem(s)
+                      </td>
                       <td className="tabular-nums">{new Date(q.created_at).toLocaleDateString('es-NI')}</td>
                       <td className="tabular-nums">{q.valid_until}</td>
                       <td>
                         <span
-                          className="inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                          className="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold"
                           style={{
                             backgroundColor:
                               q.status === 'converted'
                                 ? 'var(--ok-bg)'
-                                : expired
-                                  ? 'var(--warn-bg)'
-                                  : 'var(--surface-muted)',
+                                : q.status === 'cancelled'
+                                  ? 'var(--danger-bg)'
+                                  : expired
+                                    ? 'var(--warn-bg)'
+                                    : 'var(--surface-muted)',
                             borderColor:
                               q.status === 'converted'
                                 ? 'var(--ok-border)'
-                                : expired
-                                  ? 'var(--warn-border)'
-                                  : 'var(--border)',
+                                : q.status === 'cancelled'
+                                  ? 'var(--danger-border)'
+                                  : expired
+                                    ? 'var(--warn-border)'
+                                    : 'var(--border-strong)',
                             color:
                               q.status === 'converted'
                                 ? 'var(--ok-ink)'
-                                : expired
-                                  ? 'var(--warn-ink)'
-                                  : 'var(--ink)',
+                                : q.status === 'cancelled'
+                                  ? 'var(--danger-ink)'
+                                  : expired
+                                    ? 'var(--warn-ink)'
+                                    : 'var(--ink)',
                           }}
                         >
-                          {q.status === 'converted' ? 'Facturada' : expired ? 'Vencida' : 'Vigente'}
+                          {q.status === 'converted'
+                            ? 'Facturada'
+                            : q.status === 'cancelled'
+                              ? 'Cancelada'
+                              : expired
+                                ? 'Vencida'
+                                : 'Vigente'}
                         </span>
                       </td>
                       <td className="text-right font-bold tabular-nums">{formatMoney(q.total)}</td>
@@ -524,26 +988,54 @@ export function QuotesPage() {
                         <div className="inline-flex flex-wrap justify-end gap-1.5">
                           <button
                             type="button"
-                            className="btn min-h-0 px-2.5 py-1 text-xs"
-                            onClick={() => handleExportPdf(q)}
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                            onClick={() => setViewingQuote(q)}
+                            title="Ver detalle"
                           >
-                            <Download size={13} /> PDF
+                            <Eye size={14} />
                           </button>
                           <button
                             type="button"
-                            className="btn min-h-0 px-2.5 py-1 text-xs"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                            onClick={() => handlePrintQuote(q)}
+                            title="Imprimir cotización"
+                          >
+                            <Printer size={14} /> Imprimir
+                          </button>
+                          <button
+                            type="button"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                            onClick={() => handleExportPdf(q)}
+                          >
+                            <Download size={14} /> PDF
+                          </button>
+                          <button
+                            type="button"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
                             onClick={() => handleShareWhatsApp(q)}
                           >
-                            <MessageCircle size={13} /> WhatsApp
+                            <MessageCircle size={14} /> WhatsApp
                           </button>
                           {q.status === 'open' && (
-                            <button
-                              type="button"
-                              className="btn btn-primary min-h-0 px-2.5 py-1 text-xs"
-                              onClick={() => handleConvertToSale(q)}
-                            >
-                              <ShoppingCart size={13} /> Convertir a venta
-                            </button>
+                            <>
+                              <button
+                                type="button"
+                                className="btn btn-primary min-h-0 px-3 py-1.5 text-xs"
+                                onClick={() => handleConvertToSale(q)}
+                              >
+                                <ShoppingCart size={14} /> Convertir a venta
+                              </button>
+                              {canManageQuotes && (
+                                <button
+                                  type="button"
+                                  className="btn btn-danger min-h-0 px-2.5 py-1.5 text-xs"
+                                  onClick={() => void handleCancelQuote(q)}
+                                  title="Cancelar cotización"
+                                >
+                                  <Ban size={14} />
+                                </button>
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -554,6 +1046,90 @@ export function QuotesPage() {
             </table>
           </div>
         </BentoCard>
+      )}
+
+      {/* Modal de vista detallada de cotización */}
+      {viewingQuote && (
+        <div
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Detalle de cotización"
+        >
+          <div className="modal-panel flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b px-5 py-4" style={{ borderColor: 'var(--divider)' }}>
+              <div>
+                <h2 className="text-lg font-bold">
+                  Cotización #{String(viewingQuote.folio).padStart(5, '0')} · {viewingQuote.customer_name ?? 'Consumidor final'}
+                </h2>
+                <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  Emitida: {new Date(viewingQuote.created_at).toLocaleString('es-NI')} · Vigente hasta: {viewingQuote.valid_until}
+                </p>
+              </div>
+              <button type="button" className="btn min-h-0 p-2" onClick={() => setViewingQuote(null)} aria-label="Cerrar">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-3 overflow-y-auto p-5 text-sm">
+              {viewingQuote.notes && (
+                <div className="rounded-xl border px-3.5 py-2.5 text-xs font-medium" style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}>
+                  <strong>Notas:</strong> {viewingQuote.notes}
+                </div>
+              )}
+
+              <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr className="text-left">
+                      <th>Descripción</th>
+                      <th className="text-right">Cant.</th>
+                      <th className="text-right">P. Unit.</th>
+                      <th className="text-right">IVA</th>
+                      <th className="text-right">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(itemsByQuoteId.get(viewingQuote.id) ?? []).map((it) => (
+                      <tr key={it.id}>
+                        <td className="font-semibold">{it.description}</td>
+                        <td className="text-right tabular-nums">{formatQty(it.quantity)}</td>
+                        <td className="text-right tabular-nums">{formatMoney(it.unit_price)}</td>
+                        <td className="text-right tabular-nums">{formatMoney(it.tax_amount)}</td>
+                        <td className="text-right font-bold tabular-nums">{formatMoney(it.total)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t px-5 py-4 text-sm" style={{ borderColor: 'var(--divider)' }}>
+              <div className="font-bold tabular-nums">Total Cotizado: {formatMoney(viewingQuote.total)}</div>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" className="btn text-xs" onClick={() => handlePrintQuote(viewingQuote)}>
+                  <Printer size={14} /> Imprimir
+                </button>
+                <button type="button" className="btn text-xs" onClick={() => handleExportPdf(viewingQuote)}>
+                  <Download size={14} /> PDF
+                </button>
+                {viewingQuote.status === 'open' && (
+                  <button
+                    type="button"
+                    className="btn btn-primary text-xs"
+                    onClick={() => {
+                      const target = viewingQuote;
+                      setViewingQuote(null);
+                      handleConvertToSale(target);
+                    }}
+                  >
+                    <ShoppingCart size={14} /> Convertir a venta
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </BentoGrid>
   );

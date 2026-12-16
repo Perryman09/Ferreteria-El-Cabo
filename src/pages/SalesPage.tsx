@@ -1,28 +1,70 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Eye, FileCheck2, Printer, Receipt, RotateCcw, Search, Wallet, X } from 'lucide-react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
+  Calendar,
+  Eye,
+  FileCheck2,
+  Filter,
+  History,
+  Plus,
+  PlusCircle,
+  Printer,
+  Receipt,
+  RotateCcw,
+  Search,
+  Wallet,
+  X,
+} from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { DetailDrawer, type DrawerSelection } from '@/components/dashboard/DetailDrawer';
-import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { useApp } from '@/context/AppContext';
 import { breakdownTotal, planChange } from '@/lib/coinChange';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import {
   fetchSaleDocument,
-  fetchSalesHistory,
+  fetchSalesHistoryBundle,
   logClientAuditEvent,
   processSaleReturn,
+  type SalesHistoryBundle,
 } from '@/services/posBackend';
-import type { SaleRow } from '@/types/database';
+import type { PaymentMethod, SaleItemRow, SalePaymentRow, SaleReturnRow } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 
-type SalesFilterTab = 'all' | 'completed' | 'credit' | 'returned';
+type SalesStatusFilter = 'all' | 'completed' | 'partially_returned' | 'returned' | 'voided' | 'credit';
+type PaymentMethodFilter = 'all' | PaymentMethod;
+type RefundMethodFilter = 'all' | 'store_credit' | 'cash' | 'transfer' | 'card' | 'credit_balance';
+
+const PAYMENT_LABELS: Record<PaymentMethod, string> = {
+  cash: 'Efectivo',
+  transfer: 'Transferencia',
+  card: 'Tarjeta',
+  credit: 'Crédito',
+  store_credit: 'Nota crédito',
+};
+
+const REFUND_LABELS: Record<string, string> = {
+  store_credit: 'Nota de crédito',
+  cash: 'Efectivo',
+  transfer: 'Transferencia',
+  card: 'Tarjeta',
+  credit_balance: 'Abono a deuda',
+};
+
+function toLocalDateStr(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 10);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
 
 export function SalesPage() {
   const {
     ctx,
+    customers,
     activeSession,
     drawer,
     selectedRegister,
@@ -35,14 +77,41 @@ export function SalesPage() {
     notify,
   } = useApp();
 
+  const location = useLocation();
   const navigate = useNavigate();
-  const [sales, setSales] = useState<SaleRow[]>([]);
+  const isReturnsView = location.pathname === '/sales/returns';
+
+  const [bundle, setBundle] = useState<SalesHistoryBundle>({
+    sales: [],
+    saleItems: [],
+    salePayments: [],
+    returns: [],
+    returnItems: [],
+  });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
-  const [statusTab, setStatusTab] = useState<SalesFilterTab>('all');
+
+  // Filtros de Historial de Ventas
+  const [searchQuery, setSearchQuery] = useState('');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
+  const [statusFilter, setStatusFilter] = useState<SalesStatusFilter>('all');
+  const [paymentFilter, setPaymentFilter] = useState<PaymentMethodFilter>('all');
+
+  // Filtros de Devoluciones
+  const [returnSearch, setReturnSearch] = useState('');
+  const [returnInvoiceFilter, setReturnInvoiceFilter] = useState('');
+  const [returnDateFrom, setReturnDateFrom] = useState('');
+  const [returnDateTo, setReturnDateTo] = useState('');
+  const [refundFilter, setRefundFilter] = useState<RefundMethodFilter>('all');
+
+  // Selector de venta para iniciar devolución desde /sales/returns
+  const [salePickerOpen, setSalePickerOpen] = useState(false);
+  const [salePickerQuery, setSalePickerQuery] = useState('');
+
   const [drawerSelection, setDrawerSelection] = useState<DrawerSelection>(null);
 
+  // Modal de ejecución de devolución
   const [returnDoc, setReturnDoc] = useState<SaleDocument | null>(null);
   const [returnQtys, setReturnQtys] = useState<Record<number, number>>({});
   const [returnReason, setReturnReason] = useState('');
@@ -53,12 +122,12 @@ export function SalesPage() {
 
   const denominations = useMemo(() => ctx?.denominations ?? [], [ctx]);
 
-  const loadSales = useCallback(async () => {
+  const loadSalesBundle = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const list = await fetchSalesHistory(120);
-      setSales(list);
+      const data = await fetchSalesHistoryBundle(250);
+      setBundle(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -67,33 +136,252 @@ export function SalesPage() {
   }, []);
 
   useEffect(() => {
-    void loadSales();
-  }, [loadSales]);
+    void loadSalesBundle();
+  }, [loadSalesBundle]);
 
-  const filtered = useMemo(() => {
-    const q = filter.trim().toLowerCase();
-    return sales.filter((s) => {
-      if (statusTab === 'completed' && s.status !== 'completed') return false;
-      if (statusTab === 'credit' && s.balance_due <= 0) return false;
-      if (statusTab === 'returned' && s.status === 'completed') return false;
+  const customerMap = useMemo(() => new Map(customers.map((c) => [c.id, c])), [customers]);
+
+  const itemsBySaleId = useMemo(() => {
+    const map = new Map<string, SaleItemRow[]>();
+    for (const item of bundle.saleItems) {
+      const list = map.get(item.sale_id);
+      if (list) list.push(item);
+      else map.set(item.sale_id, [item]);
+    }
+    return map;
+  }, [bundle.saleItems]);
+
+  const saleItemById = useMemo(() => new Map(bundle.saleItems.map((i) => [i.id, i])), [bundle.saleItems]);
+
+  const paymentsBySaleId = useMemo(() => {
+    const map = new Map<string, SalePaymentRow[]>();
+    for (const pay of bundle.salePayments) {
+      const list = map.get(pay.sale_id);
+      if (list) list.push(pay);
+      else map.set(pay.sale_id, [pay]);
+    }
+    return map;
+  }, [bundle.salePayments]);
+
+  const saleById = useMemo(() => new Map(bundle.sales.map((s) => [s.id, s])), [bundle.sales]);
+
+  const filteredSales = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase().replace(/^#/, '');
+    return bundle.sales.filter((s) => {
+      const localDate = toLocalDateStr(s.created_at);
+      if (dateFrom && localDate < dateFrom) return false;
+      if (dateTo && localDate > dateTo) return false;
+
+      if (statusFilter === 'completed' && s.status !== 'completed') return false;
+      if (statusFilter === 'partially_returned' && s.status !== 'partially_returned') return false;
+      if (statusFilter === 'returned' && s.status !== 'returned') return false;
+      if (statusFilter === 'voided' && s.status !== 'voided') return false;
+      if (statusFilter === 'credit' && s.balance_due <= 0) return false;
+
+      const payments = paymentsBySaleId.get(s.id) ?? [];
+      if (paymentFilter !== 'all') {
+        const matchesPayment =
+          payments.some((p) => p.method === paymentFilter) ||
+          (paymentFilter === 'credit' && s.is_credit) ||
+          (paymentFilter === 'cash' && s.cash_received > 0 && payments.length === 0);
+        if (!matchesPayment) return false;
+      }
+
+      if (!q) return true;
+
+      const folioPadded = String(s.folio).padStart(6, '0');
+      if (String(s.folio).includes(q) || folioPadded.includes(q)) return true;
+
+      const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
+      if (cust && (cust.name.toLowerCase().includes(q) || (cust.tax_id ?? '').toLowerCase().includes(q))) {
+        return true;
+      }
+
+      const items = itemsBySaleId.get(s.id) ?? [];
+      if (items.some((it) => it.description.toLowerCase().includes(q) || (it.specs ?? '').toLowerCase().includes(q))) {
+        return true;
+      }
+
+      return (s.notes ?? '').toLowerCase().includes(q);
+    });
+  }, [bundle.sales, searchQuery, dateFrom, dateTo, statusFilter, paymentFilter, paymentsBySaleId, customerMap, itemsBySaleId]);
+
+  // Construcción unificada de registros de devolución
+  const unifiedReturns = useMemo(() => {
+    const returnItemsByReturnId = new Map<string, Array<{ description: string; quantity: number; amount: number }>>();
+    for (const ri of bundle.returnItems) {
+      const sItem = saleItemById.get(ri.sale_item_id);
+      const entry = {
+        description: sItem?.description ?? `Artículo #${ri.sale_item_id}`,
+        quantity: ri.quantity,
+        amount: ri.amount,
+      };
+      const cur = returnItemsByReturnId.get(ri.return_id);
+      if (cur) cur.push(entry);
+      else returnItemsByReturnId.set(ri.return_id, [entry]);
+    }
+
+    const coveredSaleIds = new Set<string>();
+    const rows: Array<{
+      id: string;
+      sale_id: string;
+      folio: number;
+      customer_name: string;
+      created_at: string;
+      reason: string;
+      is_void: boolean;
+      refund_method: SaleReturnRow['refund_method'];
+      amount: number;
+      applied_to_balance: number;
+      items_summary: string;
+    }> = [];
+
+    for (const ret of bundle.returns) {
+      coveredSaleIds.add(ret.sale_id);
+      const sale = saleById.get(ret.sale_id);
+      const cust = sale?.customer_id ? customerMap.get(sale.customer_id) : undefined;
+      const rItems = returnItemsByReturnId.get(ret.id) ?? [];
+      const summary =
+        rItems.length > 0
+          ? rItems.map((x) => `${formatQty(x.quantity)}× ${x.description}`).join(', ')
+          : (itemsBySaleId.get(ret.sale_id) ?? [])
+              .filter((x) => x.returned_quantity > 0)
+              .map((x) => `${formatQty(x.returned_quantity)}× ${x.description}`)
+              .join(', ') || 'Comprobante completo';
+
+      rows.push({
+        id: ret.id,
+        sale_id: ret.sale_id,
+        folio: sale?.folio ?? 0,
+        customer_name: cust?.name ?? 'Consumidor final',
+        created_at: ret.created_at,
+        reason: ret.reason,
+        is_void: ret.is_void,
+        refund_method: ret.refund_method,
+        amount: ret.amount,
+        applied_to_balance: ret.applied_to_balance,
+        items_summary: summary,
+      });
+    }
+
+    // Respaldo para ventas devueltas/anuladas previas sin fila explícita en sale_returns
+    for (const s of bundle.sales) {
+      if (s.status === 'completed' || coveredSaleIds.has(s.id)) continue;
+      const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
+      const sItems = (itemsBySaleId.get(s.id) ?? []).filter((i) => i.returned_quantity > 0);
+      const calcAmt = round2(
+        sItems.reduce((acc, i) => acc + (i.total * i.returned_quantity) / i.quantity, 0) || s.total,
+      );
+      rows.push({
+        id: `legacy-${s.id}`,
+        sale_id: s.id,
+        folio: s.folio,
+        customer_name: cust?.name ?? 'Consumidor final',
+        created_at: s.created_at,
+        reason: s.status === 'voided' ? 'Anulación de factura' : 'Devolución registrada',
+        is_void: s.status === 'voided',
+        refund_method: s.customer_id ? 'store_credit' : 'cash',
+        amount: calcAmt,
+        applied_to_balance: 0,
+        items_summary:
+          sItems.map((x) => `${formatQty(x.returned_quantity)}× ${x.description}`).join(', ') || 'Artículos de la venta',
+      });
+    }
+
+    return rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }, [bundle.returns, bundle.returnItems, bundle.sales, saleItemById, saleById, customerMap, itemsBySaleId]);
+
+  const filteredReturns = useMemo(() => {
+    const q = returnSearch.trim().toLowerCase();
+    const invQ = returnInvoiceFilter.trim().toLowerCase().replace(/^#/, '');
+    return unifiedReturns.filter((r) => {
+      const localDate = toLocalDateStr(r.created_at);
+      if (returnDateFrom && localDate < returnDateFrom) return false;
+      if (returnDateTo && localDate > returnDateTo) return false;
+      if (refundFilter !== 'all' && r.refund_method !== refundFilter) return false;
+
+      const folioPadded = String(r.folio).padStart(6, '0');
+      if (invQ && !String(r.folio).includes(invQ) && !folioPadded.includes(invQ)) return false;
+
       if (!q) return true;
       return (
-        String(s.folio).includes(q) ||
-        s.created_at.toLowerCase().includes(q) ||
-        (s.notes ?? '').toLowerCase().includes(q)
+        String(r.folio).includes(q) ||
+        folioPadded.includes(q) ||
+        r.customer_name.toLowerCase().includes(q) ||
+        r.reason.toLowerCase().includes(q) ||
+        r.items_summary.toLowerCase().includes(q)
       );
     });
-  }, [sales, filter, statusTab]);
+  }, [unifiedReturns, returnSearch, returnInvoiceFilter, returnDateFrom, returnDateTo, refundFilter]);
+
+  const eligibleSalesForReturn = useMemo(() => {
+    const q = salePickerQuery.trim().toLowerCase().replace(/^#/, '');
+    return bundle.sales
+      .filter((s) => s.status !== 'returned' && s.status !== 'voided')
+      .filter((s) => {
+        if (!q) return true;
+        const folioPadded = String(s.folio).padStart(6, '0');
+        const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
+        const items = itemsBySaleId.get(s.id) ?? [];
+        return (
+          String(s.folio).includes(q) ||
+          folioPadded.includes(q) ||
+          (cust?.name.toLowerCase().includes(q) ?? false) ||
+          items.some((i) => i.description.toLowerCase().includes(q))
+        );
+      })
+      .slice(0, 30);
+  }, [bundle.sales, salePickerQuery, customerMap, itemsBySaleId]);
 
   const kpiStats = useMemo(() => {
-    const valid = filtered.filter((s) => s.status !== 'voided');
+    const valid = filteredSales.filter((s) => s.status !== 'voided');
     const billedTotal = valid.reduce((acc, s) => acc + s.total, 0);
-    const completedCount = filtered.filter((s) => s.status === 'completed').length;
+    const completedCount = filteredSales.filter((s) => s.status === 'completed').length;
     const avgTicket = valid.length > 0 ? billedTotal / valid.length : 0;
     const creditPending = valid.reduce((acc, s) => acc + s.balance_due, 0);
-    const returnedOrVoided = filtered.filter((s) => s.status !== 'completed').length;
+    const returnedOrVoided = filteredSales.filter((s) => s.status !== 'completed').length;
     return { billedTotal, completedCount, avgTicket, creditPending, returnedOrVoided };
-  }, [filtered]);
+  }, [filteredSales]);
+
+  const returnKpis = useMemo(() => {
+    const totalAmount = filteredReturns.reduce((acc, r) => acc + r.amount, 0);
+    const totalCount = filteredReturns.length;
+    const voidCount = filteredReturns.filter((r) => r.is_void).length;
+    const creditNoteAmount = filteredReturns
+      .filter((r) => r.refund_method === 'store_credit')
+      .reduce((acc, r) => acc + r.amount, 0);
+    return { totalAmount, totalCount, voidCount, creditNoteAmount };
+  }, [filteredReturns]);
+
+  const applyQuickDatePreset = (preset: 'today' | '7d' | 'month' | 'all') => {
+    const now = new Date();
+    const todayStr = toLocalDateStr(now.toISOString());
+    if (preset === 'all') {
+      if (isReturnsView) {
+        setReturnDateFrom('');
+        setReturnDateTo('');
+      } else {
+        setDateFrom('');
+        setDateTo('');
+      }
+      return;
+    }
+    let startStr = todayStr;
+    if (preset === '7d') {
+      const d = new Date(now);
+      d.setDate(d.getDate() - 6);
+      startStr = toLocalDateStr(d.toISOString());
+    } else if (preset === 'month') {
+      startStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+    }
+    if (isReturnsView) {
+      setReturnDateFrom(startStr);
+      setReturnDateTo(todayStr);
+    } else {
+      setDateFrom(startStr);
+      setDateTo(todayStr);
+    }
+  };
 
   // RF-10: Reimpresión histórica con leyenda COPIA / REIMPRESIÓN sin disparar pulso a CAJA 3.
   const handleReprint = async (saleId: string) => {
@@ -118,6 +406,7 @@ export function SalesPage() {
   const handleOpenReturn = async (saleId: string) => {
     try {
       const doc = await fetchSaleDocument(saleId);
+      setSalePickerOpen(false);
       setReturnDoc(doc);
       const initQtys: Record<number, number> = {};
       for (const item of doc.items) initQtys[item.id] = 0;
@@ -194,9 +483,9 @@ export function SalesPage() {
       });
 
       setReturnDoc(null);
-      await Promise.all([loadSales(), refreshCatalog(), refreshCustomers(), refreshSession()]);
+      await Promise.all([loadSalesBundle(), refreshCatalog(), refreshCustomers(), refreshSession()]);
       notify(
-        `Operación aplicada. Reembolso/nota: ${formatMoney(res.refund)}${res.applied_to_balance > 0 ? ` · Abonado a deuda: ${formatMoney(res.applied_to_balance)}` : ''}`,
+        `Devolución aplicada. Reembolso/nota: ${formatMoney(res.refund)}${res.applied_to_balance > 0 ? ` · Abonado a deuda: ${formatMoney(res.applied_to_balance)}` : ''}`,
         'ok',
       );
     } catch (err) {
@@ -206,117 +495,509 @@ export function SalesPage() {
     }
   };
 
+  const hasActiveSalesFilters =
+    Boolean(searchQuery.trim()) ||
+    Boolean(dateFrom) ||
+    Boolean(dateTo) ||
+    statusFilter !== 'all' ||
+    paymentFilter !== 'all';
+
+  const hasActiveReturnFilters =
+    Boolean(returnSearch.trim()) ||
+    Boolean(returnInvoiceFilter.trim()) ||
+    Boolean(returnDateFrom) ||
+    Boolean(returnDateTo) ||
+    refundFilter !== 'all';
+
   return (
     <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
+      {/* Encabezado contextual según submódulo */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Facturas, Reimpresión y Devoluciones</h1>
-          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Reimpresión térmica 80 mm con leyenda COPIA / REIMPRESIÓN (sin abrir CAJA 3) y notas de crédito
+          <h1 className="text-2xl font-bold tracking-tight">
+            {isReturnsView ? 'Devoluciones y Notas de Crédito' : 'Historial de Ventas'}
+          </h1>
+          <p className="mt-0.5 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+            {isReturnsView
+              ? 'Control de devoluciones parciales o totales vinculadas a facturas, con reingreso inmediato al Kardex'
+              : 'Consulta de facturas emitidas, búsqueda por cliente o producto, reimpresión térmica 80 mm y devoluciones'}
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
-          <PillTabs
-            layoutId="sales-status-tabs"
-            size="sm"
-            value={statusTab}
-            onChange={setStatusTab}
-            options={[
-              { value: 'all', label: 'Todas', count: sales.length },
-              { value: 'completed', label: 'Completadas' },
-              { value: 'credit', label: 'Con saldo crédito' },
-              { value: 'returned', label: 'Devueltas / Anuladas' },
-            ]}
-          />
-          <div className="relative w-56">
-            <Search
-              size={15}
-              className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-              style={{ color: 'var(--ink-subtle)' }}
-            />
-            <input
-              className="field-input pl-9 text-xs"
-              placeholder="Buscar folio o fecha..."
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-          </div>
+          {isReturnsView ? (
+            <>
+              <button type="button" className="btn text-sm" onClick={() => navigate('/sales')}>
+                <History size={16} /> Historial de Ventas
+              </button>
+              {hasPermission('sales.return') && (
+                <button
+                  type="button"
+                  className="btn btn-charge text-sm"
+                  onClick={() => {
+                    setSalePickerQuery('');
+                    setSalePickerOpen(true);
+                  }}
+                >
+                  <Plus size={17} strokeWidth={2.4} /> Registrar Devolución
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button type="button" className="btn text-sm" onClick={() => navigate('/sales/returns')}>
+                <RotateCcw size={16} /> Ver Devoluciones ({unifiedReturns.length})
+              </button>
+              {hasPermission('pos.sell') && (
+                <button type="button" className="btn btn-charge text-sm" onClick={() => navigate('/pos')}>
+                  <PlusCircle size={17} strokeWidth={2.4} /> Agregar Venta
+                </button>
+              )}
+            </>
+          )}
         </div>
       </div>
 
-      {/* Franja ejecutiva Bento de 4 tarjetas */}
-      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-        <BentoCard hero className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs">
-            <span className="font-medium" style={{ color: 'var(--hero-muted)' }}>
-              Facturación neta en vista
-            </span>
-            <Receipt size={15} style={{ color: 'var(--hero-muted)' }} />
+      {/* KPIs contextuales */}
+      {isReturnsView ? (
+        <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          <BentoCard hero className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-semibold" style={{ color: 'var(--hero-muted)' }}>
+                Monto total devuelto en vista
+              </span>
+              <RotateCcw size={16} style={{ color: 'var(--hero-muted)' }} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={returnKpis.totalAmount} format="currency" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--hero-muted)' }}>
+              {returnKpis.totalCount} operación(es) registradas
+            </div>
+          </BentoCard>
+
+          <BentoCard className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              <span>Notas de crédito emitidas</span>
+              <Wallet size={16} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={returnKpis.creditNoteAmount} format="currency" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Saldo a favor aplicable en mostrador
+            </div>
+          </BentoCard>
+
+          <BentoCard className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              <span>Devoluciones parciales / cambios</span>
+              <Receipt size={16} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={Math.max(0, returnKpis.totalCount - returnKpis.voidCount)} format="integer" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Reingreso verificado de existencias
+            </div>
+          </BentoCard>
+
+          <BentoCard className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              <span>Anulaciones completas</span>
+              <FileCheck2 size={16} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={returnKpis.voidCount} format="integer" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Trazabilidad completa en auditoría
+            </div>
+          </BentoCard>
+        </div>
+      ) : (
+        <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+          <BentoCard hero className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-semibold" style={{ color: 'var(--hero-muted)' }}>
+                Facturación neta en vista
+              </span>
+              <Receipt size={16} style={{ color: 'var(--hero-muted)' }} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={kpiStats.billedTotal} format="currency" />
+            </div>
+            <div className="mt-2 text-xs font-medium tabular-nums" style={{ color: 'var(--hero-muted)' }}>
+              Ticket promedio: {formatMoney(kpiStats.avgTicket)}
+            </div>
+          </BentoCard>
+
+          <BentoCard className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              <span>Comprobantes completados</span>
+              <FileCheck2 size={16} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={kpiStats.completedCount} format="integer" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+              De {filteredSales.length} factura(s) filtradas
+            </div>
+          </BentoCard>
+
+          <BentoCard className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              <span>Saldo al crédito pendiente</span>
+              <Wallet size={16} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={kpiStats.creditPending} format="currency" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Cuentas por cobrar vinculadas
+            </div>
+          </BentoCard>
+
+          <BentoCard className="flex flex-col justify-between p-4">
+            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              <span>Devoluciones / Anulaciones</span>
+              <RotateCcw size={16} />
+            </div>
+            <div className="mt-2 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={kpiStats.returnedOrVoided} format="integer" />
+            </div>
+            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Con reingreso automático al Kardex
+            </div>
+          </BentoCard>
+        </div>
+      )}
+
+      {/* Barra de búsqueda y filtros */}
+      {isReturnsView ? (
+        <BentoCard className="space-y-3 p-4">
+          <div className="grid gap-3 md:grid-cols-12">
+            <div className="relative md:col-span-4">
+              <label className="mb-1 block text-xs font-bold">Buscar devolución</label>
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+                  style={{ color: 'var(--ink-subtle)' }}
+                />
+                <input
+                  className="field-input pl-9 text-sm"
+                  placeholder="Cliente, producto devuelto o motivo..."
+                  value={returnSearch}
+                  onChange={(e) => setReturnSearch(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">N° Factura</label>
+              <input
+                className="field-input text-sm tabular-nums"
+                placeholder="Ej. 000012"
+                value={returnInvoiceFilter}
+                onChange={(e) => setReturnInvoiceFilter(e.target.value)}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Desde</label>
+              <input
+                type="date"
+                className="field-input text-sm tabular-nums"
+                value={returnDateFrom}
+                onChange={(e) => setReturnDateFrom(e.target.value)}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Hasta</label>
+              <input
+                type="date"
+                className="field-input text-sm tabular-nums"
+                value={returnDateTo}
+                onChange={(e) => setReturnDateTo(e.target.value)}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Método reembolso</label>
+              <select
+                className="field-input text-sm"
+                value={refundFilter}
+                onChange={(e) => setRefundFilter(e.target.value as RefundMethodFilter)}
+              >
+                <option value="all">Todos</option>
+                <option value="store_credit">Nota de crédito</option>
+                <option value="cash">Efectivo</option>
+                <option value="transfer">Transferencia</option>
+                <option value="card">Tarjeta</option>
+              </select>
+            </div>
           </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            <AnimatedCounter value={kpiStats.billedTotal} format="currency" />
-          </div>
-          <div className="mt-2 text-[11px] tabular-nums" style={{ color: 'var(--hero-muted)' }}>
-            Ticket promedio: {formatMoney(kpiStats.avgTicket)}
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
+                <Calendar size={13} /> Rango rápido:
+              </span>
+              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('today')}>
+                Hoy
+              </button>
+              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('7d')}>
+                Últimos 7 días
+              </button>
+              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('month')}>
+                Este mes
+              </button>
+            </div>
+
+            {hasActiveReturnFilters && (
+              <button
+                type="button"
+                className="btn min-h-0 px-3 py-1 text-xs"
+                onClick={() => {
+                  setReturnSearch('');
+                  setReturnInvoiceFilter('');
+                  setReturnDateFrom('');
+                  setReturnDateTo('');
+                  setRefundFilter('all');
+                }}
+              >
+                <X size={13} /> Limpiar filtros
+              </button>
+            )}
           </div>
         </BentoCard>
+      ) : (
+        <BentoCard className="space-y-3 p-4">
+          <div className="grid gap-3 md:grid-cols-12">
+            <div className="md:col-span-4">
+              <label className="mb-1 block text-xs font-bold">Buscar factura, cliente o producto</label>
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+                  style={{ color: 'var(--ink-subtle)' }}
+                />
+                <input
+                  className="field-input pl-9 text-sm"
+                  placeholder="N° factura (#000123), nombre de cliente o artículo..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+            </div>
 
-        <BentoCard className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
-            <span>Comprobantes completados</span>
-            <FileCheck2 size={15} />
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Fecha desde</label>
+              <input
+                type="date"
+                className="field-input text-sm tabular-nums"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Fecha hasta</label>
+              <input
+                type="date"
+                className="field-input text-sm tabular-nums"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+              />
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Estado</label>
+              <select
+                className="field-input text-sm"
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value as SalesStatusFilter)}
+              >
+                <option value="all">Todos los estados</option>
+                <option value="completed">Completada</option>
+                <option value="partially_returned">Devuelta parcial</option>
+                <option value="returned">Devuelta total</option>
+                <option value="voided">Anulada</option>
+                <option value="credit">Con saldo crédito</option>
+              </select>
+            </div>
+
+            <div className="md:col-span-2">
+              <label className="mb-1 block text-xs font-bold">Método de pago</label>
+              <select
+                className="field-input text-sm"
+                value={paymentFilter}
+                onChange={(e) => setPaymentFilter(e.target.value as PaymentMethodFilter)}
+              >
+                <option value="all">Todos los métodos</option>
+                <option value="cash">Efectivo</option>
+                <option value="transfer">Transferencia</option>
+                <option value="card">Tarjeta</option>
+                <option value="credit">Crédito</option>
+                <option value="store_credit">Nota de crédito</option>
+              </select>
+            </div>
           </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            <AnimatedCounter value={kpiStats.completedCount} format="integer" />
-          </div>
-          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            De {filtered.length} comprobante(s) filtrados
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
+                <Filter size={13} /> Rango rápido:
+              </span>
+              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('today')}>
+                Hoy
+              </button>
+              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('7d')}>
+                Últimos 7 días
+              </button>
+              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('month')}>
+                Este mes
+              </button>
+            </div>
+
+            {hasActiveSalesFilters && (
+              <button
+                type="button"
+                className="btn min-h-0 px-3 py-1 text-xs"
+                onClick={() => {
+                  setSearchQuery('');
+                  setDateFrom('');
+                  setDateTo('');
+                  setStatusFilter('all');
+                  setPaymentFilter('all');
+                }}
+              >
+                <X size={13} /> Limpiar filtros
+              </button>
+            )}
           </div>
         </BentoCard>
+      )}
 
-        <BentoCard className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
-            <span>Saldo al crédito pendiente</span>
-            <Wallet size={15} />
-          </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            <AnimatedCounter value={kpiStats.creditPending} format="currency" />
-          </div>
-          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            Vinculado a cuentas de contratistas
-          </div>
-        </BentoCard>
-
-        <BentoCard className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
-            <span>Devoluciones / Anulaciones</span>
-            <RotateCcw size={15} />
-          </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            <AnimatedCounter value={kpiStats.returnedOrVoided} format="integer" />
-          </div>
-          <div className="mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            Con reingreso automático al Kardex
-          </div>
-        </BentoCard>
-      </div>
-
+      {/* Tabla principal según submódulo */}
       {loading ? (
-        <BentoCard largeRadius className="p-8 text-center text-xs">
-          <span style={{ color: 'var(--ink-muted)' }}>Cargando historial de comprobantes emitidos...</span>
+        <BentoCard largeRadius className="p-8 text-center text-sm font-medium">
+          <span style={{ color: 'var(--ink-muted)' }}>Cargando registros operativos...</span>
         </BentoCard>
       ) : error ? (
         <div
-          className="rounded-2xl border p-4 text-xs font-medium"
+          className="rounded-2xl border p-4 text-sm font-semibold"
           style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }}
           role="alert"
         >
-          No se pudo cargar el historial: {error}
+          No se pudo cargar la información: {error}
         </div>
-      ) : filtered.length === 0 ? (
-        <BentoCard largeRadius className="p-8 text-center text-xs">
+      ) : isReturnsView ? (
+        filteredReturns.length === 0 ? (
+          <BentoCard largeRadius className="space-y-3 p-8 text-center">
+            <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              No hay devoluciones que coincidan con los filtros seleccionados.
+            </p>
+            {hasPermission('sales.return') && (
+              <div>
+                <button
+                  type="button"
+                  className="btn btn-primary text-sm"
+                  onClick={() => {
+                    setSalePickerQuery('');
+                    setSalePickerOpen(true);
+                  }}
+                >
+                  <Plus size={16} /> Registrar Devolución vinculada a venta
+                </button>
+              </div>
+            )}
+          </BentoCard>
+        ) : (
+          <BentoCard largeRadius className="overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="data-table">
+                <thead>
+                  <tr className="text-left">
+                    <th>Factura</th>
+                    <th>Fecha</th>
+                    <th>Cliente</th>
+                    <th>Artículos devueltos</th>
+                    <th>Motivo</th>
+                    <th>Tipo / Reembolso</th>
+                    <th className="text-right">Monto</th>
+                    <th className="text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filteredReturns.map((r) => (
+                    <tr key={r.id}>
+                      <td>
+                        <button
+                          type="button"
+                          onClick={() => void handlePreviewDrawer(r.sale_id)}
+                          className="cursor-pointer border-0 bg-transparent p-0 font-bold tabular-nums hover:underline"
+                          style={{ color: 'var(--ink)' }}
+                        >
+                          #{String(r.folio).padStart(6, '0')}
+                        </button>
+                      </td>
+                      <td className="tabular-nums">{new Date(r.created_at).toLocaleString('es-NI')}</td>
+                      <td className="font-semibold">{r.customer_name}</td>
+                      <td className="max-w-xs truncate font-medium" title={r.items_summary}>
+                        {r.items_summary}
+                      </td>
+                      <td className="max-w-xs truncate" title={r.reason}>
+                        {r.reason}
+                      </td>
+                      <td>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                            style={{
+                              backgroundColor: r.is_void ? 'var(--danger-bg)' : 'var(--warn-bg)',
+                              borderColor: r.is_void ? 'var(--danger-border)' : 'var(--warn-border)',
+                              color: r.is_void ? 'var(--danger-ink)' : 'var(--warn-ink)',
+                            }}
+                          >
+                            {r.is_void ? 'Anulación' : 'Devolución'}
+                          </span>
+                          <span className="status-pill">{REFUND_LABELS[r.refund_method] ?? r.refund_method}</span>
+                        </div>
+                      </td>
+                      <td className="text-right font-bold tabular-nums">{formatMoney(r.amount)}</td>
+                      <td className="text-right">
+                        <div className="inline-flex gap-1.5">
+                          <button
+                            type="button"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                            onClick={() => void handlePreviewDrawer(r.sale_id)}
+                            title="Ver factura original"
+                          >
+                            <Eye size={14} /> Ver venta
+                          </button>
+                          <button
+                            type="button"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                            onClick={() => void handleReprint(r.sale_id)}
+                          >
+                            <Printer size={14} /> Copia 80 mm
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </BentoCard>
+        )
+      ) : filteredSales.length === 0 ? (
+        <BentoCard largeRadius className="p-8 text-center text-sm font-medium">
           <span style={{ color: 'var(--ink-muted)' }}>
-            No hay facturas que coincidan con el filtro. Emita una venta en el Punto de Venta para consultarla aquí.
+            No hay facturas que coincidan con la búsqueda o filtros seleccionados.
           </span>
         </BentoCard>
       ) : (
@@ -325,20 +1006,32 @@ export function SalesPage() {
             <table className="data-table">
               <thead>
                 <tr className="text-left">
-                  <th>Folio</th>
+                  <th>Factura</th>
                   <th>Fecha y hora</th>
+                  <th>Cliente</th>
+                  <th>Artículos</th>
+                  <th>Pago</th>
                   <th>Estado</th>
-                  <th className="text-right">Subtotal</th>
-                  <th className="text-right">IVA</th>
                   <th className="text-right">Total</th>
                   <th className="text-right">Saldo crédito</th>
                   <th className="text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                {filtered.map((s) => {
+                {filteredSales.map((s) => {
                   const isOk = s.status === 'completed';
                   const isVoided = s.status === 'voided' || s.status === 'returned';
+                  const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
+                  const sItems = itemsBySaleId.get(s.id) ?? [];
+                  const sPayments = paymentsBySaleId.get(s.id) ?? [];
+                  const methodsUsed = [...new Set(sPayments.map((p) => p.method))];
+                  const itemsPreview =
+                    sItems.length === 0
+                      ? '-'
+                      : sItems.length === 1
+                        ? `${formatQty(sItems[0].quantity)}× ${sItems[0].description}`
+                        : `${formatQty(sItems[0].quantity)}× ${sItems[0].description} (+${sItems.length - 1} más)`;
+
                   return (
                     <tr key={s.id}>
                       <td>
@@ -353,9 +1046,26 @@ export function SalesPage() {
                         {s.offline && <span className="status-pill ml-1.5">Offline</span>}
                       </td>
                       <td className="tabular-nums">{new Date(s.created_at).toLocaleString('es-NI')}</td>
+                      <td className="font-semibold">{cust?.name ?? 'Consumidor final'}</td>
+                      <td className="max-w-[240px] truncate text-xs font-medium" title={sItems.map((i) => i.description).join(', ')}>
+                        {itemsPreview}
+                      </td>
+                      <td>
+                        <div className="flex flex-wrap gap-1">
+                          {methodsUsed.length > 0 ? (
+                            methodsUsed.map((m) => (
+                              <span key={m} className="status-pill">
+                                {PAYMENT_LABELS[m] ?? m}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="status-pill">{s.is_credit ? 'Crédito' : 'Efectivo'}</span>
+                          )}
+                        </div>
+                      </td>
                       <td>
                         <span
-                          className="inline-flex rounded-full border px-2 py-0.5 text-[11px] font-semibold"
+                          className="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold"
                           style={{
                             backgroundColor: isOk
                               ? 'var(--ok-bg)'
@@ -383,11 +1093,9 @@ export function SalesPage() {
                                 : 'Anulada'}
                         </span>
                       </td>
-                      <td className="text-right tabular-nums">{formatMoney(s.subtotal - s.discount_total)}</td>
-                      <td className="text-right tabular-nums">{formatMoney(s.tax_total)}</td>
                       <td className="text-right font-bold tabular-nums">{formatMoney(s.total)}</td>
                       <td
-                        className="text-right font-medium tabular-nums"
+                        className="text-right font-semibold tabular-nums"
                         style={{ color: s.balance_due > 0 ? 'var(--warn-ink)' : 'var(--ink-muted)' }}
                       >
                         {s.balance_due > 0 ? formatMoney(s.balance_due) : '-'}
@@ -396,26 +1104,26 @@ export function SalesPage() {
                         <div className="inline-flex gap-1.5">
                           <button
                             type="button"
-                            className="btn min-h-0 px-2 py-1 text-xs"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
                             onClick={() => void handlePreviewDrawer(s.id)}
                             title="Vista previa del ticket"
                           >
-                            <Eye size={13} />
+                            <Eye size={14} />
                           </button>
                           <button
                             type="button"
-                            className="btn min-h-0 px-2.5 py-1 text-xs"
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
                             onClick={() => void handleReprint(s.id)}
                           >
-                            <Printer size={13} /> Copia 80 mm
+                            <Printer size={14} /> Copia 80 mm
                           </button>
                           {hasPermission('sales.return') && s.status !== 'returned' && s.status !== 'voided' && (
                             <button
                               type="button"
-                              className="btn min-h-0 px-2.5 py-1 text-xs"
+                              className="btn min-h-0 px-2.5 py-1.5 text-xs"
                               onClick={() => void handleOpenReturn(s.id)}
                             >
-                              <RotateCcw size={13} /> Devolución
+                              <RotateCcw size={14} /> Devolución
                             </button>
                           )}
                         </div>
@@ -427,6 +1135,89 @@ export function SalesPage() {
             </table>
           </div>
         </BentoCard>
+      )}
+
+      {/* Modal selector de venta para iniciar devolución desde la vista de Devoluciones */}
+      {salePickerOpen && (
+        <div
+          className="modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Seleccionar factura para devolución"
+        >
+          <div className="modal-panel flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden">
+            <div className="flex items-center justify-between border-b px-5 py-4" style={{ borderColor: 'var(--divider)' }}>
+              <div>
+                <h2 className="text-lg font-bold">Seleccionar Factura para Devolución</h2>
+                <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  Busque la venta por número de factura, nombre del cliente o producto vendido
+                </p>
+              </div>
+              <button type="button" className="btn min-h-0 p-2" onClick={() => setSalePickerOpen(false)} aria-label="Cerrar">
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-3 overflow-y-auto p-5">
+              <div className="relative">
+                <Search
+                  size={16}
+                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
+                  style={{ color: 'var(--ink-subtle)' }}
+                />
+                <input
+                  autoFocus
+                  className="field-input pl-9 text-sm"
+                  placeholder="Escriba N° de factura (#000015), cliente o artículo..."
+                  value={salePickerQuery}
+                  onChange={(e) => setSalePickerQuery(e.target.value)}
+                />
+              </div>
+
+              {eligibleSalesForReturn.length === 0 ? (
+                <div className="rounded-xl border p-6 text-center text-sm font-medium" style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}>
+                  No se encontraron ventas elegibles para devolución con ese criterio.
+                </div>
+              ) : (
+                <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+                  <table className="data-table">
+                    <thead>
+                      <tr className="text-left">
+                        <th>Factura</th>
+                        <th>Fecha</th>
+                        <th>Cliente</th>
+                        <th className="text-right">Total</th>
+                        <th className="text-right">Acción</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {eligibleSalesForReturn.map((s) => {
+                        const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
+                        return (
+                          <tr key={s.id}>
+                            <td className="font-bold tabular-nums">#{String(s.folio).padStart(6, '0')}</td>
+                            <td className="tabular-nums">{new Date(s.created_at).toLocaleString('es-NI')}</td>
+                            <td className="font-semibold">{cust?.name ?? 'Consumidor final'}</td>
+                            <td className="text-right font-bold tabular-nums">{formatMoney(s.total)}</td>
+                            <td className="text-right">
+                              <button
+                                type="button"
+                                className="btn btn-primary min-h-0 px-3 py-1.5 text-xs"
+                                onClick={() => void handleOpenReturn(s.id)}
+                              >
+                                <RotateCcw size={13} /> Seleccionar
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Modal de devolución parcial/total, nota de crédito o anulación (RF-09) */}
@@ -441,13 +1232,13 @@ export function SalesPage() {
             onSubmit={handleSubmitReturn}
             className="modal-panel flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden"
           >
-            <div className="flex items-center justify-between border-b px-5 py-3.5" style={{ borderColor: 'var(--divider)' }}>
+            <div className="flex items-center justify-between border-b px-5 py-4" style={{ borderColor: 'var(--divider)' }}>
               <div>
-                <h2 className="text-base font-semibold">
+                <h2 className="text-lg font-bold">
                   Devolución / Nota de crédito · Factura #{String(returnDoc.sale.folio).padStart(6, '0')}
                 </h2>
-                <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                  Reingresa existencias al Kardex y registra saldo a favor o reembolso
+                <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  Cliente: {returnDoc.customer?.name ?? 'Consumidor final'} · Reingresa existencias al Kardex automáticamente
                 </p>
               </div>
               <button type="button" className="btn min-h-0 p-2" onClick={() => setReturnDoc(null)} aria-label="Cerrar">
@@ -455,7 +1246,7 @@ export function SalesPage() {
               </button>
             </div>
 
-            <div className="flex-1 space-y-3.5 overflow-y-auto p-5 text-xs">
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm">
               {hasPermission('sales.void') && (
                 <label className="flex cursor-pointer items-center gap-2 font-semibold">
                   <input type="checkbox" checked={isVoid} onChange={(e) => setIsVoid(e.target.checked)} />
@@ -487,8 +1278,8 @@ export function SalesPage() {
                                 max={available}
                                 step="0.001"
                                 disabled={available <= 0}
-                                className="h-8 w-24 rounded-lg border px-2 text-right font-semibold tabular-nums"
-                                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+                                className="h-9 w-28 rounded-lg border px-2.5 text-right text-sm font-bold tabular-nums"
+                                style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
                                 value={returnQtys[it.id] ?? 0}
                                 onChange={(e) =>
                                   setReturnQtys({
@@ -508,19 +1299,19 @@ export function SalesPage() {
 
               <div className="grid gap-3 sm:grid-cols-2">
                 <div>
-                  <label className="mb-1 block font-semibold">Motivo obligatorio *</label>
+                  <label className="mb-1 block text-xs font-bold">Motivo obligatorio *</label>
                   <input
                     required
-                    className="field-input text-xs"
+                    className="field-input text-sm"
                     value={returnReason}
                     onChange={(e) => setReturnReason(e.target.value)}
                     placeholder="Ej. Cambio de medida dentro de los 15 días"
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-semibold">Destino del saldo ({formatMoney(returnTotal)})</label>
+                  <label className="mb-1 block text-xs font-bold">Destino del saldo ({formatMoney(returnTotal)})</label>
                   <select
-                    className="field-input text-xs"
+                    className="field-input text-sm"
                     value={refundMethod}
                     onChange={(e) => setRefundMethod(e.target.value as typeof refundMethod)}
                   >
@@ -535,10 +1326,10 @@ export function SalesPage() {
               </div>
 
               {refundMethod === 'cash' && cashRefundNeeded > 0 && (
-                <div className="space-y-2 rounded-xl border p-3" style={{ borderColor: 'var(--divider)' }}>
-                  <div className="flex items-center justify-between">
-                    <span className="font-semibold">Piezas que salen de gaveta ({formatMoney(cashRefundNeeded)})</span>
-                    <button type="button" className="font-semibold underline" onClick={autoFillRefundCoins}>
+                <div className="space-y-2 rounded-xl border p-3.5" style={{ borderColor: 'var(--divider)' }}>
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-bold">Piezas que salen de gaveta ({formatMoney(cashRefundNeeded)})</span>
+                    <button type="button" className="font-bold underline" onClick={autoFillRefundCoins}>
                       Calcular óptimo de gaveta
                     </button>
                   </div>
@@ -553,13 +1344,13 @@ export function SalesPage() {
               )}
             </div>
 
-            <div className="flex items-center justify-between border-t px-5 py-3.5 text-xs" style={{ borderColor: 'var(--divider)' }}>
+            <div className="flex items-center justify-between border-t px-5 py-4 text-sm" style={{ borderColor: 'var(--divider)' }}>
               <span className="font-bold tabular-nums">Total devolución: {formatMoney(returnTotal)}</span>
               <div className="flex gap-2">
-                <button type="button" className="btn text-xs" onClick={() => setReturnDoc(null)}>
+                <button type="button" className="btn text-sm" onClick={() => setReturnDoc(null)}>
                   Cancelar
                 </button>
-                <button type="submit" disabled={submitting || returnTotal <= 0} className="btn btn-primary text-xs">
+                <button type="submit" disabled={submitting || returnTotal <= 0} className="btn btn-primary text-sm">
                   {submitting ? 'Procesando...' : 'Aplicar devolución'}
                 </button>
               </div>

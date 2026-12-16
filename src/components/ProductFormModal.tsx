@@ -14,6 +14,8 @@ interface ProductFormModalProps {
   canEditCost: boolean;
   editProduct?: ProductRow | null;
   prefillTerm?: string;
+  /** 'modal' (por defecto, usado por POS/Compras) o 'page' (vista completa dentro del área principal). */
+  variant?: 'modal' | 'page';
   onClose: () => void;
   onSaved: (product: ProductRow) => void;
   onCatalogRefresh: () => Promise<void>;
@@ -29,6 +31,7 @@ export function ProductFormModal({
   canEditCost,
   editProduct,
   prefillTerm = '',
+  variant = 'modal',
   onClose,
   onSaved,
   onCatalogRefresh,
@@ -48,6 +51,8 @@ export function ProductFormModal({
 
   const [cost, setCost] = useState<number>(0);
   const [price, setPrice] = useState<number>(0);
+  const [price2, setPrice2] = useState<number>(0);
+  const [price3, setPrice3] = useState<number>(0);
   const [marginInput, setMarginInput] = useState<string>('0');
   const [isTaxable, setIsTaxable] = useState(true);
   const [taxRate, setTaxRate] = useState<number>(defaultTaxRate);
@@ -97,6 +102,8 @@ export function ProductFormModal({
       setSupplierId(editProduct.preferred_supplier_id ?? '');
       setCost(editProduct.cost);
       setPrice(editProduct.price);
+      setPrice2(editProduct.price2 ?? 0);
+      setPrice3(editProduct.price3 ?? 0);
       const snap = computeMarginFromPrice(editProduct.cost, editProduct.price, editProduct.is_taxable, editProduct.tax_rate);
       setMarginInput(String(snap.marginPct));
       setIsTaxable(editProduct.is_taxable);
@@ -150,6 +157,8 @@ export function ProductFormModal({
       setSupplierId('');
       setCost(0);
       setPrice(0);
+      setPrice2(0);
+      setPrice3(0);
       setMarginInput('30');
       setIsTaxable(true);
       setTaxRate(defaultTaxRate);
@@ -172,13 +181,13 @@ export function ProductFormModal({
   }, [open, editProduct, prefillTerm, looksLikeBarcode, catalog, defaultTaxRate]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || variant === 'page') return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  }, [open, onClose, variant]);
 
   const filteredSubcategories = useMemo(
     () => catalog.subcategories.filter((s) => s.category_id === categoryId),
@@ -271,6 +280,8 @@ export function ProductFormModal({
         base_unit_id: baseUnitId || null,
         cost: effectiveCost,
         price,
+        price2,
+        price3,
         is_taxable: isTaxable,
         tax_rate: isTaxable ? taxRate : 0,
         min_margin_pct: minMarginPct,
@@ -309,29 +320,40 @@ export function ProductFormModal({
     }
   };
 
+  const isPage = variant === 'page';
+  const wrapperProps = isPage
+    ? { className: 'no-print w-full' }
+    : {
+        className: 'no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-3',
+        role: 'dialog' as const,
+        'aria-modal': true as const,
+        'aria-label': editProduct ? 'Editar producto' : 'Registrar producto',
+      };
+
   return (
-    <div
-      className="no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-3"
-      role="dialog"
-      aria-modal="true"
-      aria-label={editProduct ? 'Editar producto' : 'Registrar producto'}
-    >
+    <div {...wrapperProps}>
       <form
         onSubmit={handleSubmit}
-        className="modal-panel flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden"
+        className={
+          isPage
+            ? 'modal-panel flex w-full flex-col'
+            : 'modal-panel flex max-h-[94vh] w-full max-w-4xl flex-col overflow-hidden'
+        }
       >
         <div
           className="flex items-center justify-between border-b px-4 py-3"
           style={{ borderColor: 'var(--divider)' }}
         >
           <div>
-            <h2 className="text-base font-bold">{editProduct ? `Editar: ${editProduct.name}` : 'Nuevo producto ferretero'}</h2>
+            <h2 className="text-lg font-bold">
+              {editProduct ? `Editar: ${editProduct.name}` : isPage ? 'Agregar Nuevo Producto' : 'Nuevo producto ferretero'}
+            </h2>
             <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
               Taxonomía en línea, margen reactivo, presentaciones, alias y combos
             </p>
           </div>
           <button type="button" className="btn" onClick={onClose} aria-label="Cerrar formulario">
-            <X size={16} />
+            <X size={16} /> {isPage ? 'Volver al listado' : null}
           </button>
         </div>
 
@@ -348,7 +370,7 @@ export function ProductFormModal({
 
           <div className="grid gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold">Nombre comercial *</label>
+              <label className="mb-1 block text-sm font-semibold">Nombre comercial *</label>
               <input
                 required
                 className="field-input"
@@ -358,7 +380,7 @@ export function ProductFormModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Especificación técnica</label>
+              <label className="mb-1 block text-sm font-semibold">Especificación técnica</label>
               <input
                 className="field-input"
                 value={specs}
@@ -367,7 +389,7 @@ export function ProductFormModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Código de barras (EAN/UPC/128)</label>
+              <label className="mb-1 block text-sm font-semibold">Código de barras (EAN/UPC/128)</label>
               <input
                 className="field-input"
                 data-barcode-passthrough="true"
@@ -377,7 +399,7 @@ export function ProductFormModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">SKU interno</label>
+              <label className="mb-1 block text-sm font-semibold">SKU interno</label>
               <input
                 className="field-input"
                 value={sku}
@@ -386,12 +408,21 @@ export function ProductFormModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Sinónimos / jerga (separados por coma)</label>
+              <label className="mb-1 block text-sm font-semibold">Sinónimos / jerga (separados por coma)</label>
               <input
                 className="field-input"
                 value={aliasesText}
                 onChange={(e) => setAliasesText(e.target.value)}
                 placeholder="teflón, cinta sellarosca, playo"
+              />
+            </div>
+            <div className="sm:col-span-3">
+              <label className="mb-1 block text-sm font-semibold">Descripción del producto</label>
+              <textarea
+                className="field-input min-h-[72px]"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Detalle, usos, características adicionales"
               />
             </div>
           </div>
@@ -518,7 +549,7 @@ export function ProductFormModal({
                 style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
               >
                 <div className="min-w-[180px] flex-1">
-                  <label className="mb-1 block text-xs font-semibold">
+                  <label className="mb-1 block text-sm font-semibold">
                     Nuevo registro ({inlineKind === 'brand' ? 'Marca' : inlineKind === 'category' ? 'Categoría' : inlineKind === 'subcategory' ? 'Subcategoría' : 'Unidad'})
                   </label>
                   <input
@@ -531,7 +562,7 @@ export function ProductFormModal({
                 {inlineKind === 'unit' && (
                   <>
                     <div className="w-24">
-                      <label className="mb-1 block text-xs font-semibold">Abrev.</label>
+                      <label className="mb-1 block text-sm font-semibold">Abrev.</label>
                       <input
                         className="field-input"
                         value={inlineAbbr}
@@ -584,7 +615,7 @@ export function ProductFormModal({
 
             <div className="grid gap-3 sm:grid-cols-5">
               <div>
-                <label className="mb-1 block text-xs font-semibold">Costo base (C$)</label>
+                <label className="mb-1 block text-sm font-semibold">Costo base (C$)</label>
                 <input
                   type="number"
                   min={0}
@@ -596,7 +627,7 @@ export function ProductFormModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Margen s/venta (%)</label>
+                <label className="mb-1 block text-sm font-semibold">Margen s/venta (%)</label>
                 <input
                   type="number"
                   step="0.01"
@@ -606,7 +637,7 @@ export function ProductFormModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Precio sin IVA (C$) *</label>
+                <label className="mb-1 block text-sm font-semibold">Precio 1 sin IVA (C$) *</label>
                 <input
                   required
                   type="number"
@@ -618,7 +649,7 @@ export function ProductFormModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Precio final público (C$)</label>
+                <label className="mb-1 block text-sm font-semibold">Precio 1 final con IVA (C$)</label>
                 <input
                   type="number"
                   min={0}
@@ -642,11 +673,42 @@ export function ProductFormModal({
             </div>
           </div>
 
+          <div className="grid gap-3 sm:grid-cols-4">
+            <div>
+              <label className="mb-1 block text-sm font-semibold">Precio 2 sin IVA (C$)</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                className="field-input"
+                value={price2}
+                onChange={(e) => setPrice2(Number(e.target.value))}
+              />
+              <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Con IVA: {formatMoney(computeMarginFromPrice(effectiveCost, price2, isTaxable, taxRate).finalPrice)}
+              </p>
+            </div>
+            <div>
+              <label className="mb-1 block text-sm font-semibold">Precio 3 sin IVA (C$)</label>
+              <input
+                type="number"
+                min={0}
+                step="0.01"
+                className="field-input"
+                value={price3}
+                onChange={(e) => setPrice3(Number(e.target.value))}
+              />
+              <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Con IVA: {formatMoney(computeMarginFromPrice(effectiveCost, price3, isTaxable, taxRate).finalPrice)}
+              </p>
+            </div>
+          </div>
+
           {!isKit && (
             <div className="grid gap-3 sm:grid-cols-7">
               {!editProduct && (
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">Stock inicial</label>
+                  <label className="mb-1 block text-sm font-semibold">Stock inicial</label>
                   <input
                     type="number"
                     step="0.001"
@@ -657,7 +719,7 @@ export function ProductFormModal({
                 </div>
               )}
               <div>
-                <label className="mb-1 block text-xs font-semibold">Stock mínimo</label>
+                <label className="mb-1 block text-sm font-semibold">Stock mínimo</label>
                 <input
                   type="number"
                   min={0}
@@ -668,7 +730,7 @@ export function ProductFormModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Cant. reorden</label>
+                <label className="mb-1 block text-sm font-semibold">Cant. reorden</label>
                 <input
                   type="number"
                   min={0}
@@ -679,19 +741,19 @@ export function ProductFormModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Pasillo</label>
+                <label className="mb-1 block text-sm font-semibold">Pasillo</label>
                 <input className="field-input" value={aisle} onChange={(e) => setAisle(e.target.value)} placeholder="P1" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Estante</label>
+                <label className="mb-1 block text-sm font-semibold">Estante</label>
                 <input className="field-input" value={shelf} onChange={(e) => setShelf(e.target.value)} placeholder="E2" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Gaveta</label>
+                <label className="mb-1 block text-sm font-semibold">Gaveta</label>
                 <input className="field-input" value={bin} onChange={(e) => setBin(e.target.value)} placeholder="G4" />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Proveedor habitual</label>
+                <label className="mb-1 block text-sm font-semibold">Proveedor habitual</label>
                 <select className="field-input" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
                   <option value="">Ninguno</option>
                   {catalog.suppliers.map((s) => (

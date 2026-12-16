@@ -15,6 +15,8 @@ function makeProduct(partial: Partial<ProductRow> & { id: string; name: string }
     base_unit_id: null,
     cost: 10,
     price: 20,
+    price2: 0,
+    price3: 0,
     is_taxable: true,
     tax_rate: 15,
     min_margin_pct: 20,

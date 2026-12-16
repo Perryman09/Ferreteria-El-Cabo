@@ -176,7 +176,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light',
   );
   const [notices, setNotices] = useState<ToastNotice[]>([]);
-  const [directPosScan, setDirectPosScan] = useState(false);
+  const [directPosScan, setDirectPosScan] = useState(true);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;

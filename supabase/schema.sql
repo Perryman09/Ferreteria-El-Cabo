@@ -1480,6 +1480,7 @@ declare
   v_qty numeric; v_factor numeric; v_base_qty numeric; v_unit_cost numeric; v_base_cost numeric; v_new_cost numeric;
   v_line numeric; v_subtotal numeric := 0; v_margin numeric;
   v_method text := coalesce(p_payload->>'cost_method', 'average');
+  v_update_cost boolean := coalesce((p_payload->>'update_cost')::boolean, true);
   v_warnings jsonb := '[]'::jsonb;
 begin
   if jsonb_array_length(coalesce(p_payload->'items', '[]'::jsonb)) = 0 then raise exception 'La compra no tiene artículos'; end if;
@@ -1507,7 +1508,9 @@ begin
     v_base_cost := round(v_unit_cost / v_factor, 4);
     v_line := round(v_qty * v_unit_cost, 2);
 
-    if v_method = 'last' or greatest(v_product.stock, 0) + v_base_qty = 0 then
+    if not v_update_cost then
+      v_new_cost := v_product.cost;
+    elsif v_method = 'last' or greatest(v_product.stock, 0) + v_base_qty = 0 then
       v_new_cost := v_base_cost;
     else
       v_new_cost := round((greatest(v_product.stock, 0) * v_product.cost + v_base_qty * v_base_cost)
@@ -1519,7 +1522,9 @@ begin
     values (v_purchase.id, v_product.id, coalesce(nullif(v_item->>'unit_name', ''), 'Unidad'), v_qty, v_factor, v_base_qty,
             v_unit_cost, v_base_cost, v_line, v_product.cost, v_new_cost);
 
-    update public.products set cost = v_new_cost where id = v_product.id;
+    if v_update_cost then
+      update public.products set cost = v_new_cost where id = v_product.id;
+    end if;
     perform public.move_stock(v_product.id, v_base_qty, 'purchase', 'purchase', v_purchase.id,
       coalesce(p_payload->>'invoice_number', '') || ' ' || v_qty || ' ' || coalesce(v_item->>'unit_name', '') || ' x' || v_factor,
       false);
@@ -2025,3 +2030,254 @@ insert into public.role_permissions (role, permission) values
   ('admin', 'purchases.manage'), ('admin', 'customers.manage'), ('admin', 'customers.credit'), ('admin', 'quotes.manage'),
   ('admin', 'reports.view'), ('admin', 'audit.view'), ('admin', 'users.manage'), ('admin', 'settings.manage')
 on conflict do nothing;
+
+-- =====================================================================
+-- Módulo 2 · Catálogo: descripción/estado de Marca y Categoría, Precios 2 y 3, eliminación segura
+-- (re-ejecutable)
+-- =====================================================================
+alter table public.brands add column if not exists description text;
+alter table public.brands add column if not exists active boolean not null default true;
+alter table public.categories add column if not exists description text;
+alter table public.categories add column if not exists active boolean not null default true;
+alter table public.products add column if not exists price2 numeric(14,2) not null default 0 check (price2 >= 0);
+alter table public.products add column if not exists price3 numeric(14,2) not null default 0 check (price3 >= 0);
+
+-- Elimina el producto si no tiene historial; si lo tiene (ventas, compras, kardex, conteos o kits)
+-- lo desactiva para conservar la trazabilidad. Devuelve 'deleted' o 'deactivated'.
+create or replace function public.delete_product(p_product_id uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  v_profile public.profiles := public.require_permission('catalog.edit');
+  v_name text;
+  v_history boolean;
+begin
+  select name into v_name from public.products where id = p_product_id and branch_id = v_profile.branch_id;
+  if v_name is null then raise exception 'Producto no encontrado'; end if;
+
+  v_history := exists (select 1 from public.sale_items where product_id = p_product_id)
+    or exists (select 1 from public.purchase_items where product_id = p_product_id)
+    or exists (select 1 from public.kardex_movements where product_id = p_product_id)
+    or exists (select 1 from public.inventory_count_items where product_id = p_product_id)
+    or exists (select 1 from public.product_kit_items where component_id = p_product_id);
+
+  if v_history then
+    update public.products set active = false where id = p_product_id;
+    perform public.write_audit('product.deactivate', 'products', p_product_id::text,
+      jsonb_build_object('name', v_name, 'reason', 'tiene historial'), null);
+    return 'deactivated';
+  end if;
+
+  delete from public.products where id = p_product_id;
+  perform public.write_audit('product.delete', 'products', p_product_id::text, jsonb_build_object('name', v_name), null);
+  return 'deleted';
+end $$;
+
+-- =====================================================================
+-- Módulo 5 · Ventas, Compras, Terceros (Proveedores/Clientes) y Gestión de Usuarios
+-- (re-ejecutable)
+-- =====================================================================
+create extension if not exists pgcrypto with schema extensions;
+alter type public.app_role add value if not exists 'seller';
+
+alter table public.profiles add column if not exists email text;
+alter table public.profiles add column if not exists username text;
+
+update public.profiles p
+set email = coalesce(p.email, u.email),
+    username = coalesce(p.username, nullif(u.raw_user_meta_data->>'username', ''), split_part(u.email, '@', 1))
+from auth.users u
+where p.id = u.id and (p.email is null or p.username is null);
+
+create or replace function public.handle_new_user() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare
+  v_branch uuid;
+  v_first boolean;
+begin
+  select id into v_branch from public.branches order by created_at limit 1;
+  select not exists (select 1 from public.profiles) into v_first;
+  insert into public.profiles(id, full_name, email, username, role, branch_id, active, max_discount_pct)
+  values (new.id,
+          coalesce(nullif(new.raw_user_meta_data->>'full_name', ''), split_part(new.email, '@', 1)),
+          new.email,
+          coalesce(nullif(new.raw_user_meta_data->>'username', ''), split_part(new.email, '@', 1)),
+          case when v_first then 'admin'::public.app_role else 'cashier'::public.app_role end,
+          v_branch, v_first, case when v_first then 100 else 5 end)
+  on conflict (id) do update
+    set email = coalesce(public.profiles.email, excluded.email),
+        username = coalesce(public.profiles.username, excluded.username);
+  return new;
+end $$;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
+
+create or replace function public.has_permission(p_permission text) returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (
+    select 1 from public.profiles pr
+    where pr.id = auth.uid() and pr.active
+      and (pr.role = 'admin'
+           or exists (select 1 from public.role_permissions rp
+                      where rp.role = pr.role and rp.permission = p_permission)
+           or (pr.role::text = 'seller'
+               and not exists (select 1 from public.role_permissions rp2 where rp2.role::text = 'seller')
+               and p_permission in ('pos.sell', 'quotes.manage', 'customers.manage', 'sales.reprint')))
+  )
+$$;
+
+create or replace function public.get_my_context() returns jsonb
+language plpgsql stable security definer set search_path = public as $$
+declare
+  v_profile public.profiles;
+  v_perms jsonb;
+begin
+  select * into v_profile from public.profiles where id = auth.uid();
+  if v_profile.id is null then return null; end if;
+
+  if v_profile.role = 'admin' then
+    select coalesce(jsonb_agg(distinct permission), '[]'::jsonb) into v_perms from public.role_permissions;
+  else
+    select coalesce(jsonb_agg(permission), '[]'::jsonb) into v_perms
+    from public.role_permissions where role = v_profile.role;
+    if v_profile.role::text = 'seller' and jsonb_array_length(v_perms) = 0 then
+      v_perms := '["pos.sell","quotes.manage","customers.manage","sales.reprint"]'::jsonb;
+    end if;
+  end if;
+
+  return jsonb_build_object(
+    'profile', to_jsonb(v_profile),
+    'branch', (select to_jsonb(b) from public.branches b where b.id = v_profile.branch_id),
+    'permissions', v_perms,
+    'registers', (select coalesce(jsonb_agg(to_jsonb(r) order by r.code), '[]'::jsonb)
+                  from public.cash_registers r where r.branch_id = v_profile.branch_id and r.active),
+    'denominations', (select coalesce(jsonb_agg(to_jsonb(d) order by d.value desc), '[]'::jsonb)
+                      from public.currency_denominations d where d.active)
+  );
+end $$;
+
+drop policy if exists customers_delete on public.customers;
+create policy customers_delete on public.customers for delete to authenticated
+  using (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
+
+-- Eliminación segura de proveedores: desactiva si tiene compras o productos vinculados.
+create or replace function public.delete_supplier(p_supplier_id uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  v_name text;
+  v_has_refs boolean;
+begin
+  if not public.has_permission('purchases.manage') and not public.has_permission('catalog.edit') then
+    raise exception 'Permiso requerido para gestionar proveedores' using errcode = '42501';
+  end if;
+
+  select name into v_name from public.suppliers where id = p_supplier_id;
+  if v_name is null then raise exception 'Proveedor no encontrado'; end if;
+
+  v_has_refs := exists (select 1 from public.purchases where supplier_id = p_supplier_id)
+    or exists (select 1 from public.products where preferred_supplier_id = p_supplier_id);
+
+  if v_has_refs then
+    update public.suppliers set active = false where id = p_supplier_id;
+    perform public.write_audit('supplier.deactivate', 'suppliers', p_supplier_id::text,
+      jsonb_build_object('name', v_name, 'reason', 'tiene historial'), null);
+    return 'deactivated';
+  end if;
+
+  delete from public.suppliers where id = p_supplier_id;
+  perform public.write_audit('supplier.delete', 'suppliers', p_supplier_id::text, jsonb_build_object('name', v_name), null);
+  return 'deleted';
+end $$;
+
+-- Eliminación segura de clientes: bloquea si tiene deuda pendiente; desactiva si tiene historial.
+create or replace function public.delete_customer(p_customer_id uuid) returns text
+language plpgsql security definer set search_path = public as $$
+declare
+  v_profile public.profiles := public.require_permission('customers.manage');
+  v_customer public.customers;
+  v_has_refs boolean;
+begin
+  select * into v_customer from public.customers where id = p_customer_id and branch_id = v_profile.branch_id;
+  if v_customer.id is null then raise exception 'Cliente no encontrado'; end if;
+  if v_customer.balance > 0 then
+    raise exception 'No se puede eliminar "%" porque mantiene saldo de crédito pendiente (C$ %)',
+      v_customer.name, v_customer.balance using errcode = 'P0001';
+  end if;
+
+  v_has_refs := v_customer.store_credit > 0
+    or exists (select 1 from public.sales where customer_id = p_customer_id)
+    or exists (select 1 from public.quotes where customer_id = p_customer_id)
+    or exists (select 1 from public.customer_credit_payments where customer_id = p_customer_id);
+
+  if v_has_refs then
+    update public.customers set active = false where id = p_customer_id;
+    perform public.write_audit('customer.deactivate', 'customers', p_customer_id::text,
+      jsonb_build_object('name', v_customer.name, 'reason', 'tiene historial'), null);
+    return 'deactivated';
+  end if;
+
+  delete from public.customers where id = p_customer_id;
+  perform public.write_audit('customer.delete', 'customers', p_customer_id::text, jsonb_build_object('name', v_customer.name), null);
+  return 'deleted';
+end $$;
+
+-- Administración integral de usuarios por administradores (perfil, estado, rol y contraseña).
+create or replace function public.admin_manage_user(p_payload jsonb) returns jsonb
+language plpgsql security definer set search_path = public, extensions as $$
+declare
+  v_admin public.profiles := public.require_permission('users.manage');
+  v_target public.profiles;
+  v_user_id uuid := (p_payload->>'user_id')::uuid;
+  v_role public.app_role := coalesce(nullif(p_payload->>'role', '')::public.app_role, 'cashier'::public.app_role);
+  v_active boolean := coalesce((p_payload->>'active')::boolean, true);
+  v_full_name text := btrim(coalesce(p_payload->>'full_name', ''));
+  v_email text := lower(nullif(btrim(coalesce(p_payload->>'email', '')), ''));
+  v_username text := lower(nullif(btrim(coalesce(p_payload->>'username', '')), ''));
+  v_password text := nullif(p_payload->>'password', '');
+  v_max_disc numeric := coalesce((p_payload->>'max_discount_pct')::numeric, 5);
+  v_reg_id uuid := nullif(p_payload->>'default_register_id', '')::uuid;
+  v_other_admins int;
+begin
+  select * into v_target from public.profiles where id = v_user_id for update;
+  if v_target.id is null then raise exception 'Perfil de usuario no encontrado'; end if;
+
+  if v_target.role = 'admin' and (not v_active or v_role <> 'admin') then
+    select count(*) into v_other_admins from public.profiles
+    where role = 'admin' and active and id <> v_user_id;
+    if v_other_admins = 0 then
+      raise exception 'Debe permanecer al menos un Administrador activo en el sistema';
+    end if;
+  end if;
+
+  update public.profiles set
+    full_name = case when v_full_name <> '' then v_full_name else full_name end,
+    email = coalesce(v_email, email),
+    username = coalesce(v_username, username),
+    role = v_role,
+    active = v_active,
+    branch_id = coalesce(branch_id, v_admin.branch_id),
+    default_register_id = coalesce(v_reg_id, default_register_id),
+    max_discount_pct = greatest(0, least(100, v_max_disc))
+  where id = v_user_id
+  returning * into v_target;
+
+  if v_email is not null then
+    update auth.users set email = v_email, email_confirmed_at = coalesce(email_confirmed_at, now()), updated_at = now()
+    where id = v_user_id and email is distinct from v_email;
+  end if;
+
+  if v_password is not null then
+    if length(v_password) < 6 then
+      raise exception 'La contraseña debe tener al menos 6 caracteres';
+    end if;
+    update auth.users
+    set encrypted_password = extensions.crypt(v_password, extensions.gen_salt('bf')),
+        email_confirmed_at = coalesce(email_confirmed_at, now()),
+        updated_at = now()
+    where id = v_user_id;
+  end if;
+
+  perform public.write_audit('users.manage', 'profiles', v_user_id::text,
+    jsonb_build_object('full_name', v_target.full_name, 'role', v_target.role, 'active', v_target.active,
+                       'password_changed', v_password is not null), null);
+
+  return to_jsonb(v_target);
+end $$;

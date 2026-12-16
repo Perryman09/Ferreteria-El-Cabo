@@ -11,7 +11,7 @@ type Table<R extends Record<string, unknown>, Req extends keyof R = never> = {
   Relationships: [];
 };
 
-export type AppRole = 'admin' | 'cashier' | 'warehouse';
+export type AppRole = 'admin' | 'cashier' | 'warehouse' | 'seller';
 export type PaymentMethod = 'cash' | 'transfer' | 'card' | 'credit' | 'store_credit';
 export type SaleStatus = 'completed' | 'partially_returned' | 'returned' | 'voided';
 export type SessionStatus = 'open' | 'closed';
@@ -48,6 +48,8 @@ export type CashRegisterRow = {
 export type ProfileRow = {
   id: string;
   full_name: string;
+  email?: string | null;
+  username?: string | null;
   role: AppRole;
   branch_id: string | null;
   default_register_id: string | null;
@@ -108,8 +110,8 @@ export type CashMovementRow = {
   created_at: string;
 };
 
-export type BrandRow = { id: string; name: string; created_at: string };
-export type CategoryRow = { id: string; name: string; created_at: string };
+export type BrandRow = { id: string; name: string; description: string | null; active: boolean; created_at: string };
+export type CategoryRow = { id: string; name: string; description: string | null; active: boolean; created_at: string };
 export type SubcategoryRow = { id: string; category_id: string; name: string; created_at: string };
 export type UnitRow = { id: string; name: string; abbreviation: string; allows_decimal: boolean; created_at: string };
 
@@ -139,6 +141,8 @@ export type ProductRow = {
   base_unit_id: string | null;
   cost: number;
   price: number;
+  price2: number;
+  price3: number;
   is_taxable: boolean;
   tax_rate: number;
   min_margin_pct: number;
@@ -513,6 +517,10 @@ export type Database = {
         Args: { p_product_id: string; p_delta: number; p_type: 'adjustment_in' | 'adjustment_out' | 'shrinkage'; p_reason: string };
         Returns: KardexMovementRow;
       };
+      delete_product: { Args: { p_product_id: string }; Returns: string };
+      delete_supplier: { Args: { p_supplier_id: string }; Returns: string };
+      delete_customer: { Args: { p_customer_id: string }; Returns: string };
+      admin_manage_user: { Args: { p_payload: Json }; Returns: Json };
       apply_inventory_count: { Args: { p_count_id: string }; Returns: Json };
       register_credit_payment: { Args: { p_payload: Json }; Returns: Json };
       search_products: { Args: { p_query: string; p_limit?: number }; Returns: ProductRow[] };

@@ -1,32 +1,72 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   Database,
   Download,
   Edit3,
   Eye,
+  FileUp,
   LayoutGrid,
   List,
-  MapPin,
   Package,
   Plus,
   Search,
+  Settings2,
   ShoppingCart,
+  Trash2,
   TrendingUp,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
-import { DetailDrawer, type DrawerSelection } from '@/components/dashboard/DetailDrawer';
 import { PillTabs } from '@/components/dashboard/PillTabs';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
+import { ProductDetailModal } from '@/components/ProductDetailModal';
 import { ProductFormModal } from '@/components/ProductFormModal';
+import { ProductImportModal } from '@/components/ProductImportModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty } from '@/lib/money';
 import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
-import { seedDemoHardwareCatalog } from '@/services/posBackend';
+import { deleteProduct, seedDemoHardwareCatalog } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
+
+type SortKey = 'code' | 'name' | 'category' | 'brand' | 'unit' | 'price1' | 'price2' | 'price3' | 'stock';
+type SortDir = 'asc' | 'desc';
+
+const BARCODE_LIKE = /^\d{6,18}$/;
+
+function finalPriceOf(p: ProductRow, exTax: number): number {
+  return computeMarginFromPrice(p.cost, exTax, p.is_taxable, p.tax_rate).finalPrice;
+}
+
+function sortValue(item: CatalogItem, key: SortKey): string | number {
+  const p = item.product;
+  switch (key) {
+    case 'code':
+      return (p.barcode ?? p.sku ?? '').toLowerCase();
+    case 'name':
+      return p.name.toLowerCase();
+    case 'category':
+      return (item.categoryName ?? '').toLowerCase();
+    case 'brand':
+      return (item.brandName ?? '').toLowerCase();
+    case 'unit':
+      return (item.unitAbbr ?? '').toLowerCase();
+    case 'price1':
+      return p.price;
+    case 'price2':
+      return p.price2 ?? 0;
+    case 'price3':
+      return p.price3 ?? 0;
+    case 'stock':
+      return p.stock;
+  }
+}
 
 export function ProductsPage() {
   const {
@@ -36,7 +76,6 @@ export function ProductsPage() {
     hasPermission,
     addProductToCart,
     refreshCatalog,
-    openReceipt,
     notify,
   } = useApp();
 
@@ -47,13 +86,21 @@ export function ProductsPage() {
   const [subcategoryFilter, setSubcategoryFilter] = useState('');
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits'>('all');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
+  const [sort, setSort] = useState<{ key: SortKey; dir: SortDir } | null>(null);
 
-  const [modalOpen, setModalOpen] = useState(false);
+  // Formulario en vista completa (NO modal)
+  const [formOpen, setFormOpen] = useState(false);
   const [editing, setEditing] = useState<ProductRow | null>(null);
-  const [drawerSelection, setDrawerSelection] = useState<DrawerSelection>(null);
+  const [prefillBarcode, setPrefillBarcode] = useState('');
+
+  const [detail, setDetail] = useState<{ id: string; adjust: boolean } | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
+  const [toDelete, setToDelete] = useState<ProductRow | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const canEdit = hasPermission('catalog.edit');
   const canCreate = canEdit || hasPermission('pos.create_product');
+  const canAdjust = hasPermission('inventory.adjust');
   const canViewCost = hasPermission('catalog.edit_cost') || hasPermission('reports.view');
   const canSell = hasPermission('pos.sell');
 
@@ -79,6 +126,17 @@ export function ProductsPage() {
       return true;
     });
   }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter]);
+
+  const sortedItems = useMemo(() => {
+    if (!sort) return filteredItems;
+    const factor = sort.dir === 'asc' ? 1 : -1;
+    return [...filteredItems].sort((a, b) => {
+      const va = sortValue(a, sort.key);
+      const vb = sortValue(b, sort.key);
+      if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * factor;
+      return String(va).localeCompare(String(vb), 'es') * factor;
+    });
+  }, [filteredItems, sort]);
 
   const metrics = useMemo(() => {
     let retailValue = 0;
@@ -121,7 +179,98 @@ export function ProductsPage() {
     };
   }, [filteredItems]);
 
+  const openNewForm = useCallback((barcode = '') => {
+    setEditing(null);
+    setPrefillBarcode(barcode);
+    setDetail(null);
+    setFormOpen(true);
+  }, []);
+
+  const openEditForm = useCallback((p: ProductRow) => {
+    setEditing(p);
+    setPrefillBarcode('');
+    setDetail(null);
+    setFormOpen(true);
+  }, []);
+
+  /**
+   * Lógica de escaneo/ingreso de código de barras en el catálogo:
+   * existe → modal grande de descripción; no existe → vista completa de alta con el código prellenado.
+   */
+  const handleBarcode = useCallback(
+    (raw: string, fromScanner: boolean) => {
+      const code = raw.trim();
+      if (!code) return;
+      const hit = searchIndex.findByBarcode(code);
+      if (hit) {
+        setQuery('');
+        setFormOpen(false);
+        setDetail({ id: hit.item.product.id, adjust: false });
+        return;
+      }
+      if (fromScanner || BARCODE_LIKE.test(code)) {
+        if (!canCreate) {
+          notify(`El código ${code} no está registrado y no tiene permiso para crear productos.`, 'warn');
+          return;
+        }
+        setQuery('');
+        notify(`Código ${code} no registrado: complete el alta del producto.`, 'info');
+        openNewForm(code);
+      }
+    },
+    [searchIndex, canCreate, notify, openNewForm],
+  );
+
+  useEffect(() => {
+    const onScan = (e: Event) => {
+      const code = (e as CustomEvent<string>).detail;
+      if (typeof code === 'string') handleBarcode(code, true);
+    };
+    window.addEventListener('catalog:barcode-scan', onScan);
+    return () => window.removeEventListener('catalog:barcode-scan', onScan);
+  }, [handleBarcode]);
+
+  const detailItem = useMemo(
+    () => (detail ? (searchIndex.getById(detail.id) ?? null) : null),
+    [detail, searchIndex],
+  );
+
   if (!ctx) return null;
+
+  const toggleSort = (key: SortKey) => {
+    setSort((prev) => {
+      if (!prev || prev.key !== key) return { key, dir: key === 'stock' || key.startsWith('price') ? 'desc' : 'asc' };
+      if (prev.dir === 'desc' && (key === 'stock' || key.startsWith('price'))) return { key, dir: 'asc' };
+      if (prev.dir === 'asc' && !(key === 'stock' || key.startsWith('price'))) return { key, dir: 'desc' };
+      return null;
+    });
+  };
+
+  const renderSortHeader = (k: SortKey, label: string, right = false) => {
+    const active = sort?.key === k;
+    return (
+      <th
+        key={k}
+        className={right ? 'text-right' : ''}
+        aria-sort={active ? (sort?.dir === 'asc' ? 'ascending' : 'descending') : 'none'}
+      >
+        <button
+          type="button"
+          onClick={() => toggleSort(k)}
+          className={`inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-sm font-bold ${right ? 'flex-row-reverse' : ''}`}
+          style={{ color: active ? 'var(--accent)' : 'var(--ink)' }}
+          title={`Ordenar por ${label}`}
+        >
+          {label}
+          {active ? (
+            sort?.dir === 'asc' ? <ArrowUp size={14} /> : <ArrowDown size={14} />
+          ) : (
+            <ArrowUpDown size={13} style={{ opacity: 0.45 }} />
+          )}
+        </button>
+      </th>
+    );
+  };
 
   const exportCols: ExportColumn<CatalogItem>[] = [
     { header: 'SKU', value: (r) => r.product.sku ?? '' },
@@ -132,12 +281,12 @@ export function ProductsPage() {
     { header: 'Unidad', value: (r) => r.unitAbbr ?? '' },
     { header: 'Stock', value: (r) => (r.product.is_kit ? 'KIT' : r.product.stock) },
     ...(canViewCost ? [{ header: 'Costo (C$)', value: (r: CatalogItem) => r.product.cost }] : []),
-    { header: 'Precio s/IVA (C$)', value: (r) => r.product.price },
-    {
-      header: 'Precio Público (C$)',
-      value: (r) =>
-        computeMarginFromPrice(r.product.cost, r.product.price, r.product.is_taxable, r.product.tax_rate).finalPrice,
-    },
+    { header: 'Precio 1 s/IVA (C$)', value: (r) => r.product.price },
+    { header: 'Precio 2 s/IVA (C$)', value: (r) => r.product.price2 ?? 0 },
+    { header: 'Precio 3 s/IVA (C$)', value: (r) => r.product.price3 ?? 0 },
+    { header: 'Precio 1 con IVA (C$)', value: (r) => finalPriceOf(r.product, r.product.price) },
+    { header: 'Precio 2 con IVA (C$)', value: (r) => finalPriceOf(r.product, r.product.price2 ?? 0) },
+    { header: 'Precio 3 con IVA (C$)', value: (r) => finalPriceOf(r.product, r.product.price3 ?? 0) },
     {
       header: 'Ubicación',
       value: (r) => [r.product.aisle, r.product.shelf, r.product.bin].filter(Boolean).join('-'),
@@ -148,31 +297,133 @@ export function ProductsPage() {
   const handleSellDirect = (item: CatalogItem) => {
     const ok = addProductToCart(item.product.id, null, 1);
     if (ok) {
+      setDetail(null);
       navigate('/pos');
     }
   };
 
-  const openProductDrawer = (item: CatalogItem) => {
-    const sup = catalog.suppliers.find((s) => s.id === item.product.preferred_supplier_id)?.name ?? null;
-    setDrawerSelection({
-      kind: 'product',
-      item,
-      supplierName: sup,
-      soldUnitsInPeriod: 0,
-      revenueInPeriod: 0,
-      profitInPeriod: 0,
-    });
+  const handleConfirmDelete = async () => {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      const result = await deleteProduct(toDelete.id);
+      await refreshCatalog();
+      if (detail?.id === toDelete.id) setDetail(null);
+      notify(
+        result === 'deleted'
+          ? `Producto "${toDelete.name}" eliminado.`
+          : `"${toDelete.name}" tiene historial de movimientos: se desactivó para conservar el Kardex.`,
+        result === 'deleted' ? 'ok' : 'warn',
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err), 'danger');
+    } finally {
+      setDeleting(false);
+      setToDelete(null);
+    }
   };
+
+  const supplierOf = (item: CatalogItem) =>
+    catalog.suppliers.find((s) => s.id === item.product.preferred_supplier_id)?.name ?? null;
 
   const stockTotalNonKit = Math.max(1, metrics.optimalCount + metrics.lowCount + metrics.outCount);
 
+  // ---------------------------------------------------------------------------------------------
+  // Vista completa: Agregar / Editar producto (NO modal)
+  // ---------------------------------------------------------------------------------------------
+  if (formOpen) {
+    return (
+      <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
+        <ProductFormModal
+          open
+          variant="page"
+          branchId={ctx.branch.id}
+          defaultTaxRate={ctx.branch.default_tax_rate}
+          catalog={catalog}
+          canEditCost={hasPermission('catalog.edit_cost')}
+          editProduct={editing}
+          prefillTerm={prefillBarcode}
+          onClose={() => setFormOpen(false)}
+          onCatalogRefresh={refreshCatalog}
+          onSaved={(p) => {
+            setFormOpen(false);
+            notify(`Producto "${p.name}" guardado.`, 'ok');
+          }}
+        />
+      </BentoGrid>
+    );
+  }
+
+  const rowActions = (item: CatalogItem, compact = false) => {
+    const p = item.product;
+    const canSellThis = canSell && p.active && (p.is_kit || p.stock > 0 || ctx.branch.allow_negative_stock);
+    const btn = 'btn min-h-0 px-2.5 py-1.5 text-sm';
+    return (
+      <div className={`inline-flex flex-wrap gap-1.5 ${compact ? '' : 'justify-end'}`}>
+        <button
+          type="button"
+          className={btn}
+          onClick={() => setDetail({ id: p.id, adjust: false })}
+          title="Ver detalle"
+          aria-label={`Ver detalle de ${p.name}`}
+        >
+          <Eye size={15} />
+        </button>
+        {canEdit && (
+          <button
+            type="button"
+            className={btn}
+            onClick={() => openEditForm(p)}
+            title="Editar producto"
+            aria-label={`Editar ${p.name}`}
+          >
+            <Edit3 size={15} />
+          </button>
+        )}
+        {canAdjust && !p.is_kit && (
+          <button
+            type="button"
+            className={btn}
+            onClick={() => setDetail({ id: p.id, adjust: true })}
+            title="Ajustar existencias (entrada / salida con motivo)"
+            aria-label={`Ajustar existencias de ${p.name}`}
+          >
+            <Settings2 size={15} />
+          </button>
+        )}
+        {canSellThis && (
+          <button
+            type="button"
+            className="btn btn-primary min-h-0 px-2.5 py-1.5 text-sm"
+            onClick={() => handleSellDirect(item)}
+            title="Vender producto"
+            aria-label={`Vender ${p.name}`}
+          >
+            <ShoppingCart size={15} />
+          </button>
+        )}
+        {canEdit && (
+          <button
+            type="button"
+            className="btn btn-danger min-h-0 px-2.5 py-1.5 text-sm"
+            onClick={() => setToDelete(p)}
+            title="Eliminar producto"
+            aria-label={`Eliminar ${p.name}`}
+          >
+            <Trash2 size={15} />
+          </button>
+        )}
+      </div>
+    );
+  };
+
   return (
-    <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
+    <BentoGrid className="mx-auto max-w-[1600px] space-y-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-semibold tracking-tight">Catálogo Maestro de Productos</h1>
-          <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Búsqueda sub-150 ms por sinónimos y medidas normalizadas · Presentaciones y kits · Venta directa al POS
+          <h1 className="text-2xl font-bold tracking-tight">Catálogo Maestro de Productos</h1>
+          <p className="mt-0.5 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Búsqueda sub-150 ms por sinónimos y medidas normalizadas · Escanee un código de barras para ver o registrar
           </p>
         </div>
 
@@ -190,23 +441,23 @@ export function ProductsPage() {
 
           <button
             type="button"
-            className="btn text-xs"
+            className="btn text-sm"
             disabled={filteredItems.length === 0}
-            onClick={() => exportToCsv('catalogo-ferreteria-el-cabo', exportCols, filteredItems)}
+            onClick={() => exportToCsv('catalogo-ferreteria-el-cabo', exportCols, sortedItems)}
           >
             <Download size={14} /> CSV
           </button>
           <button
             type="button"
-            className="btn text-xs"
+            className="btn text-sm"
             disabled={filteredItems.length === 0}
-            onClick={() => exportToXlsx('catalogo-ferreteria-el-cabo', 'Catálogo', exportCols, filteredItems)}
+            onClick={() => exportToXlsx('catalogo-ferreteria-el-cabo', 'Catálogo', exportCols, sortedItems)}
           >
             <Download size={14} /> Excel
           </button>
           <button
             type="button"
-            className="btn text-xs"
+            className="btn text-sm"
             disabled={filteredItems.length === 0}
             onClick={() =>
               exportToPdf({
@@ -214,22 +465,24 @@ export function ProductsPage() {
                 title: 'Catálogo de Productos',
                 subtitle: `Total de artículos exportados: ${filteredItems.length}`,
                 columns: exportCols,
-                rows: filteredItems,
+                rows: sortedItems,
               })
             }
           >
             <Download size={14} /> PDF
           </button>
           {canCreate && (
+            <button type="button" className="btn text-sm" onClick={() => setImportOpen(true)}>
+              <FileUp size={16} /> Importar Productos
+            </button>
+          )}
+          {canCreate && (
             <button
               type="button"
-              className="btn btn-primary text-xs"
-              onClick={() => {
-                setEditing(null);
-                setModalOpen(true);
-              }}
+              className="btn btn-primary min-h-[48px] px-6 text-base font-bold shadow-md"
+              onClick={() => openNewForm()}
             >
-              <Plus size={15} /> Nuevo producto
+              <Plus size={20} /> Agregar Nuevo Producto
             </button>
           )}
         </div>
@@ -257,7 +510,7 @@ export function ProductsPage() {
         <BentoCard className="flex flex-col justify-between p-4">
           <div className="flex items-center justify-between text-xs" style={{ color: 'var(--ink-muted)' }}>
             <span>Referencias en vista</span>
-            <span className="status-pill tabular-nums">{catalog.categories.length} depto(s)</span>
+            <span className="status-pill tabular-nums">{catalog.categories.length} categoría(s)</span>
           </div>
           <div className="mt-2 text-2xl font-bold tracking-tight">
             <AnimatedCounter value={filteredItems.length} format="integer" />
@@ -343,18 +596,25 @@ export function ProductsPage() {
         <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
           <div className="relative sm:col-span-2">
             <Search
-              size={15}
+              size={16}
               className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
               style={{ color: 'var(--ink-subtle)' }}
             />
             <input
-              className="field-input pl-9 text-xs"
-              placeholder='Buscar nombre, SKU, código, jerga o medida (1/2", 12 mm)...'
+              className="field-input pl-9 text-sm"
+              data-barcode-passthrough="true"
+              placeholder='Escanee o escriba código de barras, nombre, SKU, jerga o medida (1/2", 12 mm)...'
               value={query}
               onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  handleBarcode(query, false);
+                }
+              }}
             />
           </div>
-          <select className="field-input text-xs" value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}>
+          <select className="field-input text-sm" value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}>
             <option value="">Todas las marcas</option>
             {catalog.brands.map((b) => (
               <option key={b.id} value={b.id}>
@@ -363,7 +623,7 @@ export function ProductsPage() {
             ))}
           </select>
           <select
-            className="field-input text-xs"
+            className="field-input text-sm"
             value={categoryFilter}
             onChange={(e) => {
               setCategoryFilter(e.target.value);
@@ -378,7 +638,7 @@ export function ProductsPage() {
             ))}
           </select>
           <select
-            className="field-input text-xs"
+            className="field-input text-sm"
             value={subcategoryFilter}
             disabled={!categoryFilter}
             onChange={(e) => setSubcategoryFilter(e.target.value)}
@@ -391,7 +651,7 @@ export function ProductsPage() {
             ))}
           </select>
           <select
-            className="field-input text-xs"
+            className="field-input text-sm"
             value={stockFilter}
             onChange={(e) => setStockFilter(e.target.value as typeof stockFilter)}
           >
@@ -404,10 +664,10 @@ export function ProductsPage() {
         </div>
       </BentoCard>
 
-      {filteredItems.length === 0 ? (
+      {sortedItems.length === 0 ? (
         <BentoCard largeRadius className="p-8 text-center">
-          <p className="text-sm font-semibold">No hay productos que coincidan con el filtro</p>
-          <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
+          <p className="text-base font-semibold">No hay productos que coincidan con el filtro</p>
+          <p className="mt-1 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
             {catalog.products.length === 0
               ? 'El catálogo aún está vacío. Registre su primer artículo ferretero para comenzar a operar.'
               : 'Ajuste o limpie los filtros de búsqueda para explorar más referencias.'}
@@ -415,21 +675,14 @@ export function ProductsPage() {
           {catalog.products.length === 0 && (
             <div className="mt-4 flex flex-wrap justify-center gap-2">
               {canCreate && (
-                <button
-                  type="button"
-                  className="btn btn-primary text-xs"
-                  onClick={() => {
-                    setEditing(null);
-                    setModalOpen(true);
-                  }}
-                >
+                <button type="button" className="btn btn-primary text-sm" onClick={() => openNewForm()}>
                   <Plus size={14} /> Crear primer producto
                 </button>
               )}
               {ctx.isLocalMode && (
                 <button
                   type="button"
-                  className="btn text-xs"
+                  className="btn text-sm"
                   onClick={async () => {
                     await seedDemoHardwareCatalog();
                     await refreshCatalog();
@@ -445,44 +698,46 @@ export function ProductsPage() {
       ) : viewMode === 'table' ? (
         <BentoCard largeRadius className="overflow-hidden">
           <div className="overflow-x-auto">
-            <table className="data-table">
+            <table className="data-table w-full text-sm">
               <thead>
                 <tr className="text-left">
-                  <th>Artículo / Taxonomía</th>
-                  <th>Códigos y ubicación</th>
-                  <th className="text-right">Existencia</th>
-                  {canViewCost && <th className="text-right">Costo / Margen</th>}
-                  <th className="text-right">Precio público</th>
+                  {renderSortHeader('code', 'Código', false)}
+                  {renderSortHeader('name', 'Nombre', false)}
+                  {renderSortHeader('category', 'Categoría', false)}
+                  {renderSortHeader('brand', 'Marca', false)}
+                  {renderSortHeader('unit', 'Unidad', false)}
+                  {renderSortHeader('price1', 'Precio 1', true)}
+                  {renderSortHeader('price2', 'Precio 2', true)}
+                  {renderSortHeader('price3', 'Precio 3', true)}
+                  {renderSortHeader('stock', 'Stock', true)}
                   <th className="text-right">Acciones</th>
                 </tr>
               </thead>
               <tbody>
-                {filteredItems.map((item) => {
+                {sortedItems.map((item) => {
                   const p = item.product;
-                  const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
-                  const canSellThis =
-                    canSell && p.active && (p.is_kit || p.stock > 0 || ctx.branch.allow_negative_stock);
                   const isOut = !p.is_kit && p.stock <= 0;
                   const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
-                  const loc = [p.aisle, p.shelf, p.bin].filter(Boolean).join('-');
 
                   return (
                     <tr key={p.id}>
                       <td className="align-top">
+                        <div className="font-mono text-sm font-semibold">{p.barcode ?? 'Sin código'}</div>
+                        <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                          {p.sku ? `SKU: ${p.sku}` : 'Sin SKU'}
+                        </div>
+                      </td>
+                      <td className="align-top">
                         <button
                           type="button"
-                          onClick={() => openProductDrawer(item)}
-                          className="cursor-pointer border-0 bg-transparent p-0 text-left font-semibold hover:underline"
+                          onClick={() => setDetail({ id: p.id, adjust: false })}
+                          className="cursor-pointer border-0 bg-transparent p-0 text-left text-base font-bold hover:underline"
                           style={{ color: 'var(--ink)' }}
                         >
                           {p.name}
                           {!p.active ? ' (Inactivo)' : ''}
                         </button>
-                        <div className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-                          {[item.brandName, item.categoryName, item.subcategoryName].filter(Boolean).join(' · ') ||
-                            'Sin clasificar'}
-                        </div>
-                        {(item.presentations.length > 0 || p.allow_fraction || p.is_kit) && (
+                        {(p.is_kit || p.allow_fraction || item.presentations.length > 0) && (
                           <div className="mt-1 flex flex-wrap gap-1">
                             {p.is_kit && <span className="status-pill">Kit comercial</span>}
                             {p.allow_fraction && <span className="status-pill">Fraccionable</span>}
@@ -494,48 +749,32 @@ export function ProductsPage() {
                           </div>
                         )}
                       </td>
-
-                      <td className="align-top">
-                        <div className="font-medium">{p.sku ? `SKU: ${p.sku}` : 'Sin SKU'}</div>
-                        <div className="font-mono text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          {p.barcode ?? 'Granel / sin código'}
-                        </div>
-                        {loc && (
-                          <div
-                            className="mt-0.5 inline-flex items-center gap-1 text-[11px]"
-                            style={{ color: 'var(--ink-muted)' }}
-                          >
-                            <MapPin size={11} /> {loc}
-                          </div>
-                        )}
+                      <td className="align-top font-semibold">{item.categoryName ?? '—'}</td>
+                      <td className="align-top font-semibold">{item.brandName ?? '—'}</td>
+                      <td className="align-top font-semibold">{item.unitAbbr ?? '—'}</td>
+                      <td className="text-right align-top text-base font-bold tabular-nums">
+                        {formatMoney(finalPriceOf(p, p.price))}
                       </td>
-
+                      <td className="text-right align-top text-base font-semibold tabular-nums">
+                        {(p.price2 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price2)) : '—'}
+                      </td>
+                      <td className="text-right align-top text-base font-semibold tabular-nums">
+                        {(p.price3 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price3)) : '—'}
+                      </td>
                       <td className="text-right align-top tabular-nums">
                         {p.is_kit ? (
                           <span className="status-pill font-semibold">Combo</span>
                         ) : (
                           <>
-                            <div className="font-bold">
+                            <div className="text-base font-bold">
                               {formatQty(p.stock)} {item.unitAbbr ?? 'und'}
                             </div>
                             <span
-                              className="mt-0.5 inline-flex rounded-full border px-2 py-0.5 text-[10px] font-semibold"
+                              className="mt-0.5 inline-flex rounded-full border px-2 py-0.5 text-xs font-bold"
                               style={{
-                                backgroundColor: isOut
-                                  ? 'var(--danger-bg)'
-                                  : isLow
-                                    ? 'var(--warn-bg)'
-                                    : 'var(--ok-bg)',
-                                borderColor: isOut
-                                  ? 'var(--danger-border)'
-                                  : isLow
-                                    ? 'var(--warn-border)'
-                                    : 'var(--ok-border)',
-                                color: isOut
-                                  ? 'var(--danger-ink)'
-                                  : isLow
-                                    ? 'var(--warn-ink)'
-                                    : 'var(--ok-ink)',
+                                backgroundColor: isOut ? 'var(--danger-bg)' : isLow ? 'var(--warn-bg)' : 'var(--ok-bg)',
+                                borderColor: isOut ? 'var(--danger-border)' : isLow ? 'var(--warn-border)' : 'var(--ok-border)',
+                                color: isOut ? 'var(--danger-ink)' : isLow ? 'var(--warn-ink)' : 'var(--ok-ink)',
                               }}
                             >
                               {isOut ? 'Agotado' : isLow ? `Reorden (mín. ${formatQty(p.min_stock)})` : 'Óptimo'}
@@ -543,70 +782,22 @@ export function ProductsPage() {
                           </>
                         )}
                       </td>
-
-                      {canViewCost && (
-                        <td className="text-right align-top tabular-nums">
-                          <div className="font-medium">{formatMoney(p.cost)}</div>
-                          <div className="text-[11px]" style={{ color: 'var(--ok-ink)' }}>
-                            {snap.marginPct}% margen
-                          </div>
-                        </td>
-                      )}
-
-                      <td className="text-right align-top tabular-nums">
-                        <div className="font-bold">{formatMoney(snap.finalPrice)}</div>
-                        <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          s/IVA: {formatMoney(p.price)}
-                        </div>
-                      </td>
-
-                      <td className="text-right align-top">
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2 py-1 text-xs"
-                            onClick={() => openProductDrawer(item)}
-                            title="Ficha rápida"
-                          >
-                            <Eye size={13} />
-                          </button>
-                          {canSellThis && (
-                            <button
-                              type="button"
-                              className="btn btn-primary min-h-0 px-2.5 py-1 text-xs"
-                              onClick={() => handleSellDirect(item)}
-                            >
-                              <ShoppingCart size={13} /> Vender producto
-                            </button>
-                          )}
-                          {canEdit && (
-                            <button
-                              type="button"
-                              className="btn min-h-0 px-2.5 py-1 text-xs"
-                              onClick={() => {
-                                setEditing(p);
-                                setModalOpen(true);
-                              }}
-                            >
-                              <Edit3 size={13} /> Editar
-                            </button>
-                          )}
-                        </div>
-                      </td>
+                      <td className="text-right align-top">{rowActions(item)}</td>
                     </tr>
                   );
                 })}
               </tbody>
             </table>
           </div>
+          <p className="border-t px-4 py-2 text-xs font-medium" style={{ borderColor: 'var(--divider)', color: 'var(--ink-muted)' }}>
+            Precios mostrados con IVA incluido (si aplica). Haga clic en un encabezado para ordenar de mayor a menor o viceversa.
+          </p>
         </BentoCard>
       ) : (
         <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {filteredItems.map((item) => {
+          {sortedItems.map((item) => {
             const p = item.product;
             const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
-            const canSellThis =
-              canSell && p.active && (p.is_kit || p.stock > 0 || ctx.branch.allow_negative_stock);
             const isOut = !p.is_kit && p.stock <= 0;
             const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
             const loc = [p.aisle, p.shelf, p.bin].filter(Boolean).join('-');
@@ -615,11 +806,9 @@ export function ProductsPage() {
               <BentoCard key={p.id} className="flex flex-col justify-between p-4">
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <span className="status-pill truncate">
-                      {item.categoryName ?? 'General'}
-                    </span>
+                    <span className="status-pill truncate">{item.categoryName ?? 'General'}</span>
                     <span
-                      className="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold tabular-nums"
+                      className="shrink-0 rounded-full border px-2 py-0.5 text-xs font-bold tabular-nums"
                       style={{
                         backgroundColor: p.is_kit
                           ? 'var(--surface-muted)'
@@ -644,24 +833,20 @@ export function ProductsPage() {
                               : 'var(--ok-ink)',
                       }}
                     >
-                      {p.is_kit
-                        ? 'Kit'
-                        : isOut
-                          ? 'Agotado'
-                          : `${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
+                      {p.is_kit ? 'Kit' : isOut ? 'Agotado' : `${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
                     </span>
                   </div>
 
                   <button
                     type="button"
-                    onClick={() => openProductDrawer(item)}
-                    className="mt-2.5 line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-sm font-semibold leading-snug hover:underline"
+                    onClick={() => setDetail({ id: p.id, adjust: false })}
+                    className="mt-2.5 line-clamp-2 cursor-pointer border-0 bg-transparent p-0 text-left text-base font-bold leading-snug hover:underline"
                     style={{ color: 'var(--ink)' }}
                   >
                     {p.name}
                   </button>
 
-                  <div className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
+                  <div className="mt-1 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
                     {[item.brandName, p.sku].filter(Boolean).join(' · ') || 'Sin SKU'}
                     {loc ? ` · Ubic. ${loc}` : ''}
                   </div>
@@ -670,41 +855,20 @@ export function ProductsPage() {
                 <div className="mt-4 border-t pt-3" style={{ borderColor: 'var(--border)' }}>
                   <div className="flex items-baseline justify-between gap-2 tabular-nums">
                     <div>
-                      <div className="text-base font-bold">{formatMoney(snap.finalPrice)}</div>
-                      <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                        s/IVA {formatMoney(p.price)}
+                      <div className="text-lg font-bold">{formatMoney(snap.finalPrice)}</div>
+                      <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                        P2 {(p.price2 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price2)) : '—'} · P3{' '}
+                        {(p.price3 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price3)) : '—'}
                       </div>
                     </div>
                     {canViewCost && (
-                      <span className="text-[11px] font-semibold tabular-nums" style={{ color: 'var(--ok-ink)' }}>
+                      <span className="text-xs font-bold tabular-nums" style={{ color: 'var(--ok-ink)' }}>
                         {snap.marginPct}% mgn
                       </span>
                     )}
                   </div>
 
-                  <div className="mt-3 flex items-center gap-1.5">
-                    {canSellThis && (
-                      <button
-                        type="button"
-                        className="btn btn-primary min-h-0 flex-1 py-1.5 text-xs"
-                        onClick={() => handleSellDirect(item)}
-                      >
-                        <ShoppingCart size={13} /> Vender
-                      </button>
-                    )}
-                    {canEdit && (
-                      <button
-                        type="button"
-                        className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                        onClick={() => {
-                          setEditing(p);
-                          setModalOpen(true);
-                        }}
-                      >
-                        <Edit3 size={13} />
-                      </button>
-                    )}
-                  </div>
+                  <div className="mt-3">{rowActions(item, true)}</div>
                 </div>
               </BentoCard>
             );
@@ -712,41 +876,45 @@ export function ProductsPage() {
         </div>
       )}
 
-      <ProductFormModal
-        open={modalOpen}
-        branchId={ctx.branch.id}
-        defaultTaxRate={ctx.branch.default_tax_rate}
-        catalog={catalog}
-        canEditCost={hasPermission('catalog.edit_cost')}
-        editProduct={editing}
-        onClose={() => setModalOpen(false)}
-        onCatalogRefresh={refreshCatalog}
-        onSaved={(p) => {
-          setModalOpen(false);
-          notify(`Producto "${p.name}" guardado.`, 'ok');
+      <ProductDetailModal
+        item={detailItem}
+        supplierName={detailItem ? supplierOf(detailItem) : null}
+        canEdit={canEdit}
+        canAdjust={canAdjust}
+        canViewCost={canViewCost}
+        canSell={canSell}
+        startWithAdjust={detail?.adjust ?? false}
+        onClose={() => setDetail(null)}
+        onEdit={(item) => openEditForm(item.product)}
+        onSell={handleSellDirect}
+        onAdjusted={async (message) => {
+          await refreshCatalog();
+          notify(message, 'ok');
         }}
       />
 
-      <DetailDrawer
-        selection={drawerSelection}
-        onClose={() => setDrawerSelection(null)}
-        onReprintSale={(doc) => openReceipt(doc, false)}
-        onSellProduct={(productId) => {
-          const ok = addProductToCart(productId, null, 1);
-          if (ok) {
-            setDrawerSelection(null);
-            navigate('/pos');
-          }
-        }}
-        onGoToPurchases={() => {
-          setDrawerSelection(null);
-          navigate('/purchases');
-        }}
-        onGoToCustomers={() => {
-          setDrawerSelection(null);
-          navigate('/customers');
-        }}
-        onOpenCustomerFromSale={() => undefined}
+      <ProductImportModal
+        open={importOpen}
+        branchId={ctx.branch.id}
+        defaultTaxRate={ctx.branch.default_tax_rate}
+        catalog={catalog}
+        onClose={() => setImportOpen(false)}
+        onCatalogRefresh={refreshCatalog}
+        onFinished={(summary, hadErrors) => notify(summary, hadErrors ? 'warn' : 'ok')}
+      />
+
+      <ConfirmDialog
+        open={Boolean(toDelete)}
+        title="Eliminar producto"
+        message={
+          <>
+            ¿Seguro que desea eliminar <strong>{toDelete?.name}</strong>? Si el producto ya tiene ventas, compras o
+            movimientos de Kardex, se desactivará para conservar el historial.
+          </>
+        }
+        busy={deleting}
+        onCancel={() => setToDelete(null)}
+        onConfirm={() => void handleConfirmDelete()}
       />
     </BentoGrid>
   );

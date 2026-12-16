@@ -1189,7 +1189,7 @@ export function DashboardPage() {
                 </span>
               </div>
               <div className="mt-1 flex items-center justify-between text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                <span>{catalog.categories.length} departamentos</span>
+                <span>{catalog.categories.length} categorías</span>
                 <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink)' }}>
                   Catálogo <ArrowUpRight size={11} />
                 </span>

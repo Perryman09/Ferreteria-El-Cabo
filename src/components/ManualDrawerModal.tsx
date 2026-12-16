@@ -68,25 +68,27 @@ export function ManualDrawerModal({
       aria-modal="true"
       aria-label="Apertura manual auditada de gaveta CAJA 3"
     >
-      <form onSubmit={handleSubmit} className="modal-panel w-full max-w-md p-5">
-        <div className="mb-3 flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--divider)' }}>
-          <div className="flex items-center gap-2">
-            <LockOpen size={18} />
+      <form onSubmit={handleSubmit} className="modal-panel w-full max-w-md p-6">
+        <div className="mb-4 flex items-center justify-between border-b pb-3" style={{ borderColor: 'var(--border)' }}>
+          <div className="flex items-center gap-2.5">
+            <LockOpen size={20} />
             <div>
-              <h2 className="text-base font-bold">Abrir gaveta CAJA 3 (Alt + G)</h2>
-              <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+              <h2 className="text-lg font-bold" style={{ color: 'var(--ink)' }}>
+                Abrir gaveta CAJA 3 (Alt + G)
+              </h2>
+              <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
                 {registerName} · Pin RJ11 #{drawerPin} · Acción registrada en bitácora
               </p>
             </div>
           </div>
-          <button type="button" className="btn" onClick={onClose} aria-label="Cerrar">
-            <X size={16} />
+          <button type="button" className="btn font-semibold" onClick={onClose} aria-label="Cerrar">
+            <X size={17} />
           </button>
         </div>
 
         {error && (
           <div
-            className="mb-3 rounded border px-3 py-2 text-xs font-semibold"
+            className="mb-3.5 rounded-lg border px-3.5 py-2.5 text-sm font-semibold"
             style={{ backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }}
             role="alert"
           >
@@ -94,21 +96,23 @@ export function ManualDrawerModal({
           </div>
         )}
 
-        <label className="mb-1 block text-xs font-semibold">Motivo obligatorio *</label>
+        <label className="mb-1.5 block text-sm font-semibold" style={{ color: 'var(--ink)' }}>
+          Motivo obligatorio *
+        </label>
         <input
           required
           autoFocus
-          className="field-input mb-4"
+          className="field-input mb-4 text-sm font-medium"
           value={reason}
           onChange={(e) => setReason(e.target.value)}
           placeholder="Ej. Cambio de billete de C$ 500 o verificación de sencillo"
         />
 
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn" onClick={onClose}>
+        <div className="flex justify-end gap-2.5">
+          <button type="button" className="btn text-sm font-semibold" onClick={onClose}>
             Cancelar
           </button>
-          <button type="submit" disabled={busy} className="btn btn-primary">
+          <button type="submit" disabled={busy} className="btn btn-primary text-sm font-semibold">
             {busy ? 'Enviando pulso...' : 'Registrar y abrir CAJA 3'}
           </button>
         </div>
