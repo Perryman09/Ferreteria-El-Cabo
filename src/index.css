@@ -458,7 +458,14 @@ input[type="number"],
   overflow-y: auto;
 }
 
+/* Los iconos conservan su tamaño; las etiquetas son las que se recortan al contraerse */
+.sidebar-rail svg {
+  flex-shrink: 0;
+}
+
 .sidebar-rail .rail-label {
+  min-width: 0;
+  overflow: hidden;
   opacity: 0;
   white-space: nowrap;
   transition: opacity 150ms ease;
