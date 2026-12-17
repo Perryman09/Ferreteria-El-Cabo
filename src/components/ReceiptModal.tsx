@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileDown, FileText, MessageCircle, Printer, X } from 'lucide-react';
 import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
@@ -6,6 +6,7 @@ import { formatMoney, formatNumber, formatQty, round2 } from '@/lib/money';
 import { triggerThermalPrint } from '@/services/hardwareService';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
+import { useApp } from '@/context/AppContext';
 import { logoTicket as ticketLogo } from '@/assets/logos';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
@@ -48,8 +49,39 @@ function escapeHtml(value: string): string {
     .replace(/'/g, '&#39;');
 }
 
+type SaleLine = SaleDocument['items'][number];
+/** Devuelve la unidad vendida de una línea (abreviatura) o null si no se conoce. */
+export type SaleUnitResolver = (item: SaleLine) => string | null;
+
+/**
+ * Unidad vendida por línea a partir del catálogo cargado (sin cambiar la BD): si se vendió una
+ * presentación distinta a la unidad base se usa su nombre (p. ej. «Caja»); si no, la abreviatura de
+ * la unidad base del producto (tabla units, p. ej. «und», «m», «lb»).
+ */
+export function useSaleUnitResolver(): SaleUnitResolver {
+  const { catalog } = useApp();
+  return useCallback(
+    (item: SaleLine) => {
+      if (item.presentation_id) {
+        const pres = catalog.presentations.find((p) => p.id === item.presentation_id);
+        if (pres && pres.factor !== 1) return pres.name;
+      }
+      const prod = catalog.products.find((p) => p.id === item.product_id);
+      const unit = prod?.base_unit_id ? catalog.units.find((u) => u.id === prod.base_unit_id) : undefined;
+      return unit?.abbreviation?.trim() || null;
+    },
+    [catalog],
+  );
+}
+
+/** Cantidad con su unidad («3 m», «2.5 lb», «4 und»); sin unidad conocida, solo la cantidad. */
+export function formatQtyWithUnit(item: SaleLine, unitOf?: SaleUnitResolver): string {
+  const unit = unitOf?.(item);
+  return unit ? `${formatQty(item.quantity)} ${unit}` : formatQty(item.quantity);
+}
+
 /** Datos comunes de la factura (PDF y vista digital), con la misma estructura que la cotización. */
-function saleInvoiceData(doc: SaleDocument) {
+function saleInvoiceData(doc: SaleDocument, unitOf?: SaleUnitResolver) {
   const { sale, items, payments, customer, cashier_name } = doc;
   const folioStr = String(sale.folio).padStart(5, '0');
   const dateStr = new Date(sale.created_at).toLocaleString('es-NI', {
@@ -65,6 +97,7 @@ function saleInvoiceData(doc: SaleDocument) {
   const lines = items.map((it) => ({
     description: it.description,
     quantity: it.quantity,
+    qtyLabel: formatQtyWithUnit(it, unitOf),
     unitPrice: it.unit_price,
     discount: it.discount,
     importe: round2(it.quantity * it.unit_price),
@@ -86,15 +119,15 @@ function saleInvoiceData(doc: SaleDocument) {
 type InvoiceLine = ReturnType<typeof saleInvoiceData>['lines'][number];
 
 /** Parámetros del PDF de la factura: misma estructura que el PDF de cotizaciones (exportToPdf). */
-export function buildSaleInvoicePdfParams(doc: SaleDocument): PdfExportParams<InvoiceLine> {
-  const d = saleInvoiceData(doc);
+export function buildSaleInvoicePdfParams(doc: SaleDocument, unitOf?: SaleUnitResolver): PdfExportParams<InvoiceLine> {
+  const d = saleInvoiceData(doc, unitOf);
   return {
     filename: `factura_${d.folioStr}`,
     title: `Factura de Venta #${d.folioStr}${doc.isReprint ? ' (copia)' : ''}`,
     subtitle: `Cliente: ${d.customerName} · Fecha: ${d.dateStr}`,
     columns: [
       { header: 'Descripción', value: (r) => r.description },
-      { header: 'Cantidad', value: (r) => formatQty(r.quantity) },
+      { header: 'Cantidad', value: (r) => r.qtyLabel },
       { header: 'Precio Unitario', value: (r) => formatMoney(r.unitPrice) },
       { header: 'Importe', value: (r) => formatMoney(r.importe) },
     ],
@@ -109,8 +142,8 @@ export function buildSaleInvoicePdfParams(doc: SaleDocument): PdfExportParams<In
 }
 
 /** Descarga la factura de venta en PDF (`factura_<numero>.pdf`) con la estructura de cotizaciones. */
-export function downloadSaleInvoicePdf(doc: SaleDocument): void {
-  exportToPdf(buildSaleInvoicePdfParams(doc));
+export function downloadSaleInvoicePdf(doc: SaleDocument, unitOf?: SaleUnitResolver): void {
+  exportToPdf(buildSaleInvoicePdfParams(doc, unitOf));
 }
 
 /**
@@ -120,8 +153,9 @@ export function downloadSaleInvoicePdf(doc: SaleDocument): void {
  */
 export async function shareSaleInvoiceWhatsApp(
   doc: SaleDocument,
+  unitOf?: SaleUnitResolver,
 ): Promise<{ text: string; tone: 'ok' | 'danger' } | null> {
-  const d = saleInvoiceData(doc);
+  const d = saleInvoiceData(doc, unitOf);
   const digits = (doc.customer?.phone ?? '').replace(/\D/g, '');
   const phone = digits.length === 8 ? `505${digits}` : digits;
   const message = [
@@ -132,7 +166,7 @@ export async function shareSaleInvoiceWhatsApp(
     `*TOTAL: ${formatMoney(doc.sale.total)}*`,
   ].join('\n');
 
-  const file = exportToPdfFile(buildSaleInvoicePdfParams(doc));
+  const file = exportToPdfFile(buildSaleInvoicePdfParams(doc, unitOf));
 
   if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
     try {
@@ -162,6 +196,7 @@ export async function shareSaleInvoiceWhatsApp(
 
 /** Botón «Enviar por WhatsApp» compartido por el comprobante del POS y el detalle de venta. */
 export function WhatsAppInvoiceButton({ doc }: { doc: SaleDocument }) {
+  const unitOf = useSaleUnitResolver();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; tone: 'ok' | 'danger' } | null>(null);
   return (
@@ -175,7 +210,7 @@ export function WhatsAppInvoiceButton({ doc }: { doc: SaleDocument }) {
         onClick={async () => {
           setBusy(true);
           try {
-            setFeedback(await shareSaleInvoiceWhatsApp(doc));
+            setFeedback(await shareSaleInvoiceWhatsApp(doc, unitOf));
           } finally {
             setBusy(false);
           }
@@ -201,17 +236,17 @@ export function WhatsAppInvoiceButton({ doc }: { doc: SaleDocument }) {
  * Factura digital (tamaño carta) en una ventana nueva, con la misma estructura visual que la
  * cotización impresa: encabezado del negocio, datos del documento, tabla, totales y nota.
  */
-export function openSaleInvoiceDigital(doc: SaleDocument): boolean {
+export function openSaleInvoiceDigital(doc: SaleDocument, unitOf?: SaleUnitResolver): boolean {
   const win = window.open('', '_blank', 'width=860,height=720');
   if (!win) return false;
   const { branch, customer, sale } = doc;
-  const d = saleInvoiceData(doc);
+  const d = saleInvoiceData(doc, unitOf);
   const rowsHtml = d.lines
     .map(
       (it) => `
         <tr>
           <td>${escapeHtml(it.description)}</td>
-          <td style="text-align:right">${escapeHtml(formatQty(it.quantity))}</td>
+          <td style="text-align:right;white-space:nowrap">${escapeHtml(it.qtyLabel)}</td>
           <td style="text-align:right">${escapeHtml(formatMoney(it.unitPrice))}</td>
           <td style="text-align:right">${escapeHtml(formatMoney(it.discount))}</td>
           <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.importe))}</td>
@@ -293,6 +328,7 @@ export function openSaleInvoiceDigital(doc: SaleDocument): boolean {
 }
 
 export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
+  const unitOf = useSaleUnitResolver();
   const { sale, items, payments, customer, cashier_name, branch, isReprint } = doc;
   const dateStr = new Date(sale.created_at).toLocaleString('es-NI', {
     day: 'numeric',
@@ -380,7 +416,10 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
                     <span className="receipt-item-detail">Descuento: -C$ {formatNumber(item.discount)}</span>
                   )}
                 </td>
-                <td className="col-qty">{formatQty(item.quantity)}</td>
+                <td className="col-qty">
+                  {formatQty(item.quantity)}
+                  {unitOf(item) && <span className="receipt-qty-unit">{unitOf(item)}</span>}
+                </td>
                 <td className="col-total">C$ {formatNumber(item.discount > 0 ? lineGross : item.total)}</td>
               </tr>
             );
@@ -454,6 +493,7 @@ interface ReceiptModalProps {
 }
 
 export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalProps) {
+  const unitOf = useSaleUnitResolver();
   useEffect(() => {
     if (!doc) return;
     const onKey = (e: KeyboardEvent) => {
@@ -523,7 +563,7 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
             <button type="button" className="btn" onClick={onClose}>
               Cerrar (Esc)
             </button>
-            <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc)}>
+            <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc, unitOf)}>
               <FileDown size={16} />
               Descargar PDF
             </button>
@@ -531,7 +571,7 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
               type="button"
               className="btn font-semibold"
               onClick={() => {
-                if (!openSaleInvoiceDigital(doc)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
+                if (!openSaleInvoiceDigital(doc, unitOf)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
               }}
             >
               <FileText size={16} />

@@ -3,7 +3,14 @@ import { formatMoney, formatQty } from '@/lib/money';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { InfoCell, LargeModal } from './ui/LargeModal';
-import { ReceiptPaper, WhatsAppInvoiceButton, downloadSaleInvoicePdf, openSaleInvoiceDigital } from './ReceiptModal';
+import {
+  ReceiptPaper,
+  WhatsAppInvoiceButton,
+  downloadSaleInvoicePdf,
+  formatQtyWithUnit,
+  openSaleInvoiceDigital,
+  useSaleUnitResolver,
+} from './ReceiptModal';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
@@ -30,6 +37,7 @@ interface SaleDetailModalProps {
 
 /** Modal grande con toda la información de una venta y la vista previa de la factura. */
 export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetailModalProps) {
+  const unitOf = useSaleUnitResolver();
   if (!doc) return null;
   const { sale, items, payments, customer, cashier_name, register } = doc;
   const folio = `#${String(sale.folio).padStart(6, '0')}`;
@@ -51,14 +59,14 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
       subtitle={`${dateStr} · ${STATUS_LABEL[sale.status] ?? sale.status}`}
       actions={
         <>
-          <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc)}>
+          <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc, unitOf)}>
             <FileDown size={16} /> Descargar PDF
           </button>
           <button
             type="button"
             className="btn font-semibold"
             onClick={() => {
-              if (!openSaleInvoiceDigital(doc)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
+              if (!openSaleInvoiceDigital(doc, unitOf)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
             }}
           >
             <FileText size={16} /> Factura digital
@@ -117,7 +125,7 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
                           </div>
                         )}
                       </td>
-                      <td className="text-right tabular-nums">{formatQty(it.quantity)}</td>
+                      <td className="whitespace-nowrap text-right tabular-nums">{formatQtyWithUnit(it, unitOf)}</td>
                       <td className="text-right tabular-nums">{formatMoney(it.unit_price)}</td>
                       <td className="text-right tabular-nums">{it.discount > 0 ? formatMoney(it.discount) : '—'}</td>
                       <td className="text-right font-bold tabular-nums">{formatMoney(it.subtotal)}</td>
