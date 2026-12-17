@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Link2, PackagePlus, Sparkles, Upload } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { sheetRowsKeepingCodes } from '@/lib/sheetRows';
 import { useApp } from '@/context/AppContext';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
@@ -208,7 +209,7 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
         : XLSX.read(await file.arrayBuffer(), { type: 'array' });
       const sheet = wb.Sheets[wb.SheetNames[0]];
       if (!sheet) throw new Error('El archivo no contiene hojas con datos.');
-      const data = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true });
+      const data = sheetRowsKeepingCodes(sheet);
       if (data.length === 0) throw new Error('El archivo no tiene filas.');
       if (data.length > MAX_ROWS) throw new Error(`El archivo excede el máximo de ${MAX_ROWS} líneas.`);
       const hdrs = Object.keys(data[0]);

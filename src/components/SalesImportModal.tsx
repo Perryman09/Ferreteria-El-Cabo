@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Upload } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { sheetRowsKeepingCodes } from '@/lib/sheetRows';
 import { useApp } from '@/context/AppContext';
 import { formatMoney, round2 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
@@ -206,8 +207,7 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
       const sheet = wb.Sheets[wb.SheetNames[0]];
       if (!sheet) throw new Error('El archivo no contiene hojas con datos.');
       const headerRow = findHeaderRow(sheet);
-      const data = XLSX.utils
-        .sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true, range: headerRow })
+      const data = sheetRowsKeepingCodes(sheet, { range: headerRow })
         // Filas totalmente vacías (separadores, pies de página) se ignoran
         .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''));
       if (data.length === 0) throw new Error('El archivo no tiene filas.');

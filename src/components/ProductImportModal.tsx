@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
+import { sheetRowsKeepingCodes } from '@/lib/sheetRows';
 import { createQuickTaxon, saveProductComplete } from '@/services/posBackend';
 import type { CatalogBundle } from '@/types/domain';
 
@@ -147,7 +148,7 @@ export function ProductImportModal({
         : XLSX.read(await file.arrayBuffer(), { type: 'array' });
       const sheet = wb.Sheets[wb.SheetNames[0]];
       if (!sheet) throw new Error('El archivo no contiene hojas con datos.');
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true });
+      const rawRows = sheetRowsKeepingCodes(sheet);
       if (rawRows.length === 0) throw new Error('El archivo no tiene filas de productos.');
       if (rawRows.length > MAX_ROWS) throw new Error(`El archivo excede el máximo de ${MAX_ROWS} filas por importación.`);
 

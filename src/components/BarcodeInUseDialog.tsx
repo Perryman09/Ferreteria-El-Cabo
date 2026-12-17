@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { AlertTriangle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import type { CatalogBundle } from '@/types/domain';
+import { looseBarcodeKey } from '@/lib/search';
 
 /** Dueño de un código de barras ya registrado (producto y, si aplica, presentación). */
 export interface BarcodeOwner {
@@ -17,6 +18,13 @@ export interface BarcodeOwner {
 }
 
 const norm = (v: string | null | undefined) => (v ?? '').trim().toLowerCase();
+/** Igualdad de códigos: exacta o, si son numéricos, ignorando ceros a la izquierda. */
+const sameCode = (a: string | null | undefined, b: string): boolean => {
+  if (!a) return false;
+  if (norm(a) === norm(b)) return true;
+  const la = looseBarcodeKey(a);
+  return la !== null && la === looseBarcodeKey(b);
+};
 
 /**
  * Busca en el catálogo cargado (funciona en Modo Local) qué producto ya usa el código:
@@ -30,9 +38,9 @@ export function findBarcodeOwner(
 ): BarcodeOwner | null {
   const c = norm(code);
   if (!c) return null;
-  const prod = catalog.products.find((p) => p.id !== excludeProductId && norm(p.barcode) === c);
+  const prod = catalog.products.find((p) => p.id !== excludeProductId && sameCode(p.barcode, c));
   if (prod) return { code: code.trim(), productId: prod.id, productName: prod.name, sku: prod.sku ?? null };
-  const pres = catalog.presentations.find((p) => p.product_id !== excludeProductId && norm(p.barcode) === c);
+  const pres = catalog.presentations.find((p) => p.product_id !== excludeProductId && sameCode(p.barcode, c));
   if (pres) {
     const owner = catalog.products.find((p) => p.id === pres.product_id);
     return {

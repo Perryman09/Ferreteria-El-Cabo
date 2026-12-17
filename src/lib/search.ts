@@ -119,10 +119,21 @@ export interface SearchOutput {
   complements: CatalogItem[];
 }
 
+/** Clave de comparación de códigos: solo para códigos numéricos, sin ceros a la izquierda. */
+export function looseBarcodeKey(code: string | null | undefined): string | null {
+  const c = (code ?? '').trim();
+  if (!/^\d+$/.test(c)) return null;
+  const stripped = c.replace(/^0+/, '');
+  return stripped || null;
+}
+
 export class ProductSearchIndex {
   private readonly items: CatalogItem[] = [];
   private readonly byId = new Map<string, CatalogItem>();
   private readonly byBarcode = new Map<string, BarcodeHit>();
+  /** Respaldo: código sin ceros a la izquierda (Excel los quita: 013050071 → 13050071) y SKU. */
+  private readonly byBarcodeLoose = new Map<string, BarcodeHit>();
+  private readonly bySku = new Map<string, BarcodeHit>();
   private readonly relationsByProduct = new Map<string, ProductRelationRow[]>();
 
   constructor(params: {
@@ -201,12 +212,24 @@ export class ProductSearchIndex {
       this.byId.set(product.id, item);
 
       if (product.active && product.barcode) {
-        this.byBarcode.set(product.barcode.trim().toLowerCase(), { item, presentation: null });
+        const hit = { item, presentation: null };
+        this.byBarcode.set(product.barcode.trim().toLowerCase(), hit);
+        const loose = looseBarcodeKey(product.barcode);
+        if (loose && !this.byBarcodeLoose.has(loose)) this.byBarcodeLoose.set(loose, hit);
+      }
+      if (product.active && product.sku) {
+        const key = product.sku.trim().toLowerCase();
+        if (key && !this.bySku.has(key)) this.bySku.set(key, { item, presentation: null });
+        const loose = looseBarcodeKey(product.sku);
+        if (loose && !this.bySku.has(`~${loose}`)) this.bySku.set(`~${loose}`, { item, presentation: null });
       }
       if (product.active) {
         for (const pr of presentations) {
           if (pr.barcode) {
-            this.byBarcode.set(pr.barcode.trim().toLowerCase(), { item, presentation: pr });
+            const hit = { item, presentation: pr };
+            this.byBarcode.set(pr.barcode.trim().toLowerCase(), hit);
+            const loose = looseBarcodeKey(pr.barcode);
+            if (loose && !this.byBarcodeLoose.has(loose)) this.byBarcodeLoose.set(loose, hit);
           }
         }
       }
@@ -221,10 +244,25 @@ export class ProductSearchIndex {
     return this.byId.get(id);
   }
 
+  /**
+   * Busca por código escaneado: 1) código de barras exacto; 2) el mismo código ignorando ceros a la
+   * izquierda (Excel convierte 013050071 en 13050071); 3) SKU exacto o sin ceros a la izquierda
+   * (en el sistema anterior la etiqueta impresa llevaba el SKU).
+   */
   findByBarcode(code: string): BarcodeHit | null {
-    const clean = code.trim().toLowerCase();
+    // Limpia lo que agregan algunos lectores: \r, \n, tabulaciones y caracteres de control
+    // eslint-disable-next-line no-control-regex
+    const clean = code.replace(/[\u0000-\u001f\u007f]/g, '').trim().toLowerCase();
     if (!clean) return null;
-    return this.byBarcode.get(clean) ?? null;
+    const exact = this.byBarcode.get(clean);
+    if (exact) return exact;
+    const loose = looseBarcodeKey(clean);
+    return (
+      (loose ? this.byBarcodeLoose.get(loose) : undefined) ??
+      this.bySku.get(clean) ??
+      (loose ? this.bySku.get(`~${loose}`) : undefined) ??
+      null
+    );
   }
 
   search(query: string, limit = 30, includeInactive = false): SearchOutput {
