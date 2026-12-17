@@ -346,8 +346,10 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
       const hit = searchIndex.findByBarcode(code);
       if (isPosFocus && directPosScan && hit) {
-        addProductToCart(hit.item.product.id, hit.presentation?.id ?? null, 1);
-        notify(`Agregado: ${hit.item.product.name}`, 'ok');
+        // Solo confirmar «Agregado» si realmente se agregó (si supera el stock, queda solo la advertencia)
+        if (addProductToCart(hit.item.product.id, hit.presentation?.id ?? null, 1)) {
+          notify(`Agregado: ${hit.item.product.name}`, 'ok');
+        }
         return;
       }
       setScannedCode(code);
