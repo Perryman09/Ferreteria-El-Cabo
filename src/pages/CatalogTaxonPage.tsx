@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Edit3, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { Edit3, Plus, Save, Search, Trash2, Upload, X } from 'lucide-react';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useApp } from '@/context/AppContext';
 import { deleteTaxon, saveTaxon, type TaxonKind } from '@/services/posBackend';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
+import { TaxonImportModal } from '@/components/TaxonImportModal';
 
 interface CatalogTaxonPageProps {
   kind: TaxonKind;
@@ -57,6 +58,7 @@ export function CatalogTaxonPage({ kind }: CatalogTaxonPageProps) {
   const [error, setError] = useState<string | null>(null);
   const [toDelete, setToDelete] = useState<{ id: string; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [importOpen, setImportOpen] = useState(false);
 
   const canEdit = hasPermission('catalog.edit');
 
@@ -172,9 +174,14 @@ export function CatalogTaxonPage({ kind }: CatalogTaxonPageProps) {
           </p>
         </div>
         {canEdit && (
-          <button type="button" className="btn btn-primary text-base" onClick={openNew}>
-            <Plus size={18} /> Nueva {labels.singular}
-          </button>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="btn text-base font-semibold" onClick={() => setImportOpen(true)}>
+              <Upload size={18} /> Importar
+            </button>
+            <button type="button" className="btn btn-primary text-base" onClick={openNew}>
+              <Plus size={18} /> Nueva {labels.singular}
+            </button>
+          </div>
         )}
       </div>
 
@@ -371,6 +378,15 @@ export function CatalogTaxonPage({ kind }: CatalogTaxonPageProps) {
           </div>
         )}
       </BentoCard>
+
+      <TaxonImportModal
+        open={importOpen && canEdit}
+        kind={kind}
+        catalog={catalog}
+        onClose={() => setImportOpen(false)}
+        onCatalogRefresh={refreshCatalog}
+        onFinished={(summary, hadErrors) => notify(summary, hadErrors ? 'warn' : 'ok')}
+      />
 
       <ConfirmDialog
         open={Boolean(toDelete)}
