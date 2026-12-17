@@ -11,6 +11,7 @@ import {
 } from '@/services/posBackend';
 import type { PaymentMethod } from '@/types/database';
 import type { CashSessionSummary } from '@/types/domain';
+import { toErrorMessage } from '@/services/syncEngine';
 
 export const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
@@ -105,7 +106,7 @@ export function CloseCashModal({
       try {
         setLoadedSummary(await getCashSessionSummary(sessionId));
       } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'danger');
+        notify(toErrorMessage(err), 'danger');
       } finally {
         setLoadingSummary(false);
       }
@@ -151,7 +152,7 @@ export function CloseCashModal({
       onClosed?.(result);
       onClose();
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setBusy(false);
     }
@@ -194,7 +195,12 @@ export function CloseCashModal({
               <div className="font-bold" style={{ color: 'var(--ink)' }}>
                 Conteo de efectivo en gaveta
               </div>
-              <DenominationGrid denominations={denominations} counts={internalCounts} onChange={setInternalCounts} />
+              <DenominationGrid
+                denominations={denominations}
+                counts={internalCounts}
+                onChange={setInternalCounts}
+                showDirectTotal
+              />
               <div>
                 <label className="mb-1.5 block text-sm font-bold" style={{ color: 'var(--ink)' }}>
                   Observaciones del cierre

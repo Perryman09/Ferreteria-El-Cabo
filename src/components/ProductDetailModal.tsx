@@ -4,6 +4,30 @@ import { formatMoney, formatQty } from '@/lib/money';
 import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
 import { adjustInventoryStock } from '@/services/posBackend';
+import type { ProductRow } from '@/types/database';
+import { toErrorMessage } from '@/services/syncEngine';
+
+/** IVA del precio de compra (Nicaragua 15 %). Regla: el costo de compra SÍ incluye IVA; la venta NO lleva IVA. */
+export const PURCHASE_TAX_RATE = 15;
+
+/** Costo de compra con IVA (misma fórmula en la tabla de Productos y en la ficha de detalle). */
+export function purchaseCostWithTax(p: Pick<ProductRow, 'cost'>): number {
+  const cost = Number.isFinite(p.cost) ? Math.max(0, p.cost) : 0;
+  return Math.round(cost * (1 + PURCHASE_TAX_RATE / 100) * 100) / 100;
+}
+
+/**
+ * Margen real del producto con sus datos actuales: (precio de venta sin IVA − costo con IVA) / precio.
+ * Nunca devuelve NaN ni Infinity (sin precio → 0 %).
+ */
+export function productMarginSnapshot(p: Pick<ProductRow, 'cost' | 'price' | 'is_taxable' | 'tax_rate'>) {
+  const snap = computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate);
+  return {
+    ...snap,
+    marginPct: Number.isFinite(snap.marginPct) ? snap.marginPct : 0,
+    netProfit: Number.isFinite(snap.netProfit) ? snap.netProfit : 0,
+  };
+}
 
 interface ProductDetailModalProps {
   item: CatalogItem | null;
@@ -83,7 +107,7 @@ export function ProductDetailModal({
   if (!item) return null;
 
   const p = item.product;
-  const snap1 = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
+  const snap1 = productMarginSnapshot(p);
   const loc = [p.aisle, p.shelf, p.bin].filter(Boolean).join('-');
   const isOut = !p.is_kit && p.stock <= 0;
   const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
@@ -117,7 +141,7 @@ export function ProductDetailModal({
       setReason('');
       setAdjustOpen(false);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(toErrorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -301,15 +325,40 @@ export function ProductDetailModal({
                   {pr.label}
                 </div>
                 <div className="mt-1 text-3xl font-bold tabular-nums">{formatMoney(pr.snap.finalPrice)}</div>
-                <div className="text-sm font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  {canViewCost && pr.exTax > 0 ? `Margen ${pr.snap.marginPct}%` : 'Precio final'}
-                </div>
+                {canViewCost && pr.exTax > 0 ? (
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-semibold tabular-nums">
+                    <span
+                      className="inline-flex rounded-full border px-2 py-0.5 font-bold"
+                      style={{
+                        backgroundColor: pr.snap.marginPct >= 0 ? 'var(--ok-bg)' : 'var(--danger-bg)',
+                        borderColor: pr.snap.marginPct >= 0 ? 'var(--ok-border)' : 'var(--danger-border)',
+                        color: pr.snap.marginPct >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)',
+                      }}
+                    >
+                      Margen {pr.snap.marginPct.toFixed(1)}%
+                    </span>
+                    <span style={{ color: pr.snap.netProfit >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}>
+                      Ganancia {formatMoney(pr.snap.netProfit)} por unidad
+                    </span>
+                  </div>
+                ) : (
+                  <div className="text-sm font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                    {canViewCost ? 'Sin precio de venta: margen 0 %' : 'Precio final (sin IVA)'}
+                  </div>
+                )}
               </div>
             ))}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {canViewCost && <DataCell label="Precio de Compra">{formatMoney(p.cost)}</DataCell>}
+            {canViewCost && (
+              <DataCell label="Precio de Compra (con IVA)">
+                <span className="font-bold tabular-nums">{formatMoney(purchaseCostWithTax(p))}</span>
+                <div className="text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                  Sin IVA: {formatMoney(p.cost)}
+                </div>
+              </DataCell>
+            )}
             <DataCell label="Proveedor habitual">{supplierName ?? '—'}</DataCell>
             <DataCell label="Ubicación">
               {loc ? (

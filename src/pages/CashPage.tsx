@@ -36,6 +36,7 @@ import {
 } from '@/services/posBackend';
 import type { CashSessionRow, PaymentMethod } from '@/types/database';
 import type { CashSessionSummary } from '@/types/domain';
+import { toErrorMessage } from '@/services/syncEngine';
 
 type CashTab = 'drawer' | 'movement' | 'x_cut' | 'z_close';
 
@@ -111,7 +112,7 @@ export function CashPage() {
         setCloseSummary(sum);
         return sum;
       } catch (err) {
-        notify(err instanceof Error ? err.message : String(err), 'danger');
+        notify(toErrorMessage(err), 'danger');
         return null;
       } finally {
         setLoadingSummary(false);
@@ -141,7 +142,7 @@ export function CashPage() {
       setSessionHistory(res.sessions);
       setHistoryNames(res.names);
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setLoadingHistory(false);
     }
@@ -308,7 +309,7 @@ export function CashPage() {
         'ok',
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setBusy(false);
     }
@@ -341,7 +342,7 @@ export function CashPage() {
       setTab('drawer');
       notify('Movimiento de efectivo registrado.', 'ok');
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setBusy(false);
     }
@@ -373,7 +374,7 @@ export function CashPage() {
       setXSummary(sum);
       setTab('x_cut');
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setBusy(false);
     }
@@ -1405,7 +1406,7 @@ export function CashPage() {
                     </div>
                   </div>
 
-                  <DenominationGrid denominations={denominations} counts={zCounts} onChange={setZCounts} />
+                  <DenominationGrid denominations={denominations} counts={zCounts} onChange={setZCounts} showDirectTotal />
 
                   {/* Comparativa en vivo: Total esperado vs Efectivo contado vs Diferencia */}
                   <div className="grid gap-3.5 sm:grid-cols-3">

@@ -26,12 +26,19 @@ import { PurchaseImportModal, type ImportedPurchaseLine } from '@/components/Pur
 import { useApp } from '@/context/AppContext';
 import { exportToPdf } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
-import { deleteSupplier, fetchPurchasesBundle, registerPurchase, saveSupplier } from '@/services/posBackend';
+import {
+  deleteSupplier,
+  fetchPurchasesBundle,
+  registerPurchase,
+  saveSupplier,
+  updateProductBarcodes,
+} from '@/services/posBackend';
 import type { ProductRow, PurchaseItemRow, PurchaseRow, SupplierRow } from '@/types/database';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { InfoCell, LargeModal } from '@/components/ui/LargeModal';
+import { toErrorMessage } from '@/services/syncEngine';
 
 type PurchasesViewTab = 'history' | 'new';
 type SupplierStatusFilter = 'all' | 'active' | 'inactive';
@@ -43,6 +50,8 @@ interface PurchaseDraftLine {
   quantity: number;
   factor: number;
   unit_cost: number;
+  /** Código de barras de la fila: se precarga del producto y, si se edita, se guarda al registrar la compra. */
+  barcode: string;
 }
 
 const EMPTY_SUPPLIER_FORM: Partial<SupplierRow> & { name: string } = {
@@ -112,7 +121,7 @@ export function PurchasesPage() {
       setPurchases(res.purchases);
       setPurchaseItems(res.items);
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setLoading(false);
     }
@@ -138,6 +147,7 @@ export function PurchasesPage() {
           quantity: 1,
           factor: 1,
           unit_cost: prod.cost,
+          barcode: prod.barcode ?? '',
         };
         const emptyIdx = prev.findIndex((l) => !l.product_id);
         if (emptyIdx >= 0) {
@@ -306,6 +316,7 @@ export function PurchasesPage() {
         quantity: 1,
         factor: 1,
         unit_cost: prod.cost,
+        barcode: prod.barcode ?? '',
       };
       if (emptyIdx >= 0) {
         const copy = [...prev];
@@ -323,7 +334,11 @@ export function PurchasesPage() {
     if (result.supplierId) setSupplierId(result.supplierId);
     setLines((prev) => [
       ...prev.filter((l) => l.product_id),
-      ...result.lines.map((l) => ({ id: crypto.randomUUID(), ...l })),
+      ...result.lines.map((l) => ({
+        id: crypto.randomUUID(),
+        ...l,
+        barcode: catalog.products.find((p) => p.id === l.product_id)?.barcode ?? '',
+      })),
     ]);
     notify(
       `${result.lines.length} línea(s) cargadas desde la factura${
@@ -365,6 +380,22 @@ export function PurchasesPage() {
         })),
       });
       setMarginWarnings(res.margin_warnings);
+
+      // Persiste en el producto el código de barras ingresado o editado en la fila
+      const barcodeChanges = new Map<string, string | null>();
+      for (const l of valid) {
+        const prod = catalog.products.find((p) => p.id === l.product_id);
+        const next = l.barcode.trim() || null;
+        if (prod && next !== (prod.barcode?.trim() || null)) barcodeChanges.set(l.product_id, next);
+      }
+      if (barcodeChanges.size > 0) {
+        const bc = await updateProductBarcodes(
+          [...barcodeChanges.entries()].map(([productId, barcode]) => ({ productId, barcode })),
+        );
+        if (bc.errors.length > 0) notify(`Códigos de barras no guardados: ${bc.errors.join(' · ')}`, 'warn');
+        else if (bc.updated > 0) notify(`${bc.updated} código(s) de barras actualizados en Productos.`, 'ok');
+      }
+
       setInvoiceNumber('');
       setNotes('');
       setLines([]);
@@ -377,7 +408,7 @@ export function PurchasesPage() {
         res.margin_warnings.length > 0 ? 'warn' : 'ok',
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setBusy(false);
     }
@@ -406,7 +437,7 @@ export function PurchasesPage() {
       }
       notify(`Proveedor "${saved.name}" guardado correctamente.`, 'ok');
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setBusy(false);
     }
@@ -418,7 +449,7 @@ export function PurchasesPage() {
       await refreshCatalog();
       notify(`Proveedor "${sup.name}" ${!sup.active ? 'activado' : 'desactivado'}.`, 'info');
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     }
   };
 
@@ -437,7 +468,7 @@ export function PurchasesPage() {
         'ok',
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     }
   };
 
@@ -1097,6 +1128,7 @@ export function PurchasesPage() {
                 <thead>
                   <tr className="text-left">
                     <th>Producto</th>
+                    <th>Código de barras</th>
                     <th>Unidad de compra</th>
                     <th className="text-right">Cantidad</th>
                     <th className="text-right">Costo (sin IVA)</th>
@@ -1137,6 +1169,30 @@ export function PurchasesPage() {
                               Stock actual: {formatQty(prod.stock)} {baseUnit?.abbreviation ?? 'und'}
                             </div>
                           )}
+                        </td>
+
+                        <td className="align-top" data-scan-isolated="true">
+                          <input
+                            className="field-input w-40 font-mono text-sm font-semibold"
+                            placeholder={prod?.sku ? `SKU ${prod.sku}` : 'Escanee o escriba'}
+                            aria-label={`Código de barras de ${prod?.name ?? 'la fila'}`}
+                            title="Haga clic aquí y escanee: la lectura queda solo en este campo"
+                            data-barcode-passthrough="true"
+                            data-scan-isolated="true"
+                            autoComplete="off"
+                            value={line.barcode}
+                            onChange={(e) => {
+                              const value = e.target.value;
+                              setLines((prev) => prev.map((l) => (l.id === line.id ? { ...l, barcode: value } : l)));
+                            }}
+                            onKeyDown={(e) => {
+                              // El Enter automático del escáner no envía el formulario ni dispara búsquedas
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                              }
+                            }}
+                          />
                         </td>
 
                         <td className="align-top">
@@ -1226,7 +1282,7 @@ export function PurchasesPage() {
                   })}
                   {lines.length === 0 && (
                     <tr>
-                      <td colSpan={9} className="py-8 text-center text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                      <td colSpan={10} className="py-8 text-center text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
                         Agregue productos con el buscador rápido o con «Importar factura (CSV/Excel)».
                       </td>
                     </tr>

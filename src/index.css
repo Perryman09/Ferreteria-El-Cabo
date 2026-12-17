@@ -566,9 +566,10 @@ input[type="number"],
   color: #000000;
   -webkit-text-fill-color: #000000;
   font-family: Arial, "Segoe UI", Roboto, sans-serif;
-  font-size: 11.5px;
-  line-height: 1.3;
-  font-weight: 400;
+  /* Letra más grande y con más peso para lectura rápida del ticket térmico */
+  font-size: 13px;
+  line-height: 1.42;
+  font-weight: 600;
 }
 
 .receipt-printable * {
@@ -614,8 +615,9 @@ input[type="number"],
   display: flex;
   justify-content: space-between;
   gap: 6px;
-  font-size: 11px;
-  margin: 2px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  margin: 3px 0;
 }
 
 .receipt-kv > span:last-child {
@@ -638,14 +640,14 @@ input[type="number"],
 }
 
 .receipt-subline {
-  font-size: 11px;
-  font-weight: 400;
+  font-size: 12px;
+  font-weight: 600;
   text-align: center;
   margin: 1px 0;
 }
 
 .receipt-reprint-banner {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 700;
   text-align: center;
   border: 1px solid #000000;
@@ -660,13 +662,13 @@ input[type="number"],
 }
 
 .receipt-meta {
-  font-size: 11px;
-  font-weight: 400;
+  font-size: 12.5px;
+  font-weight: 600;
   margin: 1px 0;
 }
 
 .receipt-folio {
-  font-weight: 700;
+  font-weight: 800;
 }
 
 .receipt-table {
@@ -677,87 +679,89 @@ input[type="number"],
 }
 
 .receipt-table th {
-  font-size: 11px;
-  font-weight: 700;
-  border-bottom: 1px solid #000000;
-  padding: 2px 0;
+  font-size: 12.5px;
+  font-weight: 800;
+  border-bottom: 1.5px solid #000000;
+  padding: 3px 0;
 }
 
 .receipt-table td {
   vertical-align: top;
-  padding: 3px 0;
-  font-size: 11px;
+  padding: 4px 0;
+  font-size: 13px;
+  font-weight: 600;
 }
 
 .receipt-table .col-desc {
-  width: 54%;
+  width: 50%;
   text-align: left;
   word-break: break-word;
   padding-right: 4px;
 }
 
 .receipt-table .col-qty {
-  width: 16%;
+  width: 14%;
   text-align: right;
-  padding-right: 12px;
+  padding-right: 6px;
   white-space: nowrap;
-  font-weight: 400;
+  font-weight: 700;
 }
 
 .receipt-table .col-total {
-  width: 30%;
+  width: 36%;
   text-align: right;
   white-space: nowrap;
-  font-weight: 400;
+  font-weight: 700;
 }
 
 .receipt-item-name {
+  font-size: 13.5px;
   font-weight: 700;
   display: block;
 }
 
 .receipt-item-detail {
-  font-weight: 400;
-  font-size: 10.5px;
+  font-weight: 600;
+  font-size: 11.5px;
   display: block;
 }
 
 .receipt-totals-row {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
-  font-weight: 400;
-  margin: 2px 0;
+  font-size: 13px;
+  font-weight: 700;
+  margin: 3px 0;
 }
 
 .receipt-grand-total {
   display: flex;
   justify-content: space-between;
-  font-size: 15px;
-  font-weight: 700;
-  border-top: 1px solid #000000;
-  border-bottom: 1px solid #000000;
-  padding: 3px 0;
+  font-size: 18px;
+  font-weight: 800;
+  border-top: 2px solid #000000;
+  border-bottom: 2px solid #000000;
+  padding: 4px 0;
   margin: 4px 0;
 }
 
 .receipt-policy-title {
-  font-size: 10.5px;
+  font-size: 11.5px;
   font-weight: 700;
   text-align: center;
   margin: 6px 0 2px 0;
 }
 
 .receipt-policy-text {
-  font-size: 10.5px;
-  font-weight: 400;
+  font-size: 11.5px;
+  font-weight: 600;
   text-align: center;
   margin: 0;
 }
 
 .receipt-thanks {
-  font-size: 11px;
-  font-weight: 400;
+  font-size: 12.5px;
+  font-weight: 700;
   text-align: center;
   margin: 5px 0 0 0;
 }
@@ -798,6 +802,13 @@ input[type="number"],
     margin: 0 !important;
     padding: 0 !important;
     background: #ffffff !important;
+    break-after: avoid !important;
+    page-break-after: avoid !important;
+  }
+
+  #printable-receipt .receipt-table {
+    width: 100% !important;
+    table-layout: fixed !important;
   }
 
   #printable-receipt .receipt-printable {

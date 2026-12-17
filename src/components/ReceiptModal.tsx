@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, X } from 'lucide-react';
+import { FileDown, Printer, X } from 'lucide-react';
+import { exportToPdf } from '@/lib/exportUtils';
 import { formatNumber, formatQty } from '@/lib/money';
 import { triggerThermalPrint } from '@/services/hardwareService';
 import type { PaymentMethod } from '@/types/database';
@@ -36,6 +37,69 @@ function folioBars(folio: string): string {
     })
     .join('')
     .trim();
+}
+
+/**
+ * Descarga la factura de venta en PDF (`factura_<numero>.pdf`) con la misma librería que cotizaciones
+ * (jsPDF + autotable): encabezado Ferretería El Cabo, datos de venta/cliente, artículos con precio
+ * unitario final (sin IVA) y bloque de totales alineado al final de la hoja.
+ */
+export function downloadSaleInvoicePdf(doc: SaleDocument): void {
+  const { sale, items, payments, customer, cashier_name, register, branch } = doc;
+  const folio = String(sale.folio).padStart(6, '0');
+  const dateStr = new Date(sale.created_at).toLocaleString('es-NI', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+  const money = (n: number) => `C$ ${formatNumber(n)}`;
+  const clientLabel = customer
+    ? `${customer.name}${customer.tax_id?.trim() ? ` · RUC/Céd.: ${customer.tax_id.trim()}` : ''}`
+    : 'Consumidor final';
+  const paymentSummary = payments.map((p) => METHOD_LABEL[p.method] ?? p.method).join(' + ') || 'Efectivo';
+  const subtotal = sale.total + sale.discount_total;
+
+  const totals: Array<{ label: string; value: string; bold?: boolean }> = [{ label: 'Subtotal', value: money(subtotal) }];
+  if (sale.discount_total > 0) totals.push({ label: 'Descuento', value: `-${money(sale.discount_total)}` });
+  totals.push({ label: 'TOTAL', value: money(sale.total), bold: true });
+  if (sale.cash_received > 0) {
+    totals.push({ label: 'Efectivo recibido', value: money(sale.cash_received) });
+    totals.push({ label: 'Cambio', value: money(Math.round(sale.change_given)) });
+  }
+  if (sale.balance_due > 0) totals.push({ label: 'Saldo pendiente', value: money(sale.balance_due) });
+
+  const footerParts = [
+    `Atendió: ${cashier_name || '-'} · Caja: ${register?.name ?? '-'} · Pago: ${paymentSummary}`,
+    branch?.tax_id?.trim() ? `RUC Ferretería El Cabo: ${branch.tax_id.trim()}` : '',
+    'Precios finales sin IVA.',
+    branch?.receipt_footer?.trim() ?? '',
+    sale.status === 'voided' ? 'VENTA ANULADA' : '',
+  ].filter(Boolean);
+
+  exportToPdf({
+    filename: `factura_${folio}`,
+    title: `Factura de venta #${folio}${doc.isReprint ? ' (copia)' : ''}`,
+    subtitle: `Fecha: ${dateStr} · Cliente: ${clientLabel}`,
+    columns: [
+      { header: 'Cant.', value: (it: SaleDocument['items'][number]) => formatQty(it.quantity) },
+      {
+        header: 'Descripción',
+        value: (it: SaleDocument['items'][number]) =>
+          [it.description, cleanSecondarySpecs(it.description, it.specs)].filter(Boolean).join(' - '),
+      },
+      { header: 'Precio unit. (sin IVA)', value: (it: SaleDocument['items'][number]) => money(it.unit_price) },
+      {
+        header: 'Descuento',
+        value: (it: SaleDocument['items'][number]) => (it.discount > 0 ? `-${money(it.discount)}` : '-'),
+      },
+      { header: 'Total', value: (it: SaleDocument['items'][number]) => money(it.total) },
+    ],
+    rows: items,
+    bottomTotals: totals,
+    footerNote: footerParts.join('  ·  '),
+  });
 }
 
 export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
@@ -268,6 +332,10 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
           >
             <button type="button" className="btn" onClick={onClose}>
               Cerrar (Esc)
+            </button>
+            <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc)}>
+              <FileDown size={16} />
+              Descargar PDF
             </button>
             <button type="button" className="btn btn-primary" onClick={triggerThermalPrint}>
               <Printer size={16} />

@@ -1,14 +1,15 @@
 import { createClient } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured, isNetworkError } from '@/lib/supabase';
+import { supabase, isSupabaseConfigured, isNetworkError, getCachedAuthUser } from '@/lib/supabase';
+import { idbGet, idbSet, listOutbox, removeOutbox, type OutboxRecord } from '@/lib/offlineDb';
 import {
-  enqueueOutbox,
-  idbGet,
-  idbSet,
-  listOutbox,
-  removeOutbox,
-  updateOutboxError,
-  type OutboxRecord,
-} from '@/lib/offlineDb';
+  enqueueSync,
+  getSnapshot,
+  listSyncQueue,
+  setSnapshot,
+  setSnapshots,
+  type SyncQueueItem,
+} from '@/services/offlineStore';
+import { ID_MAP_SNAPSHOT, reportConnectivity, syncNow, toErrorMessage } from '@/services/syncEngine';
 import { breakdownTotal, compactBreakdown, lowCoinAlerts, mergeBreakdown, type Breakdown } from '@/lib/coinChange';
 import { round2, round3 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
@@ -182,6 +183,203 @@ function useLocalEngine(): boolean {
 
 function uid(): string {
   return crypto.randomUUID();
+}
+
+// ================================================================================================
+// Offline-first: copias locales (cache_snapshots) y cola de sincronización (sync_queue)
+// ================================================================================================
+
+const SNAP = {
+  context: 'app_context',
+  customers: 'customers',
+  sales: 'sales',
+  cashMovements: 'cash_movements',
+  offlineSaleDocs: 'offline_sale_docs',
+  dashboard: 'dashboard_dataset',
+  session: (registerId: string) => `active_cash_session:${registerId}`,
+} as const;
+
+const CATALOG_PARTS = [
+  'products',
+  'categories',
+  'brands',
+  'units',
+  'suppliers',
+  'subcategories',
+  'presentations',
+  'aliases',
+  'relations',
+  'kits',
+  'kitItems',
+] as const satisfies ReadonlyArray<keyof CatalogBundle>;
+
+type SessionSnapshot = { session: CashSessionRow | null; drawer: Breakdown };
+
+/** Lee una copia local; si no existe, intenta la clave heredada del almacenamiento anterior. */
+async function readSnap<T>(key: string, legacyKey?: string): Promise<T | undefined> {
+  try {
+    const fresh = await getSnapshot<T>(key);
+    if (fresh !== undefined) return fresh;
+  } catch {
+    // IndexedDB no disponible: se intenta la clave heredada
+  }
+  return legacyKey ? idbGet<T>(legacyKey).catch(() => undefined) : undefined;
+}
+
+async function writeSnap<T>(key: string, data: T): Promise<void> {
+  try {
+    await setSnapshot(key, data);
+  } catch {
+    // Sin almacenamiento local la app sigue en línea; solo se pierde el respaldo offline.
+  }
+}
+
+async function readCatalogSnapshot(): Promise<CatalogBundle | undefined> {
+  const products = await readSnap<ProductRow[]>('products');
+  if (!products) return idbGet<CatalogBundle>(SNAPSHOT_CATALOG_KEY).catch(() => undefined);
+  const out = { products } as CatalogBundle;
+  for (const part of CATALOG_PARTS) {
+    if (part === 'products') continue;
+    (out as unknown as Record<string, unknown>)[part] = (await readSnap<unknown[]>(part)) ?? [];
+  }
+  return out;
+}
+
+async function writeCatalogSnapshot(bundle: CatalogBundle): Promise<void> {
+  const entries: Record<string, unknown> = {};
+  for (const part of CATALOG_PARTS) entries[part] = bundle[part];
+  try {
+    await setSnapshots(entries);
+  } catch {
+    // ignorado: solo afecta el respaldo offline
+  }
+}
+
+async function pendingQueue(): Promise<SyncQueueItem[]> {
+  try {
+    return (await listSyncQueue()).filter((i) => i.status !== 'failed' || i.entity !== 'audit_event');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Aplica sobre datos frescos del servidor los cambios locales que aún no suben (estado de productos,
+ * precios, códigos, stock descontado por ventas offline y sumado por compras offline).
+ */
+function applyPendingToCatalog(bundle: CatalogBundle, queue: SyncQueueItem[]): CatalogBundle {
+  if (queue.length === 0) return bundle;
+  const byId = new Map(bundle.products.map((p) => [p.id, p]));
+  for (const item of queue) {
+    if (item.entity === 'product_bulk_status') {
+      for (const id of (item.payload.ids as string[]) ?? []) {
+        const p = byId.get(id);
+        if (p) p.active = Boolean(item.payload.active);
+      }
+    } else if (item.entity === 'product' && item.action === 'update') {
+      const { id, ...patch } = item.payload as { id: string } & Partial<ProductRow>;
+      const p = byId.get(id);
+      if (p) Object.assign(p, patch);
+    } else if (item.entity === 'sale' && item.action === 'create') {
+      const payload = item.payload as unknown as PosSalePayload;
+      for (const it of payload.items ?? []) {
+        const p = byId.get(it.product_id);
+        if (!p || p.is_kit) continue;
+        const pres = it.presentation_id ? bundle.presentations.find((pp) => pp.id === it.presentation_id) : undefined;
+        p.stock = round3(p.stock - it.quantity * (pres?.factor ?? 1));
+      }
+    } else if (item.entity === 'purchase' && item.action === 'create') {
+      for (const it of (item.payload.items as Array<{ product_id: string; quantity: number; factor: number }>) ?? []) {
+        const p = byId.get(it.product_id);
+        if (p) p.stock = round3(p.stock + it.quantity * (it.factor || 1));
+      }
+    }
+  }
+  return bundle;
+}
+
+function applyPendingToCustomers(list: CustomerRow[], queue: SyncQueueItem[]): CustomerRow[] {
+  const out = [...list];
+  for (const item of queue) {
+    if (item.entity !== 'customer') continue;
+    const row = item.payload as unknown as CustomerRow;
+    const idx = out.findIndex((c) => c.id === row.id);
+    if (idx >= 0) out[idx] = { ...out[idx], ...row };
+    else if (item.action === 'create') {
+      out.push(Object.assign({ balance: 0, store_credit: 0, created_at: item.createdAt }, row) as CustomerRow);
+    }
+  }
+  return out.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+}
+
+/** Si hay operaciones de caja pendientes, la copia local manda sobre la respuesta del servidor. */
+function hasPendingCashOps(queue: SyncQueueItem[], registerId: string, sessionId: string | null): boolean {
+  return queue.some((i) => {
+    if (i.entity === 'cash_session') return i.payload.registerId === registerId || i.payload.sessionId === sessionId;
+    if (i.entity === 'sale' || i.entity === 'cash_movement') {
+      const sid = String(i.payload.session_id ?? i.payload.sessionId ?? '');
+      return sid.startsWith('offline-') || (sessionId !== null && sid === sessionId);
+    }
+    return false;
+  });
+}
+
+/** Migra (una sola vez) la cola heredada `outbox` a la nueva `sync_queue`. */
+export async function migrateLegacyOutbox(): Promise<number> {
+  let legacy: OutboxRecord[] = [];
+  try {
+    legacy = await listOutbox();
+  } catch {
+    return 0;
+  }
+  let moved = 0;
+  for (const rec of legacy) {
+    const p = rec.payload;
+    if (rec.type === 'open_cash_session') {
+      await enqueueSync({
+        entity: 'cash_session',
+        action: 'create',
+        tempLocalId: String(p.tempSessionId ?? '') || null,
+        payload: { registerId: p.registerId, breakdown: p.breakdown },
+        label: 'Apertura de caja (offline)',
+      });
+    } else if (rec.type === 'process_pos_sale') {
+      await enqueueSync({
+        entity: 'sale',
+        action: 'create',
+        tempLocalId: String(p.client_uuid ?? '') || null,
+        payload: p,
+        label: 'Venta POS (offline)',
+      });
+    } else if (rec.type === 'register_cash_movement') {
+      await enqueueSync({ entity: 'cash_movement', action: 'create', payload: p, label: 'Movimiento de caja (offline)' });
+    } else if (rec.type === 'log_client_event') {
+      await enqueueSync({ entity: 'audit_event', action: 'create', payload: p, label: 'Evento de auditoría' });
+    }
+    await removeOutbox(rec.id);
+    moved++;
+  }
+  return moved;
+}
+
+/** Fallo de red → la operación se resolverá en Modo local. Cualquier otro error se propaga. */
+function handleRemoteFailure(err: unknown): void {
+  if (isNetworkError(err)) {
+    reportConnectivity(false);
+    return;
+  }
+  throw err;
+}
+
+/** Traduce un id temporal (p. ej. turno abierto sin conexión) al id real si ya se sincronizó. */
+async function resolveLocalId(id: string): Promise<string> {
+  if (!id || !id.startsWith('offline-')) return id;
+  const map = (await readSnap<Record<string, string>>(ID_MAP_SNAPSHOT)) ?? {};
+  return map[id] ?? id;
+}
+
+function money(n: number): string {
+  return `C$ ${round2(n).toFixed(2)}`;
 }
 
 function createInitialLocalState(): LocalStoreState {
@@ -708,8 +906,32 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
     };
   }
 
-  const { data: sessionData } = await supabase.auth.getSession();
-  if (!sessionData.session) return null;
+  const cachedContext = async (): Promise<AppContextData | null> => {
+    // Sin internet: solo se opera en Modo local si hubo un inicio de sesión válido previo.
+    if (!getCachedAuthUser()) return null;
+    const cached = await readSnap<AppContextData>(SNAP.context, 'cached_context');
+    return cached ? { ...cached, denominations: filterSupportedDenominations(cached.denominations ?? []) } : null;
+  };
+
+  let hasSession = false;
+  try {
+    const { data: sessionData, error: sessionError } = await supabase.auth.getSession();
+    hasSession = Boolean(sessionData.session);
+    if (!hasSession) {
+      // Un refresco de token fallido por falta de red NUNCA cierra la sesión: se usa la copia local.
+      if (isNetworkError(sessionError) || (typeof navigator !== 'undefined' && !navigator.onLine)) {
+        reportConnectivity(false);
+        return cachedContext();
+      }
+      return null;
+    }
+  } catch (err) {
+    if (isNetworkError(err)) {
+      reportConnectivity(false);
+      return cachedContext();
+    }
+    throw err;
+  }
 
   try {
     const { data, error } = await supabase.rpc('get_my_context');
@@ -721,17 +943,14 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
       denominations: filterSupportedDenominations(raw.denominations ?? []),
       isLocalMode: false,
     };
-    await idbSet('cached_context', ctx);
+    await writeSnap(SNAP.context, ctx);
+    reportConnectivity(true);
     return ctx;
   } catch (err) {
     if (isNetworkError(err)) {
-      const cached = await idbGet<AppContextData>('cached_context');
-      if (cached) {
-        return {
-          ...cached,
-          denominations: filterSupportedDenominations(cached.denominations ?? []),
-        };
-      }
+      reportConnectivity(false);
+      const cached = await cachedContext();
+      if (cached) return cached;
     }
     throw err;
   }
@@ -776,11 +995,15 @@ export async function fetchCatalogBundle(): Promise<CatalogBundle> {
       kits: kits.data ?? [],
       kitItems: kitItems.data ?? [],
     };
-    await idbSet(SNAPSHOT_CATALOG_KEY, bundle);
-    return bundle;
+    reportConnectivity(true);
+    // Copia = servidor + cambios locales pendientes de subir (lectura transparente).
+    const merged = applyPendingToCatalog(bundle, await pendingQueue());
+    await writeCatalogSnapshot(merged);
+    return merged;
   } catch (err) {
     if (isNetworkError(err)) {
-      const cached = await idbGet<CatalogBundle>(SNAPSHOT_CATALOG_KEY);
+      reportConnectivity(false);
+      const cached = await readCatalogSnapshot();
       if (cached) return cached;
     }
     throw err;
@@ -795,14 +1018,21 @@ export async function fetchCustomers(): Promise<CustomerRow[]> {
   try {
     const { data, error } = await supabase.from('customers').select('*').order('name');
     if (error) throw error;
-    await idbSet('cached_customers', data ?? []);
-    return data ?? [];
+    reportConnectivity(true);
+    const merged = applyPendingToCustomers(data ?? [], await pendingQueue());
+    await writeSnap(SNAP.customers, merged);
+    return merged;
   } catch (err) {
     if (isNetworkError(err)) {
-      return (await idbGet<CustomerRow[]>('cached_customers')) ?? [];
+      reportConnectivity(false);
+      return (await readSnap<CustomerRow[]>(SNAP.customers, 'cached_customers')) ?? [];
     }
     throw err;
   }
+}
+
+async function readSessionSnapshot(registerId: string): Promise<SessionSnapshot | undefined> {
+  return readSnap<SessionSnapshot>(SNAP.session(registerId), `cached_session_${registerId}`);
 }
 
 export async function fetchActiveCashSession(registerId: string): Promise<{ session: CashSessionRow | null; drawer: Breakdown }> {
@@ -823,9 +1053,16 @@ export async function fetchActiveCashSession(registerId: string): Promise<{ sess
       .eq('status', 'open')
       .limit(1);
     if (error) throw error;
+    reportConnectivity(true);
     const session = sessions?.[0] ?? null;
+    const queue = await pendingQueue();
+    const cachedLocal = await readSessionSnapshot(registerId);
+    // Con operaciones de caja aún en cola, la copia local (que ya las refleja) es la fuente de verdad.
+    if (hasPendingCashOps(queue, registerId, session?.id ?? cachedLocal?.session?.id ?? null) && cachedLocal) {
+      return cachedLocal;
+    }
     if (!session) {
-      await idbSet(`cached_session_${registerId}`, { session: null, drawer: [] });
+      await writeSnap(SNAP.session(registerId), { session: null, drawer: [] });
       return { session: null, drawer: [] };
     }
     const { data: denoms, error: dErr } = await supabase
@@ -835,14 +1072,12 @@ export async function fetchActiveCashSession(registerId: string): Promise<{ sess
       .order('denomination', { ascending: false });
     if (dErr) throw dErr;
     const drawer: Breakdown = (denoms ?? []).map((d) => ({ value: Number(d.denomination), qty: d.quantity }));
-    await idbSet(`cached_session_${registerId}`, { session, drawer });
+    await writeSnap(SNAP.session(registerId), { session, drawer });
     return { session, drawer };
   } catch (err) {
     if (isNetworkError(err)) {
-      return (await idbGet<{ session: CashSessionRow | null; drawer: Breakdown }>(`cached_session_${registerId}`)) ?? {
-        session: null,
-        drawer: [],
-      };
+      reportConnectivity(false);
+      return (await readSessionSnapshot(registerId)) ?? { session: null, drawer: [] };
     }
     throw err;
   }
@@ -915,7 +1150,7 @@ export async function openCashSession(
   }
 
   if (hasDirectAmount) {
-    const cachedCtx = await idbGet<AppContextData>('cached_context');
+    const cachedCtx = await readSnap<AppContextData>(SNAP.context, 'cached_context');
     clean = compactBreakdown(amountToBreakdown(amount, cachedCtx?.denominations ?? DEFAULT_DENOMINATIONS));
     const decomposedTotal = round2(breakdownTotal(clean));
     if (Math.abs(decomposedTotal - amount) > 0.004) {
@@ -934,7 +1169,8 @@ export async function openCashSession(
     return { session: data, drawer: active.drawer, queuedOffline: false };
   } catch (err) {
     if (!isNetworkError(err)) throw err;
-    const ctx = await idbGet<AppContextData>('cached_context');
+    reportConnectivity(false);
+    const ctx = await readSnap<AppContextData>(SNAP.context, 'cached_context');
     if (!ctx) throw err;
     const tempId = `offline-${uid()}`;
     const now = new Date().toISOString();
@@ -960,11 +1196,13 @@ export async function openCashSession(
       value: d.value,
       qty: clean.find((c) => c.value === d.value)?.qty ?? 0,
     }));
-    await idbSet(`cached_session_${registerId}`, { session, drawer });
-    await enqueueOutbox({
-      id: uid(),
-      type: 'open_cash_session',
-      payload: { tempSessionId: tempId, registerId, breakdown: clean },
+    await writeSnap(SNAP.session(registerId), { session, drawer });
+    await enqueueSync({
+      entity: 'cash_session',
+      action: 'create',
+      tempLocalId: tempId,
+      payload: { registerId, breakdown: clean },
+      label: `Apertura de caja · fondo ${money(amount)}`,
     });
     return { session, drawer, queuedOffline: true };
   }
@@ -1008,7 +1246,9 @@ export async function registerCashMovement(
     return { drawer: nextDrawer, queuedOffline: false };
   }
 
+  sessionId = await resolveLocalId(sessionId);
   try {
+    if (sessionId.startsWith('offline-')) throw new Error('offline: turno de caja pendiente de sincronizar');
     const { error } = await supabase.rpc('register_cash_movement', {
       p_session_id: sessionId,
       p_type: type,
@@ -1020,14 +1260,16 @@ export async function registerCashMovement(
     return { drawer: active.drawer, queuedOffline: false };
   } catch (err) {
     if (!isNetworkError(err)) throw err;
-    const cached = await idbGet<{ session: CashSessionRow | null; drawer: Breakdown }>(`cached_session_${registerId}`);
+    reportConnectivity(false);
+    const cached = await readSessionSnapshot(registerId);
     if (!cached?.session) throw err;
     const nextDrawer = mergeBreakdown(cached.drawer, clean, type === 'deposit' ? 1 : -1);
-    await idbSet(`cached_session_${registerId}`, { session: cached.session, drawer: nextDrawer });
-    await enqueueOutbox({
-      id: uid(),
-      type: 'register_cash_movement',
+    await writeSnap(SNAP.session(registerId), { session: cached.session, drawer: nextDrawer });
+    await enqueueSync({
+      entity: 'cash_movement',
+      action: 'create',
       payload: { sessionId, type, breakdown: clean, reason: reason.trim() },
+      label: `${type === 'deposit' ? 'Ingreso' : 'Retiro'} de caja · ${money(amount)}`,
     });
     return { drawer: nextDrawer, queuedOffline: true };
   }
@@ -1098,15 +1340,71 @@ function buildLocalSessionSummary(state: LocalStoreState, sessionId: string, inc
   return summary;
 }
 
+/** Resumen aproximado del turno sin conexión: último resumen del servidor + ventas offline + gaveta local. */
+async function buildOfflineSessionSummary(sessionId: string): Promise<CashSessionSummary> {
+  const ctx = await readSnap<AppContextData>(SNAP.context, 'cached_context');
+  if (!ctx) throw new Error('Sin conexión y sin datos locales del turno para calcular el resumen.');
+  let sessionSnap: SessionSnapshot | undefined;
+  for (const reg of ctx.registers) {
+    const snap = await readSessionSnapshot(reg.id);
+    if (snap?.session?.id === sessionId) {
+      sessionSnap = snap;
+      break;
+    }
+  }
+  const session = sessionSnap?.session;
+  if (!session) throw new Error('Sin conexión y sin datos locales del turno para calcular el resumen.');
+  const register = ctx.registers.find((r) => r.id === session.register_id) ?? ctx.registers[0];
+  const last = await readSnap<CashSessionSummary>(`cash_summary:${sessionId}`);
+  const docs = Object.values((await readSnap<Record<string, SaleDocument>>(SNAP.offlineSaleDocs)) ?? {}).filter(
+    (d) => d.sale.session_id === sessionId,
+  );
+  const byMethod: Partial<Record<PaymentMethod, number>> = { ...(last?.by_method ?? {}) };
+  for (const d of docs) {
+    for (const p of d.payments) byMethod[p.method] = round2((byMethod[p.method] ?? 0) + p.amount);
+  }
+  const { expected_cash: _e, difference: _d, summary: _s, ...sessionBase } = session;
+  return {
+    session: sessionBase,
+    register,
+    opened_by_name: last?.opened_by_name ?? ctx.profile.full_name,
+    sales_count: (last?.sales_count ?? 0) + docs.length,
+    sales_total: round2((last?.sales_total ?? 0) + docs.reduce((a, d) => a + d.sale.total, 0)),
+    tax_total: round2((last?.tax_total ?? 0) + docs.reduce((a, d) => a + d.sale.tax_total, 0)),
+    discount_total: round2((last?.discount_total ?? 0) + docs.reduce((a, d) => a + d.sale.discount_total, 0)),
+    by_method: byMethod,
+    returns_total: last?.returns_total ?? 0,
+    credit_payments_total: last?.credit_payments_total ?? 0,
+    movements: last?.movements ?? [],
+    cash_by_type: last?.cash_by_type ?? {},
+    // La gaveta local ya refleja ventas, vueltos y movimientos hechos sin conexión.
+    expected_cash: round2(breakdownTotal(sessionSnap?.drawer ?? [])),
+    expected_drawer: sessionSnap?.drawer ?? [],
+  };
+}
+
 export async function getCashSessionSummary(sessionId: string): Promise<CashSessionSummary> {
   if (useLocalEngine()) {
     const state = await getLocalState();
     assertLocalPerm(state, 'cash.session');
     return buildLocalSessionSummary(state, sessionId, true);
   }
-  const { data, error } = await supabase.rpc('cash_session_summary', { p_session_id: sessionId });
-  if (error) throw error;
+  let data: unknown;
+  sessionId = await resolveLocalId(sessionId);
+  try {
+    if (sessionId.startsWith('offline-')) throw new Error('offline: turno abierto sin conexión');
+    const res = await supabase.rpc('cash_session_summary', { p_session_id: sessionId });
+    if (res.error) throw res.error;
+    data = res.data;
+    reportConnectivity(true);
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    reportConnectivity(false);
+    return buildOfflineSessionSummary(sessionId);
+  }
   const summary = data as unknown as CashSessionSummary;
+  await writeSnap(`cash_summary:${sessionId}`, summary);
+  await writeSnap(SNAP.cashMovements, { sessionId, movements: summary.movements ?? [] });
   if (summary.expected_cash === undefined || summary.expected_cash === null) {
     const entries = Object.values(summary.cash_by_type ?? {});
     summary.expected_cash =
@@ -1161,13 +1459,41 @@ export async function closeCashSessionBlind(
     return full;
   }
 
-  const { data, error } = await supabase.rpc('close_cash_session', {
-    p_session_id: sessionId,
-    p_counted: clean as unknown as Json,
-    p_notes: notes,
+  sessionId = await resolveLocalId(sessionId);
+  try {
+    if (sessionId.startsWith('offline-')) throw new Error('offline: turno abierto sin conexión');
+    const { data, error } = await supabase.rpc('close_cash_session', {
+      p_session_id: sessionId,
+      p_counted: clean as unknown as Json,
+      p_notes: notes,
+    });
+    if (error) throw error;
+    reportConnectivity(true);
+    return data as unknown as CashSessionSummary;
+  } catch (err) {
+    handleRemoteFailure(err);
+  }
+
+  // Modo local: se calcula el cuadre con la gaveta local y el cierre se encola para Supabase.
+  const base = await buildOfflineSessionSummary(sessionId);
+  const counted = round2(breakdownTotal(clean));
+  const expected = base.expected_cash ?? 0;
+  const now = new Date().toISOString();
+  await enqueueSync({
+    entity: 'cash_session',
+    action: 'update',
+    payload: { sessionId, registerId: base.session.register_id, counted: clean, notes },
+    label: `Cierre de caja · contado ${money(counted)}`,
   });
-  if (error) throw error;
-  return data as unknown as CashSessionSummary;
+  await writeSnap(SNAP.session(base.session.register_id), { session: null, drawer: [] });
+  return {
+    ...base,
+    session: { ...base.session, status: 'closed', closed_at: now, counted_cash: counted, closing_notes: notes },
+    counted_cash: counted,
+    difference: round2(counted - expected),
+    counted_drawer: clean,
+    closed_at: now,
+  };
 }
 
 export async function logManualDrawerOpen(registerId: string, reason: string): Promise<void> {
@@ -1210,11 +1536,12 @@ export async function logClientAuditEvent(
     if (error) throw error;
   } catch (err) {
     if (isNetworkError(err)) {
-      await enqueueOutbox({
-        id: uid(),
-        type: 'log_client_event',
+      await enqueueSync({
+        entity: 'audit_event',
+        action: 'create',
         payload: { action, entity, entityId, details, registerId },
-      });
+        label: `Bitácora: ${action}`,
+      }).catch(() => undefined);
     }
   }
 }
@@ -1722,7 +2049,10 @@ export async function processPosSale(
     return { doc, queuedOffline: false };
   }
 
+  payload = { ...payload, session_id: await resolveLocalId(payload.session_id) };
   try {
+    // Turno abierto sin conexión que aún no sube: la venta se encola detrás de la apertura.
+    if (payload.session_id.startsWith('offline-')) throw new Error('offline: turno de caja pendiente de sincronizar');
     const { data, error } = await supabase.rpc('process_pos_sale', {
       p_payload: payload as unknown as Json,
     });
@@ -1732,10 +2062,11 @@ export async function processPosSale(
     if (!isNetworkError(err)) throw err;
 
     // Respaldo offline RNF-03: descontamos stock y gaveta en la caché local y encolamos para Supabase.
-    const ctx = await idbGet<AppContextData>('cached_context');
-    const cat = await idbGet<CatalogBundle>(SNAPSHOT_CATALOG_KEY);
-    const sessCache = await idbGet<{ session: CashSessionRow | null; drawer: Breakdown }>(`cached_session_${registerId}`);
-    const customers = (await idbGet<CustomerRow[]>('cached_customers')) ?? [];
+    reportConnectivity(false);
+    const ctx = await readSnap<AppContextData>(SNAP.context, 'cached_context');
+    const cat = await readCatalogSnapshot();
+    const sessCache = await readSessionSnapshot(registerId);
+    const customers = (await readSnap<CustomerRow[]>(SNAP.customers, 'cached_customers')) ?? [];
     if (!ctx || !cat || !sessCache?.session) throw err;
 
     const offlinePayload: PosSalePayload = { ...payload, offline: true };
@@ -1798,12 +2129,15 @@ export async function processPosSale(
       };
     });
 
-    await idbSet(SNAPSHOT_CATALOG_KEY, cat);
-    await idbSet(`cached_session_${registerId}`, { session: sessCache.session, drawer: nextDrawer });
-    await enqueueOutbox({
-      id: uid(),
-      type: 'process_pos_sale',
+    await writeCatalogSnapshot(cat);
+    await writeSnap(SNAP.session(registerId), { session: sessCache.session, drawer: nextDrawer });
+    await enqueueSync({
+      entity: 'sale',
+      action: 'create',
+      // La venta la crea el RPC (id y folio de Postgres): client_uuid sirve de id temporal e idempotencia.
+      tempLocalId: offlinePayload.client_uuid,
       payload: offlinePayload as unknown as Record<string, unknown>,
+      label: `Venta POS · ${money(round2(sub - disc + tax))}`,
     });
 
     const total = round2(sub - disc + tax);
@@ -1853,73 +2187,21 @@ export async function processPosSale(
       branch: ctx.branch,
       low_coins: lowCoinAlerts(nextDrawer, ctx.denominations),
     };
+    // Documento local para reimpresión / PDF / historial mientras la venta no sube.
+    const docs = (await readSnap<Record<string, SaleDocument>>(SNAP.offlineSaleDocs)) ?? {};
+    docs[saleId] = doc;
+    await writeSnap(SNAP.offlineSaleDocs, docs);
     return { doc, queuedOffline: true };
   }
 }
 
+/** Sube la cola offline a Supabase (delegado al motor de sincronización FIFO). */
 export async function flushOfflineOutbox(): Promise<{ synced: number; remaining: number; lastError: string | null }> {
-  if (useLocalEngine() || (typeof navigator !== 'undefined' && !navigator.onLine)) {
-    const pending = await listOutbox();
-    return { synced: 0, remaining: pending.length, lastError: null };
+  if (useLocalEngine()) {
+    return { synced: 0, remaining: 0, lastError: null };
   }
-
-  const items: OutboxRecord[] = await listOutbox();
-  const sessionIdMap = new Map<string, string>();
-  let synced = 0;
-  let lastError: string | null = null;
-
-  for (const item of items) {
-    try {
-      if (item.type === 'open_cash_session') {
-        const tempId = String(item.payload.tempSessionId ?? '');
-        const registerId = String(item.payload.registerId);
-        const { data, error } = await supabase.rpc('open_cash_session', {
-          p_register_id: registerId,
-          p_breakdown: item.payload.breakdown as Json,
-        });
-        if (error) throw error;
-        if (tempId && data?.id) sessionIdMap.set(tempId, data.id);
-      } else if (item.type === 'process_pos_sale') {
-        const rawPayload = { ...item.payload } as unknown as PosSalePayload;
-        if (sessionIdMap.has(rawPayload.session_id)) {
-          rawPayload.session_id = sessionIdMap.get(rawPayload.session_id)!;
-        }
-        const { error } = await supabase.rpc('process_pos_sale', {
-          p_payload: rawPayload as unknown as Json,
-        });
-        if (error) throw error;
-      } else if (item.type === 'register_cash_movement') {
-        let sessId = String(item.payload.sessionId);
-        if (sessionIdMap.has(sessId)) sessId = sessionIdMap.get(sessId)!;
-        const { error } = await supabase.rpc('register_cash_movement', {
-          p_session_id: sessId,
-          p_type: item.payload.type as 'deposit' | 'withdrawal',
-          p_breakdown: item.payload.breakdown as Json,
-          p_reason: String(item.payload.reason),
-        });
-        if (error) throw error;
-      } else if (item.type === 'log_client_event') {
-        const { error } = await supabase.rpc('log_client_event', {
-          p_action: String(item.payload.action),
-          p_entity: String(item.payload.entity),
-          p_entity_id: String(item.payload.entityId),
-          p_details: (item.payload.details ?? {}) as Json,
-          p_register_id: item.payload.registerId ? String(item.payload.registerId) : undefined,
-        });
-        if (error) throw error;
-      }
-      await removeOutbox(item.id);
-      synced++;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      lastError = msg;
-      await updateOutboxError(item.id, msg);
-      if (isNetworkError(err)) break;
-    }
-  }
-
-  const remaining = (await listOutbox()).length;
-  return { synced, remaining, lastError };
+  const res = await syncNow({ refreshAuth: true });
+  return { synced: res.synced, remaining: res.remaining, lastError: res.lastError };
 }
 
 export interface SalesHistoryBundle {
@@ -1957,6 +2239,40 @@ export async function fetchSalesHistoryBundle(limit = 200): Promise<SalesHistory
     return { sales, saleItems, salePayments, returns, returnItems };
   }
 
+  try {
+    const bundle = await fetchRemoteSalesHistoryBundle(limit);
+    reportConnectivity(true);
+    await writeSnap(SNAP.sales, bundle);
+    return withOfflineSales(bundle);
+  } catch (err) {
+    if (!isNetworkError(err)) throw err;
+    reportConnectivity(false);
+    const cached = (await readSnap<SalesHistoryBundle>(SNAP.sales)) ?? {
+      sales: [],
+      saleItems: [],
+      salePayments: [],
+      returns: [],
+      returnItems: [],
+    };
+    return withOfflineSales(cached);
+  }
+}
+
+/** Agrega al historial las ventas hechas sin conexión que aún no suben. */
+async function withOfflineSales(bundle: SalesHistoryBundle): Promise<SalesHistoryBundle> {
+  const docs = Object.values((await readSnap<Record<string, SaleDocument>>(SNAP.offlineSaleDocs)) ?? {});
+  if (docs.length === 0) return bundle;
+  const known = new Set(bundle.sales.map((s) => s.client_uuid ?? s.id));
+  const extra = docs.filter((d) => !known.has(d.sale.client_uuid ?? d.sale.id));
+  return {
+    ...bundle,
+    sales: [...extra.map((d) => d.sale), ...bundle.sales],
+    saleItems: [...extra.flatMap((d) => d.items), ...bundle.saleItems],
+    salePayments: [...extra.flatMap((d) => d.payments), ...bundle.salePayments],
+  };
+}
+
+async function fetchRemoteSalesHistoryBundle(limit: number): Promise<SalesHistoryBundle> {
   const [salesRes, returnsRes] = await Promise.all([
     supabase.from('sales').select('*').order('created_at', { ascending: false }).limit(limit),
     supabase.from('sale_returns').select('*').order('created_at', { ascending: false }).limit(limit),
@@ -1992,9 +2308,19 @@ export async function fetchSaleDocument(saleId: string): Promise<SaleDocument> {
     const state = await getLocalState();
     return buildLocalSaleDoc(state, saleId);
   }
-  const { data, error } = await supabase.rpc('sale_document', { p_sale_id: saleId });
-  if (error) throw error;
-  return data as unknown as SaleDocument;
+  const docs = (await readSnap<Record<string, SaleDocument>>(SNAP.offlineSaleDocs)) ?? {};
+  if (docs[saleId]) return structuredClone(docs[saleId]);
+  try {
+    const { data, error } = await supabase.rpc('sale_document', { p_sale_id: saleId });
+    if (error) throw error;
+    return data as unknown as SaleDocument;
+  } catch (err) {
+    if (isNetworkError(err)) {
+      reportConnectivity(false);
+      throw new Error('Sin conexión: el detalle de esta venta solo está disponible con internet.');
+    }
+    throw err;
+  }
 }
 
 export async function processSaleReturn(params: {
@@ -2132,12 +2458,40 @@ export async function processSaleReturn(params: {
     return { refund, applied_to_balance: appliedToBalance };
   }
 
-  const { data, error } = await supabase.rpc('process_sale_return', {
-    p_payload: params as unknown as Json,
+  try {
+    const { data, error } = await supabase.rpc('process_sale_return', {
+      p_payload: params as unknown as Json,
+    });
+    if (error) throw error;
+    const res = data as unknown as { refund: number; applied_to_balance: number };
+    return res;
+  } catch (err) {
+    handleRemoteFailure(err);
+  }
+
+  // Modo local: la anulación/devolución se encola y se aplica en Supabase al volver la señal.
+  const docs = (await readSnap<Record<string, SaleDocument>>(SNAP.offlineSaleDocs)) ?? {};
+  const local = docs[params.sale_id];
+  let refund = 0;
+  if (local) {
+    refund = params.void
+      ? local.sale.total
+      : round2(
+          (params.items ?? []).reduce((acc, it) => {
+            const line = local.items.find((li) => li.id === it.sale_item_id);
+            return acc + (line && line.quantity > 0 ? (line.total / line.quantity) * it.quantity : 0);
+          }, 0),
+        );
+    local.sale.status = params.void ? 'voided' : 'partially_returned';
+    await writeSnap(SNAP.offlineSaleDocs, docs);
+  }
+  await enqueueSync({
+    entity: 'sale_void',
+    action: 'create',
+    payload: params as unknown as Record<string, unknown>,
+    label: `${params.void ? 'Anulación' : 'Devolución'} de venta${local ? ` #${local.sale.folio}` : ''}`,
   });
-  if (error) throw error;
-  const res = data as unknown as { refund: number; applied_to_balance: number };
-  return res;
+  return { refund, applied_to_balance: 0 };
 }
 
 export async function createQuickTaxon(
@@ -2343,8 +2697,142 @@ export async function updateProductPricing(
   }
   const patch: { price: number; cost?: number } = { price };
   if (cost !== undefined) patch.cost = cost;
-  const { error } = await supabase.from('products').update(patch).eq('id', productId);
-  if (error) throw error;
+  await updateProductRemote(productId, patch, 'Precio');
+}
+
+/**
+ * UPDATE de un producto con verificación de filas afectadas: si RLS bloquea el cambio, Supabase no
+ * devuelve error sino 0 filas, así que se informa explícitamente. Sin red se encola en sync_queue.
+ */
+async function updateProductRemote(
+  productId: string,
+  patch: Partial<ProductRow>,
+  what: string,
+): Promise<{ queuedOffline: boolean }> {
+  try {
+    const { data, error } = await supabase.from('products').update(patch).eq('id', productId).select('id');
+    if (error) throw error;
+    if (!data || data.length === 0) {
+      throw new Error('No se guardó el cambio: el producto no existe o tu usuario no tiene permiso «catalog.edit».');
+    }
+    reportConnectivity(true);
+    return { queuedOffline: false };
+  } catch (err) {
+    handleRemoteFailure(err);
+  }
+  const cat = await readCatalogSnapshot();
+  const prod = cat?.products.find((p) => p.id === productId);
+  if (cat && prod) {
+    Object.assign(prod, patch);
+    await writeCatalogSnapshot(cat);
+  }
+  await enqueueSync({
+    entity: 'product',
+    action: 'update',
+    payload: { id: productId, ...patch },
+    label: `${what} · ${prod?.name ?? 'producto'}`,
+  });
+  return { queuedOffline: true };
+}
+
+/**
+ * Activa o desactiva productos (columna real `products.active`). Una fila → acción individual;
+ * varias → actualización masiva `.update({ active }).in('id', ids)`. Sin red se encola y se refleja
+ * en la copia local para que la pantalla cambie al instante.
+ */
+export async function setProductsActive(
+  productIds: string[],
+  active: boolean,
+): Promise<{ updated: number; queuedOffline: boolean }> {
+  const ids = [...new Set(productIds.filter(Boolean))];
+  if (ids.length === 0) throw new Error('Selecciona uno o más productos.');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'catalog.edit');
+    const now = new Date().toISOString();
+    let updated = 0;
+    for (const p of state.catalog.products) {
+      if (!ids.includes(p.id)) continue;
+      p.active = active;
+      p.updated_at = now;
+      updated++;
+    }
+    pushLocalAudit(state, active ? 'product.activate' : 'product.deactivate', 'products', ids.join(','), { count: updated });
+    await saveLocalState(state);
+    return { updated, queuedOffline: false };
+  }
+
+  try {
+    const { data, error } = await supabase.from('products').update({ active }).in('id', ids).select('id');
+    if (error) throw error;
+    const updated = data?.length ?? 0;
+    if (updated === 0) {
+      throw new Error(
+        'Supabase no actualizó ningún producto: tu usuario no tiene permiso «catalog.edit» en esta sucursal o los productos ya no existen.',
+      );
+    }
+    reportConnectivity(true);
+    if (updated < ids.length) {
+      throw new Error(`Solo se actualizaron ${updated} de ${ids.length} producto(s); revisa permisos o si fueron eliminados.`);
+    }
+    return { updated, queuedOffline: false };
+  } catch (err) {
+    handleRemoteFailure(err);
+  }
+
+  const cat = await readCatalogSnapshot();
+  if (cat) {
+    for (const p of cat.products) if (ids.includes(p.id)) p.active = active;
+    await writeCatalogSnapshot(cat);
+  }
+  const verb = active ? 'Activar' : 'Desactivar';
+  if (ids.length === 1) {
+    const name = cat?.products.find((p) => p.id === ids[0])?.name ?? 'producto';
+    await enqueueSync({ entity: 'product', action: 'update', payload: { id: ids[0], active }, label: `${verb} · ${name}` });
+  } else {
+    await enqueueSync({
+      entity: 'product_bulk_status',
+      action: 'update',
+      payload: { ids, active },
+      label: `${verb} ${ids.length} productos`,
+    });
+  }
+  return { updated: ids.length, queuedOffline: true };
+}
+
+/** Guarda en el producto el código de barras ingresado o editado (p. ej. desde Nueva Compra). */
+export async function updateProductBarcodes(
+  entries: Array<{ productId: string; barcode: string | null }>,
+): Promise<{ updated: number; queuedOffline: boolean; errors: string[] }> {
+  let updated = 0;
+  let queuedOffline = false;
+  const errors: string[] = [];
+  for (const entry of entries) {
+    const barcode = entry.barcode?.trim() || null;
+    if (useLocalEngine()) {
+      const state = await getLocalState();
+      const prod = state.catalog.products.find((p) => p.id === entry.productId);
+      if (!prod) continue;
+      if (barcode && state.catalog.products.some((p) => p.id !== prod.id && p.barcode === barcode)) {
+        errors.push(`El código ${barcode} ya está asignado a otro producto.`);
+        continue;
+      }
+      prod.barcode = barcode;
+      prod.updated_at = new Date().toISOString();
+      await saveLocalState(state);
+      updated++;
+      continue;
+    }
+    try {
+      const res = await updateProductRemote(entry.productId, { barcode }, 'Código de barras');
+      queuedOffline = queuedOffline || res.queuedOffline;
+      updated++;
+    } catch (err) {
+      errors.push(toErrorMessage(err));
+    }
+  }
+  return { updated, queuedOffline, errors };
 }
 
 export async function deleteProduct(productId: string): Promise<'deleted' | 'deactivated'> {
@@ -2834,13 +3322,56 @@ export async function registerPurchase(params: {
     return { purchase, margin_warnings: warnings };
   }
 
-  const { data, error } = await supabase.rpc('process_purchase', {
-    p_payload: { ...params, update_cost: shouldUpdateCost } as unknown as Json,
+  const remotePayload = { ...params, update_cost: shouldUpdateCost };
+  try {
+    const { data, error } = await supabase.rpc('process_purchase', {
+      p_payload: remotePayload as unknown as Json,
+    });
+    if (error) throw error;
+    reportConnectivity(true);
+    return data as unknown as {
+      purchase: PurchaseRow;
+      margin_warnings: Array<{ product_id: string; name: string; price: number; new_cost: number; margin_pct: number; min_margin_pct: number }>;
+    };
+  } catch (err) {
+    handleRemoteFailure(err);
+  }
+
+  // Modo local: se suma el stock en la copia local y la compra se encola (el RPC asigna el id real).
+  const ctx = await readSnap<AppContextData>(SNAP.context, 'cached_context');
+  const cat = await readCatalogSnapshot();
+  if (cat) {
+    for (const it of params.items) {
+      const prod = cat.products.find((p) => p.id === it.product_id);
+      if (prod) prod.stock = round3(prod.stock + it.quantity * (it.factor || 1));
+    }
+    await writeCatalogSnapshot(cat);
+  }
+  const subtotal = round2(params.items.reduce((a, it) => a + round2(it.quantity * it.unit_cost), 0));
+  const tempId = `offline-${uid()}`;
+  await enqueueSync({
+    entity: 'purchase',
+    action: 'create',
+    tempLocalId: tempId,
+    payload: remotePayload as unknown as Record<string, unknown>,
+    label: `Compra ${params.invoice_number ? `#${params.invoice_number} ` : ''}· ${money(subtotal + params.tax_total)}`,
   });
-  if (error) throw error;
-  return data as unknown as {
-    purchase: PurchaseRow;
-    margin_warnings: Array<{ product_id: string; name: string; price: number; new_cost: number; margin_pct: number; min_margin_pct: number }>;
+  return {
+    purchase: {
+      id: tempId,
+      branch_id: ctx?.branch.id ?? '',
+      supplier_id: params.supplier_id,
+      invoice_number: params.invoice_number || null,
+      invoice_date: params.invoice_date,
+      cost_method: params.cost_method,
+      subtotal,
+      tax_total: round2(params.tax_total),
+      total: round2(subtotal + params.tax_total),
+      notes: params.notes || null,
+      user_id: ctx?.profile.id ?? '',
+      created_at: new Date().toISOString(),
+    },
+    margin_warnings: [],
   };
 }
 
@@ -3320,14 +3851,44 @@ export async function saveCustomer(
     notes: input.notes?.trim() || null,
     active: input.active ?? true,
   };
-  if (input.id) {
-    const { data, error } = await supabase.from('customers').update(payload).eq('id', input.id).select('*').single();
+  // customers.id es UUID: se genera en el cliente para poder crear sin conexión e insertar luego (idempotente).
+  const newId = input.id ?? uid();
+  try {
+    if (input.id) {
+      const { data, error } = await supabase.from('customers').update(payload).eq('id', input.id).select('*').single();
+      if (error) throw error;
+      reportConnectivity(true);
+      return data;
+    }
+    const { data, error } = await supabase.from('customers').insert({ ...payload, id: newId }).select('*').single();
     if (error) throw error;
+    reportConnectivity(true);
     return data;
+  } catch (err) {
+    handleRemoteFailure(err);
   }
-  const { data, error } = await supabase.from('customers').insert(payload).select('*').single();
-  if (error) throw error;
-  return data;
+
+  const list = (await readSnap<CustomerRow[]>(SNAP.customers, 'cached_customers')) ?? [];
+  const existing = list.find((c) => c.id === newId);
+  const row: CustomerRow = {
+    balance: 0,
+    store_credit: 0,
+    created_at: new Date().toISOString(),
+    ...(existing ?? {}),
+    ...payload,
+    id: newId,
+  } as CustomerRow;
+  await writeSnap(
+    SNAP.customers,
+    existing ? list.map((c) => (c.id === newId ? row : c)) : [...list, row],
+  );
+  await enqueueSync({
+    entity: 'customer',
+    action: input.id ? 'update' : 'create',
+    payload: { ...payload, id: newId },
+    label: `${input.id ? 'Editar' : 'Nuevo'} cliente · ${payload.name}`,
+  });
+  return row;
 }
 
 export async function registerCustomerPayment(params: {
@@ -4225,11 +4786,11 @@ export async function fetchDashboardRawDataset(): Promise<DashboardRawDataset> {
       cashMovements: cashMovements.data ?? [],
       profiles: profiles.data ?? [],
     };
-    await idbSet('cached_dashboard_dataset', dataset);
+    await writeSnap(SNAP.dashboard, dataset);
     return dataset;
   } catch (err) {
     if (isNetworkError(err)) {
-      const cached = await idbGet<DashboardRawDataset>('cached_dashboard_dataset');
+      const cached = await readSnap<DashboardRawDataset>(SNAP.dashboard, 'cached_dashboard_dataset');
       if (cached) return cached;
     }
     throw err;

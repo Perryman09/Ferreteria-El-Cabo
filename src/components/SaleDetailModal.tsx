@@ -1,9 +1,9 @@
-import { Printer, RotateCcw } from 'lucide-react';
+import { FileDown, Printer, RotateCcw } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { InfoCell, LargeModal } from './ui/LargeModal';
-import { ReceiptPaper } from './ReceiptModal';
+import { ReceiptPaper, downloadSaleInvoicePdf } from './ReceiptModal';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
@@ -51,6 +51,9 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
       subtitle={`${dateStr} · ${STATUS_LABEL[sale.status] ?? sale.status}`}
       actions={
         <>
+          <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc)}>
+            <FileDown size={16} /> Descargar PDF
+          </button>
           {onReprint && (
             <button type="button" className="btn" onClick={() => onReprint(doc)}>
               <Printer size={16} /> Copia 80 mm

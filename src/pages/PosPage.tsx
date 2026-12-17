@@ -52,6 +52,7 @@ import {
 } from '@/services/posBackend';
 import type { CustomerRow, PaymentMethod } from '@/types/database';
 import type { PosSalePayload } from '@/types/domain';
+import { toErrorMessage } from '@/services/syncEngine';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 
 interface PaymentDraft {
@@ -170,6 +171,13 @@ function sanitizeCashInput(raw: string): string {
     cleaned = cleaned.replace(/^0+/, '') || '0';
   }
   return cleaned;
+}
+
+/** Mensaje claro cuando la gaveta no tiene piezas para entregar el vuelto. */
+function changeShortageMessage(change: number, missing: number): string {
+  const base = `No hay suficiente efectivo o sencillo disponible en la gaveta para entregar el vuelto de C$ ${change.toFixed(2)}.`;
+  const gap = missing > 0 && missing < change ? ` Faltan C$ ${missing.toFixed(2)} en billetes o monedas.` : '';
+  return `${base}${gap} Ingresa un monto menor, usa pago combinado o repón sencillo en caja.`;
 }
 
 export function PosPage() {
@@ -292,7 +300,8 @@ export function PosPage() {
     }, 7000);
   }, []);
 
-  const searchOut = useMemo(() => searchIndex.search(query, 24), [searchIndex, query]);
+  // Solo productos activos: los desactivados se ocultan para nuevas ventas (el historial no cambia).
+  const searchOut = useMemo(() => searchIndex.search(query, 24, false), [searchIndex, query]);
 
   const quickCatalogItems = useMemo(() => {
     const allActive = catalog.products
@@ -431,6 +440,18 @@ export function PosPage() {
       return;
     }
 
+    const inactiveInCart = cartLines.filter((l) => {
+      const prod = catalog.products.find((p) => p.id === l.productId);
+      return prod ? !prod.active : false;
+    });
+    if (inactiveInCart.length > 0) {
+      notify(
+        `Quite del carrito los productos desactivados: ${inactiveInCart.map((l) => l.name).join(', ')}.`,
+        'warn',
+      );
+      return;
+    }
+
     const activePayments = payments.filter((p) => p.amount > 0);
     if (activePayments.length === 0) {
       notify('Indique el método y monto de pago.', 'warn');
@@ -508,9 +529,18 @@ export function PosPage() {
             mergedDrawer = drawer;
           }
           const planned = planChange(integerChangeToDeliver, mergedDrawer);
-          changeBd = planned.exact
-            ? planned.exact.breakdown
-            : greedyCashBreakdown(integerChangeToDeliver, denominations);
+          if (!planned.exact) {
+            // Sin piezas suficientes para el vuelto: se avisa con claridad y el carrito queda intacto.
+            const covered = planned.below?.amount ?? 0;
+            const missing = round2(Math.max(0, integerChangeToDeliver - covered));
+            const msg = changeShortageMessage(integerChangeToDeliver, missing);
+            triggerSaleFeedback('error', 'Sin cambio suficiente en gaveta', msg);
+            notify(msg, 'danger');
+            cashInputRef.current?.focus();
+            cashInputRef.current?.select();
+            return;
+          }
+          changeBd = planned.exact.breakdown;
         }
       }
     }
@@ -597,7 +627,11 @@ export function PosPage() {
       notify(`${okTitle} (${formatMoney(doc.sale.total)}).`, 'ok');
       openReceipt(doc, printTicket);
     } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
+      const raw = toErrorMessage(err, 'No se pudo procesar la venta. Intente de nuevo.');
+      // El servidor valida piezas de la gaveta: se traduce a un mensaje claro con el vuelto pendiente.
+      const errMsg = /no hay suficientes piezas/i.test(raw)
+        ? changeShortageMessage(integerChangeToDeliver, integerChangeToDeliver)
+        : raw;
       triggerSaleFeedback('error', 'No se pudo procesar la venta', errMsg);
       notify(errMsg, 'danger');
     } finally {
@@ -630,7 +664,7 @@ export function PosPage() {
       });
       notify(`Cliente "${saved.name}" registrado y seleccionado en la venta.`, 'ok');
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setCustomerSaving(false);
     }
@@ -652,7 +686,7 @@ export function PosPage() {
         'ok',
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setClosingRegister(false);
     }
@@ -775,7 +809,7 @@ export function PosPage() {
       notify(`Cotización #${quote.folio} creada sin descontar inventario.`, 'ok');
       navigate('/quotes');
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setQuoteSaving(false);
     }

@@ -37,6 +37,7 @@ import {
 } from '@/services/posBackend';
 import type { PaymentMethod, SaleItemRow, SalePaymentRow, SaleReturnRow } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
+import { toErrorMessage } from '@/services/syncEngine';
 
 type SalesStatusFilter = 'all' | 'completed' | 'partially_returned' | 'returned' | 'voided' | 'credit';
 type PaymentMethodFilter = 'all' | PaymentMethod;
@@ -158,7 +159,7 @@ export function SalesPage() {
       const data = await fetchSalesHistoryBundle(250);
       setBundle(data);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(toErrorMessage(err));
     } finally {
       setLoading(false);
     }
@@ -436,7 +437,7 @@ export function SalesPage() {
       void logClientAuditEvent('sales.reprint', 'sales', saleId, { folio: doc.sale.folio }, selectedRegister?.id);
       openReceipt({ ...doc, isReprint: true }, false);
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     }
   };
 
@@ -445,7 +446,7 @@ export function SalesPage() {
       const doc = await fetchSaleDocument(saleId);
       setSaleDetail(doc);
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     }
   };
 
@@ -462,7 +463,7 @@ export function SalesPage() {
       setRefundCounts(emptyDenominationCounts(denominations));
       setIsVoid(false);
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     }
   };
 
@@ -535,7 +536,7 @@ export function SalesPage() {
         'ok',
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setSubmitting(false);
     }

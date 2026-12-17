@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { formatMoney } from '@/lib/money';
 import { breakdownTotal, type Breakdown } from '@/lib/coinChange';
@@ -10,6 +11,32 @@ interface DenominationGridProps {
   onChange: (next: Record<string, number>) => void;
   availableInDrawer?: Breakdown;
   compact?: boolean;
+  /** Muestra un campo para escribir directamente el monto total contado (se reparte en denominaciones). */
+  showDirectTotal?: boolean;
+}
+
+/**
+ * Reparte un monto en las denominaciones vigentes (de mayor a menor). Devuelve el sobrante que no se
+ * puede formar (p. ej. centavos: no hay monedas de 0.50).
+ */
+export function amountToDenominationCounts(
+  amount: number,
+  denominations: CurrencyDenominationRow[],
+): { counts: Record<string, number>; remainder: number } {
+  const counts = emptyDenominationCounts(denominations);
+  let remaining = Math.round(Math.max(0, amount) * 100);
+  const valid = denominations
+    .filter(isSupportedDenomination)
+    .filter((d) => d.active !== false)
+    .sort((a, b) => b.value - a.value);
+  for (const d of valid) {
+    const cents = Math.round(d.value * 100);
+    if (cents <= 0 || remaining < cents) continue;
+    const qty = Math.floor(remaining / cents);
+    counts[String(d.value)] = qty;
+    remaining -= qty * cents;
+  }
+  return { counts, remainder: remaining / 100 };
 }
 
 export function countsToBreakdown(
@@ -36,18 +63,76 @@ export function DenominationGrid({
   onChange,
   availableInDrawer,
   compact = false,
+  showDirectTotal = false,
 }: DenominationGridProps) {
   const validDenominations = denominations.filter(isSupportedDenomination);
   const breakdown = countsToBreakdown(validDenominations, counts);
   const total = breakdownTotal(breakdown);
+  const [directText, setDirectText] = useState('');
+  const [directWarning, setDirectWarning] = useState<string | null>(null);
 
   const setQty = (val: number, qty: number) => {
     const clean = Math.max(0, Math.floor(Number.isFinite(qty) ? qty : 0));
+    setDirectText('');
+    setDirectWarning(null);
     onChange({ ...counts, [String(val)]: clean });
+  };
+
+  const applyDirectTotal = (raw: string) => {
+    setDirectText(raw);
+    const normalized = raw.replace(/[^\d.,]/g, '').replace(/,/g, '');
+    if (!normalized) {
+      setDirectWarning(null);
+      onChange(emptyDenominationCounts(validDenominations));
+      return;
+    }
+    const amount = Number(normalized);
+    if (!Number.isFinite(amount) || amount < 0) {
+      setDirectWarning('Escriba un monto válido en números.');
+      return;
+    }
+    const { counts: next, remainder } = amountToDenominationCounts(amount, validDenominations);
+    setDirectWarning(
+      remainder > 0.004
+        ? `C$ ${remainder.toFixed(2)} no se pueden formar con billetes/monedas vigentes (no hay monedas de 0.50); se cuentan C$ ${(amount - remainder).toFixed(2)}.`
+        : null,
+    );
+    onChange(next);
   };
 
   return (
     <div>
+      {showDirectTotal && (
+        <div
+          className="mb-3 grid gap-2 rounded-xl border p-3 sm:grid-cols-12 sm:items-center"
+          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
+        >
+          <label className="text-sm font-bold sm:col-span-5" style={{ color: 'var(--ink)' }} htmlFor="denom-direct-total">
+            Monto total contado en caja (C$)
+          </label>
+          <input
+            id="denom-direct-total"
+            type="text"
+            inputMode="decimal"
+            autoComplete="off"
+            placeholder="Ej. 4850"
+            value={directText}
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => applyDirectTotal(e.target.value)}
+            className="field-input h-11 text-right text-lg font-bold tabular-nums sm:col-span-7"
+            aria-describedby="denom-direct-help"
+          />
+          <p id="denom-direct-help" className="text-xs font-medium sm:col-span-12" style={{ color: 'var(--ink-muted)' }}>
+            Escriba el total si prefiere no contar pieza por pieza: se reparte solo en las denominaciones de abajo y la
+            diferencia del cuadre se recalcula. Si edita una denominación, este campo se limpia.
+          </p>
+          {directWarning && (
+            <p className="text-xs font-bold sm:col-span-12" style={{ color: 'var(--warn-ink)' }}>
+              {directWarning}
+            </p>
+          )}
+        </div>
+      )}
       <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
         {validDenominations.map((d) => {
           const key = String(d.value);
@@ -84,14 +169,19 @@ export function DenominationGrid({
                   <Minus size={14} />
                 </button>
                 <input
-                  type="number"
-                  min={0}
-                  step={1}
-                  value={qty === 0 ? '' : qty}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  autoComplete="off"
+                  value={qty === 0 ? '' : String(qty)}
                   placeholder="0"
-                  onChange={(e) => setQty(d.value, e.target.value === '' ? 0 : Number(e.target.value))}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => {
+                    const digits = e.target.value.replace(/\D/g, '');
+                    setQty(d.value, digits === '' ? 0 : Number(digits));
+                  }}
                   aria-label={`Cantidad de ${d.label}`}
-                  className="h-8 w-16 rounded-lg border text-center text-sm font-bold tabular-nums"
+                  className="h-9 w-20 rounded-lg border text-center text-base font-bold tabular-nums"
                   style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
                 />
                 <button

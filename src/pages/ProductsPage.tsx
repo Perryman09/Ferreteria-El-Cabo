@@ -22,21 +22,29 @@ import {
   Trash2,
   Truck,
   TrendingUp,
+  Power,
+  PowerOff,
+  X,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
-import { ProductDetailModal } from '@/components/ProductDetailModal';
+import {
+  PURCHASE_TAX_RATE,
+  ProductDetailModal,
+  productMarginSnapshot,
+  purchaseCostWithTax,
+} from '@/components/ProductDetailModal';
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { ProductImportModal } from '@/components/ProductImportModal';
 import { PriceEditModal } from '@/components/PriceEditModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty } from '@/lib/money';
-import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
-import { deleteProduct, seedDemoHardwareCatalog } from '@/services/posBackend';
+import { deleteProduct, seedDemoHardwareCatalog, setProductsActive } from '@/services/posBackend';
+import { toErrorMessage } from '@/services/syncEngine';
 import type { ProductRow } from '@/types/database';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
@@ -46,12 +54,6 @@ type SortDir = 'asc' | 'desc';
 
 const BARCODE_LIKE = /^\d{6,18}$/;
 
-/** IVA del precio de compra (Nicaragua 15 %). Las ventas no llevan IVA. */
-const PURCHASE_TAX_RATE = 15;
-
-function purchaseCostWithTax(p: ProductRow): number {
-  return Math.round(p.cost * (1 + PURCHASE_TAX_RATE / 100) * 100) / 100;
-}
 
 /** Producto dado de alta en los últimos 7 días. */
 function isRecent(p: ProductRow): boolean {
@@ -59,8 +61,8 @@ function isRecent(p: ProductRow): boolean {
 }
 
 function marginPctOf(p: ProductRow): number {
-  // Margen de ganancia sobre el precio de compra con IVA
-  return computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate).marginPct;
+  // Margen de ganancia sobre el precio de compra con IVA (misma fórmula que la ficha de detalle)
+  return productMarginSnapshot(p).marginPct;
 }
 
 function sortValue(item: CatalogItem, key: SortKey): string | number {
@@ -106,6 +108,22 @@ export function ProductsPage() {
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits' | 'no_price'>('all');
   // Recién agregados: por fecha de alta del producto
   const [recentFilter, setRecentFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
+  // Estado del producto (columna real `products.active`)
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  // Selección múltiple para acciones masivas
+  const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(() => new Set());
+  const [bulkConfirm, setBulkConfirm] = useState<{ active: boolean; ids: string[] } | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+
+  // La selección solo conserva productos que siguen existiendo en el catálogo
+  useEffect(() => {
+    setSelectedProductIds((prev) => {
+      if (prev.size === 0) return prev;
+      const existing = new Set(catalog.products.map((p) => p.id));
+      const next = new Set([...prev].filter((id) => existing.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [catalog.products]);
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir } | null>(null);
 
@@ -166,9 +184,11 @@ export function ProductsPage() {
       if (stockFilter === 'kits' && !p.is_kit) return false;
       if (stockFilter === 'no_price' && p.price > 0) return false;
       if (recentFilter !== 'all' && new Date(p.created_at).getTime() < recentSince) return false;
+      if (statusFilter === 'active' && !p.active) return false;
+      if (statusFilter === 'inactive' && p.active) return false;
       return true;
     });
-  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince]);
+  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince, statusFilter]);
 
   const sortedItems = useMemo(() => {
     if (!sort) {
@@ -200,7 +220,7 @@ export function ProductsPage() {
 
     for (const item of filteredItems) {
       const p = item.product;
-      const snap = computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate);
+      const snap = productMarginSnapshot(p);
       if (p.is_kit) {
         kitCount += 1;
       } else {
@@ -363,10 +383,63 @@ export function ProductsPage() {
         result === 'deleted' ? 'ok' : 'warn',
       );
     } catch (err) {
-      notify(err instanceof Error ? err.message : String((err as { message?: string })?.message ?? err), 'danger');
+      notify(toErrorMessage(err), 'danger');
     } finally {
       setDeleting(false);
       setToDelete(null);
+    }
+  };
+
+  const visibleIds = sortedItems.map((i) => i.product.id);
+  const selectedVisibleCount = visibleIds.filter((id) => selectedProductIds.has(id)).length;
+  const allVisibleSelected = visibleIds.length > 0 && selectedVisibleCount === visibleIds.length;
+  const someVisibleSelected = selectedVisibleCount > 0 && !allVisibleSelected;
+  const selectedProducts = catalog.products.filter((p) => selectedProductIds.has(p.id));
+  const selectedActiveIds = selectedProducts.filter((p) => p.active).map((p) => p.id);
+  const selectedInactiveIds = selectedProducts.filter((p) => !p.active).map((p) => p.id);
+
+  const toggleSelected = (id: string, checked: boolean) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  };
+
+  const toggleAllVisible = (checked: boolean) => {
+    setSelectedProductIds((prev) => {
+      const next = new Set(prev);
+      for (const id of visibleIds) {
+        if (checked) next.add(id);
+        else next.delete(id);
+      }
+      return next;
+    });
+  };
+
+  const clearSelection = () => setSelectedProductIds(new Set());
+
+  /** Activa/desactiva uno o varios productos y refleja el cambio en pantalla sin recargar. */
+  const applyProductStatus = async (ids: string[], active: boolean) => {
+    if (ids.length === 0) return;
+    setBulkBusy(true);
+    try {
+      const res = await setProductsActive(ids, active);
+      await refreshCatalog();
+      clearSelection();
+      const verb = active ? 'activado(s)' : 'desactivado(s)';
+      notify(
+        res.queuedOffline
+          ? `${res.updated} producto(s) ${verb} en Modo local; se sincronizará(n) al volver la señal.`
+          : `${res.updated} producto(s) ${verb} correctamente.`,
+        res.queuedOffline ? 'warn' : 'ok',
+      );
+    } catch (err) {
+      notify(toErrorMessage(err), 'danger');
+    } finally {
+      setBulkBusy(false);
+      setBulkConfirm(null);
     }
   };
 
@@ -435,6 +508,18 @@ export function ProductsPage() {
             onClick: () => navigate('/purchases/new', { state: { prefillProductId: p.id } }),
             hidden: !canPurchase || p.is_kit,
           },
+          {
+            label: 'Desactivar',
+            icon: <PowerOff size={15} />,
+            onClick: () => setBulkConfirm({ active: false, ids: [p.id] }),
+            hidden: !canEdit || !p.active,
+          },
+          {
+            label: 'Activar',
+            icon: <Power size={15} />,
+            onClick: () => void applyProductStatus([p.id], true),
+            hidden: !canEdit || p.active,
+          },
           { label: 'Eliminar', icon: <Trash2 size={15} />, onClick: () => setToDelete(p), hidden: !canEdit, danger: true },
         ]}
       />
@@ -495,6 +580,49 @@ export function ProductsPage() {
           >
             <Download size={14} /> PDF
           </button>
+          {canEdit && (
+            <>
+              <button
+                type="button"
+                className="btn text-sm font-bold"
+                disabled={selectedActiveIds.length === 0 || bulkBusy}
+                title={
+                  selectedProductIds.size === 0
+                    ? 'Selecciona uno o más productos en la tabla'
+                    : selectedActiveIds.length === 0
+                      ? 'Los productos seleccionados ya están desactivados'
+                      : `Desactivar ${selectedActiveIds.length} producto(s)`
+                }
+                style={
+                  selectedActiveIds.length > 0
+                    ? { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }
+                    : undefined
+                }
+                onClick={() => setBulkConfirm({ active: false, ids: selectedActiveIds })}
+              >
+                <PowerOff size={15} />
+                {bulkBusy && bulkConfirm?.active === false
+                  ? 'Desactivando…'
+                  : `Desactivar productos${selectedActiveIds.length > 0 ? ` (${selectedActiveIds.length})` : ''}`}
+              </button>
+              {selectedInactiveIds.length > 0 && (
+                <button
+                  type="button"
+                  className="btn text-sm font-bold"
+                  disabled={bulkBusy}
+                  style={{ backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }}
+                  onClick={() => void applyProductStatus(selectedInactiveIds, true)}
+                >
+                  <Power size={15} /> Activar productos ({selectedInactiveIds.length})
+                </button>
+              )}
+              {selectedProductIds.size > 0 && (
+                <button type="button" className="btn btn-ghost text-sm font-semibold" onClick={clearSelection}>
+                  <X size={14} /> Limpiar selección ({selectedProductIds.size})
+                </button>
+              )}
+            </>
+          )}
           {canCreate && (
             <button type="button" className="btn text-sm" onClick={() => setImportOpen(true)}>
               <FileUp size={16} /> Importar Productos
@@ -617,7 +745,7 @@ export function ProductsPage() {
 
       {/* Barra de filtros Bento */}
       <BentoCard className="p-3.5">
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-7">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-8">
           <div className="relative sm:col-span-2">
             <Search
               size={16}
@@ -687,6 +815,16 @@ export function ProductsPage() {
             <option value="no_price">Sin precio de venta</option>
           </select>
           <select
+            className="field-input text-sm font-semibold"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
+            aria-label="Estado del producto"
+          >
+            <option value="all">Estado: Todos</option>
+            <option value="active">Estado: Activos</option>
+            <option value="inactive">Estado: Desactivados</option>
+          </select>
+          <select
             className="field-input text-sm"
             value={recentFilter}
             onChange={(e) => setRecentFilter(e.target.value as typeof recentFilter)}
@@ -737,19 +875,34 @@ export function ProductsPage() {
           <div className="overflow-x-hidden">
             <table className="data-table w-full table-fixed text-sm [&_td]:px-2 [&_th]:px-2 [&_td]:break-words">
               <colgroup>
-                <col style={{ width: canViewCost ? '11%' : '13%' }} />
-                <col style={{ width: canViewCost ? '19%' : '26%' }} />
-                <col style={{ width: canViewCost ? '10%' : '13%' }} />
-                <col style={{ width: canViewCost ? '9%' : '11%' }} />
-                <col style={{ width: '6%' }} />
-                {canViewCost && <col style={{ width: '11%' }} />}
-                <col style={{ width: canViewCost ? '9%' : '11%' }} />
-                {canViewCost && <col style={{ width: '8%' }} />}
-                <col style={{ width: canViewCost ? '9%' : '11%' }} />
-                <col style={{ width: canViewCost ? '8%' : '9%' }} />
+                <col style={{ width: '3%' }} />
+                <col style={{ width: canViewCost ? '10%' : '12%' }} />
+                <col style={{ width: canViewCost ? '16%' : '23%' }} />
+                <col style={{ width: canViewCost ? '9%' : '12%' }} />
+                <col style={{ width: canViewCost ? '8%' : '10%' }} />
+                <col style={{ width: canViewCost ? '5%' : '6%' }} />
+                {canViewCost && <col style={{ width: '10%' }} />}
+                <col style={{ width: canViewCost ? '9%' : '10%' }} />
+                {canViewCost && <col style={{ width: '7%' }} />}
+                <col style={{ width: canViewCost ? '9%' : '10%' }} />
+                <col style={{ width: canViewCost ? '7%' : '8%' }} />
+                <col style={{ width: canViewCost ? '7%' : '6%' }} />
               </colgroup>
               <thead>
                 <tr className="text-left">
+                  <th className="text-center">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 cursor-pointer align-middle"
+                      aria-label="Seleccionar todos los productos visibles"
+                      title="Seleccionar / deseleccionar todos los visibles"
+                      checked={allVisibleSelected}
+                      ref={(el) => {
+                        if (el) el.indeterminate = someVisibleSelected;
+                      }}
+                      onChange={(e) => toggleAllVisible(e.target.checked)}
+                    />
+                  </th>
                   {renderSortHeader('code', 'Código', false)}
                   {renderSortHeader('name', 'Nombre', false)}
                   {renderSortHeader('category', 'Categoría', false)}
@@ -759,6 +912,7 @@ export function ProductsPage() {
                   {renderSortHeader('price1', 'Precio de Venta', true)}
                   {canViewCost && renderSortHeader('margin', 'Margen %', true)}
                   {renderSortHeader('stock', 'Stock', true)}
+                  <th className="text-center">Estado</th>
                   <th className="text-right">Acciones</th>
                 </tr>
               </thead>
@@ -768,8 +922,28 @@ export function ProductsPage() {
                   const isOut = !p.is_kit && p.stock <= 0;
                   const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
 
+                  const isSelected = selectedProductIds.has(p.id);
+
                   return (
-                    <tr key={p.id}>
+                    <tr
+                      key={p.id}
+                      aria-selected={isSelected}
+                      style={{
+                        opacity: p.active ? 1 : 0.62,
+                        backgroundColor: isSelected ? 'var(--surface-muted)' : undefined,
+                        boxShadow: isSelected ? 'inset 3px 0 0 var(--accent)' : undefined,
+                      }}
+                    >
+                      <td className="text-center align-top" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          type="checkbox"
+                          className="mt-1 h-4 w-4 cursor-pointer"
+                          aria-label={`Seleccionar ${p.name}`}
+                          checked={isSelected}
+                          onClick={(e) => e.stopPropagation()}
+                          onChange={(e) => toggleSelected(p.id, e.target.checked)}
+                        />
+                      </td>
                       <td className="align-top">
                         <div className="font-mono text-sm font-semibold">{p.barcode ?? 'Sin código'}</div>
                         <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
@@ -784,7 +958,6 @@ export function ProductsPage() {
                           style={{ color: 'var(--ink)' }}
                         >
                           {p.name}
-                          {!p.active ? ' (Inactivo)' : ''}
                         </button>
                         {(p.is_kit || p.allow_fraction || item.presentations.length > 0 || isRecent(p)) && (
                           <div className="mt-1 flex flex-wrap gap-1">
@@ -866,6 +1039,18 @@ export function ProductsPage() {
                           </>
                         )}
                       </td>
+                      <td className="text-center align-top">
+                        <span
+                          className="inline-flex rounded-full border px-2 py-0.5 text-xs font-bold"
+                          style={
+                            p.active
+                              ? { backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }
+                              : { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }
+                          }
+                        >
+                          {p.active ? 'Activo' : 'Desactivado'}
+                        </span>
+                      </td>
                       <td className="text-right align-top">{rowActions(item)}</td>
                     </tr>
                   );
@@ -881,7 +1066,7 @@ export function ProductsPage() {
         <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {sortedItems.map((item) => {
             const p = item.product;
-            const snap = computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate);
+            const snap = productMarginSnapshot(p);
             const isOut = !p.is_kit && p.stock <= 0;
             const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
             const loc = [p.aisle, p.shelf, p.bin].filter(Boolean).join('-');
@@ -997,6 +1182,21 @@ export function ProductsPage() {
         onClose={() => setImportOpen(false)}
         onCatalogRefresh={refreshCatalog}
         onFinished={(summary, hadErrors) => notify(summary, hadErrors ? 'warn' : 'ok')}
+      />
+
+      <ConfirmDialog
+        open={Boolean(bulkConfirm)}
+        title={bulkConfirm?.ids.length === 1 ? 'Desactivar producto' : 'Desactivar productos'}
+        confirmLabel={bulkBusy ? 'Desactivando…' : `Desactivar ${bulkConfirm?.ids.length ?? 0} producto(s)`}
+        message={
+          <>
+            Se desactivarán <strong>{bulkConfirm?.ids.length ?? 0} producto(s)</strong>. Dejarán de aparecer en el POS para
+            nuevas ventas, pero se conservan su historial y su ficha. Puede reactivarlos cuando quiera.
+          </>
+        }
+        busy={bulkBusy}
+        onCancel={() => !bulkBusy && setBulkConfirm(null)}
+        onConfirm={() => bulkConfirm && void applyProductStatus(bulkConfirm.ids, bulkConfirm.active)}
       />
 
       <ConfirmDialog

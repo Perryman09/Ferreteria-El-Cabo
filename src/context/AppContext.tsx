@@ -4,26 +4,41 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
 import { lowCoinAlerts, type Breakdown, type LowCoinAlert } from '@/lib/coinChange';
-import { listOutbox } from '@/lib/offlineDb';
 import { formatMoney as formatCordobas, round2, round3 } from '@/lib/money';
 import { ProductSearchIndex } from '@/lib/search';
 import { playNoticeSound } from '@/lib/sounds';
-import { isSupabaseConfigured, supabase } from '@/lib/supabase';
+import {
+  clearCachedAuthUser,
+  getCachedAuthUser,
+  isSupabaseConfigured,
+  setCachedAuthUser,
+  supabase,
+} from '@/lib/supabase';
 import {
   fetchActiveCashSession,
   fetchAppContext,
   fetchCatalogBundle,
   fetchCustomers,
-  flushOfflineOutbox,
   isLocalEvaluationEnabled,
+  migrateLegacyOutbox,
   logClientAuditEvent,
   setLocalEvaluationEnabled,
   switchLocalRole,
 } from '@/services/posBackend';
+import {
+  getSyncState,
+  retryFailedSync,
+  startSyncEngine,
+  subscribeSync,
+  syncNow as runSync,
+  toErrorMessage,
+  type SyncEngineState,
+} from '@/services/syncEngine';
 import type { AppRole, CashRegisterRow, CashSessionRow, CustomerRow, QuoteItemRow, QuoteRow } from '@/types/database';
 import type {
   AppContextData,
@@ -98,7 +113,7 @@ interface AppStateValue {
   drawer: Breakdown;
   lowCoins: LowCoinAlert[];
   hasPermission: (perm: PermissionKey) => boolean;
-  refreshAll: () => Promise<void>;
+  refreshAll: (opts?: { silent?: boolean }) => Promise<void>;
   refreshCatalog: () => Promise<void>;
   refreshCustomers: () => Promise<void>;
   refreshSession: () => Promise<void>;
@@ -139,6 +154,9 @@ interface AppStateValue {
   isSyncing: boolean;
   lastSyncError: string | null;
   syncNow: () => Promise<void>;
+  /** Estado completo del motor de sincronización (pendientes, errores, última sincronización). */
+  syncState: SyncEngineState;
+  retrySync: () => Promise<void>;
 
   theme: 'light' | 'dark';
   toggleTheme: () => void;
@@ -173,10 +191,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [activeReceipt, setActiveReceipt] = useState<SaleDocument | null>(null);
   const [receiptAutoPrint, setReceiptAutoPrint] = useState(false);
 
-  const [isOnline, setIsOnline] = useState<boolean>(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
-  const [pendingSyncCount, setPendingSyncCount] = useState(0);
-  const [isSyncing, setIsSyncing] = useState(false);
-  const [lastSyncError, setLastSyncError] = useState<string | null>(null);
+  const [syncState, setSyncState] = useState<SyncEngineState>(() => getSyncState());
+  const isOnline = syncState.online;
+  const pendingSyncCount = syncState.pending + syncState.failed;
+  const isSyncing = syncState.syncing;
+  const lastSyncError = syncState.lastError;
+  /** Solo un clic explícito en «Cerrar sesión» (o el cierre por inactividad con red) cierra la sesión. */
+  const explicitSignOutRef = useRef(false);
+  const ctxRef = useRef<AppContextData | null>(null);
 
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light',
@@ -244,10 +266,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     localStorage.setItem(REGISTER_KEY, registerId);
   }, []);
 
-  const refreshOutboxCount = useCallback(async () => {
-    const list = await listOutbox();
-    setPendingSyncCount(list.length);
-  }, []);
+  useEffect(() => subscribeSync(setSyncState), []);
 
   const refreshCatalog = useCallback(async () => {
     const bundle = await fetchCatalogBundle();
@@ -270,13 +289,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setDrawer(d);
   }, [selectedRegister]);
 
-  const refreshAll = useCallback(async () => {
-    setLoading(true);
+  const refreshAll = useCallback(async (opts: { silent?: boolean } = {}) => {
+    if (!opts.silent) setLoading(true);
     setAuthError(null);
     try {
       const appCtx = await fetchAppContext();
+      // Sin red y sin contexto (p. ej. error transitorio): se conserva el contexto en memoria.
+      if (!appCtx && ctxRef.current && !explicitSignOutRef.current && !navigator.onLine) return;
       setCtx(appCtx);
+      ctxRef.current = appCtx;
       if (appCtx) {
+        if (!appCtx.isLocalMode) {
+          setCachedAuthUser({
+            id: appCtx.profile.id,
+            email: appCtx.profile.email ?? null,
+            full_name: appCtx.profile.full_name,
+            role: appCtx.profile.role,
+            cachedAt: new Date().toISOString(),
+          });
+        }
         if (!appCtx.profile.active) {
           setAuthError('Su cuenta está pendiente de activación por un administrador.');
         } else {
@@ -285,18 +316,29 @@ export function AppProvider({ children }: { children: ReactNode }) {
           setCustomers(custs);
         }
       }
-      await refreshOutboxCount();
     } catch (err) {
-      setAuthError(err instanceof Error ? err.message : String(err));
+      setAuthError(toErrorMessage(err));
     } finally {
-      setLoading(false);
+      if (!opts.silent) setLoading(false);
     }
-  }, [refreshOutboxCount]);
+  }, []);
 
   useEffect(() => {
     void refreshAll();
     if (isSupabaseConfigured && !isLocalEvaluationEnabled()) {
-      const { data: sub } = supabase.auth.onAuthStateChange(() => {
+      const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+        if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') return;
+        if (event === 'SIGNED_OUT') {
+          if (explicitSignOutRef.current) return;
+          // Un fallo de refresco de token por falta de red NUNCA cierra la sesión en pantalla.
+          if (!navigator.onLine && getCachedAuthUser()) return;
+          void refreshAll({ silent: Boolean(ctxRef.current) });
+          return;
+        }
+        if (event === 'SIGNED_IN' && session && ctxRef.current?.profile.id === session.user.id) {
+          // Revalidación al volver el foco: refresco silencioso, sin pantalla de carga.
+          return;
+        }
         void refreshAll();
       });
       return () => sub.subscription.unsubscribe();
@@ -310,35 +352,52 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [ctx, selectedRegister, refreshSession]);
 
-  const syncNow = useCallback(async () => {
-    if (isSyncing) return;
-    setIsSyncing(true);
-    try {
-      const res = await flushOfflineOutbox();
-      setPendingSyncCount(res.remaining);
-      setLastSyncError(res.lastError);
-      if (res.synced > 0) {
-        notify(`${res.synced} operación(es) offline sincronizadas con Supabase.`, 'ok');
-        await Promise.all([refreshCatalog(), refreshCustomers(), refreshSession()]);
-      }
-    } finally {
-      setIsSyncing(false);
-    }
-  }, [isSyncing, notify, refreshCatalog, refreshCustomers, refreshSession]);
+  // Al vaciar la cola se refrescan los datos principales desde Supabase.
+  const refreshAfterSyncRef = useRef<() => Promise<void>>(async () => undefined);
+  refreshAfterSyncRef.current = async () => {
+    await Promise.all([refreshCatalog(), refreshCustomers(), refreshSession()]).catch(() => undefined);
+  };
 
   useEffect(() => {
-    const onOnline = () => {
-      setIsOnline(true);
-      void syncNow();
-    };
-    const onOffline = () => setIsOnline(false);
-    window.addEventListener('online', onOnline);
-    window.addEventListener('offline', onOffline);
+    if (!isSupabaseConfigured || isLocalEvaluationEnabled()) return undefined;
+    let stop: (() => void) | null = null;
+    let cancelled = false;
+    void migrateLegacyOutbox()
+      .catch(() => 0)
+      .finally(() => {
+        if (cancelled) return;
+        stop = startSyncEngine(async (res) => {
+          notify(`${res.synced} operación(es) hechas sin conexión se sincronizaron con Supabase.`, 'ok');
+          await refreshAfterSyncRef.current();
+        });
+      });
     return () => {
-      window.removeEventListener('online', onOnline);
-      window.removeEventListener('offline', onOffline);
+      cancelled = true;
+      stop?.();
     };
-  }, [syncNow]);
+  }, [notify]);
+
+  // Al recuperar la señal también se revalida el contexto (perfil/permisos) sin pantalla de carga.
+  useEffect(() => {
+    const onOnline = () => {
+      if (ctxRef.current && !ctxRef.current.isLocalMode) void refreshAll({ silent: true });
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [refreshAll]);
+
+  const syncNow = useCallback(async () => {
+    const res = await runSync({ refreshAuth: true });
+    if (res.failed > 0 && res.lastError) notify(`Sincronización con errores: ${res.lastError}`, 'danger');
+    else if (res.synced === 0 && res.remaining > 0 && !navigator.onLine) {
+      notify('Sin conexión: las operaciones siguen guardadas en el equipo.', 'warn');
+    }
+  }, [notify]);
+
+  const retrySync = useCallback(async () => {
+    const res = await retryFailedSync();
+    if (res.failed > 0 && res.lastError) notify(`Aún hay operaciones con error: ${res.lastError}`, 'danger');
+  }, [notify]);
 
   const hasPermission = useCallback(
     (perm: PermissionKey) => {
@@ -364,15 +423,33 @@ export function AppProvider({ children }: { children: ReactNode }) {
   );
 
   const signOut = useCallback(async () => {
+    explicitSignOutRef.current = true;
+    clearCachedAuthUser();
     if (isLocalEvaluationEnabled()) {
       setLocalEvaluationEnabled(false);
       setCtx(null);
+      ctxRef.current = null;
+      explicitSignOutRef.current = false;
       return;
     }
     if (isSupabaseConfigured) {
-      await supabase.auth.signOut();
+      let failed = false;
+      try {
+        const { error } = await supabase.auth.signOut();
+        failed = Boolean(error);
+      } catch {
+        failed = true;
+      }
+      if (failed) {
+        // Sin red Supabase no borra la sesión guardada: se elimina localmente para respetar el cierre.
+        for (const key of Object.keys(localStorage)) {
+          if (key.startsWith('sb-') && key.endsWith('-auth-token')) localStorage.removeItem(key);
+        }
+      }
     }
     setCtx(null);
+    ctxRef.current = null;
+    explicitSignOutRef.current = false;
   }, []);
 
   const calcUnitCostBase = useCallback(
@@ -846,6 +923,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     isSyncing,
     lastSyncError,
     syncNow,
+    syncState,
+    retrySync,
     theme,
     toggleTheme,
     notices,

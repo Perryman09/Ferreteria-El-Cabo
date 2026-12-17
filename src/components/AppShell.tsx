@@ -35,6 +35,7 @@ import {
   UserCog,
   Users,
   Vault,
+  Wifi,
   WifiOff,
   X,
   XCircle,
@@ -42,6 +43,7 @@ import {
 import { useApp } from '@/context/AppContext';
 import { useGlobalBarcodeScanner } from '@/hooks/useGlobalBarcodeScanner';
 import { getHardwareConfig } from '@/services/hardwareService';
+import type { SyncEngineState } from '@/services/syncEngine';
 import type { BarcodeHit } from '@/lib/search';
 import type { AppRole } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
@@ -192,10 +194,9 @@ export function AppShell({ children }: { children: ReactNode }) {
     activeReceipt,
     receiptAutoPrint,
     closeReceipt,
-    isOnline,
-    pendingSyncCount,
-    isSyncing,
+    syncState,
     syncNow,
+    retrySync,
     theme,
     toggleTheme,
     notices,
@@ -252,6 +253,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     const IDLE_MS = 30 * 60 * 1000;
     let timer = window.setTimeout(onIdle, IDLE_MS);
     function onIdle() {
+      // Sin internet no se cierra la sesión: no se podría volver a entrar hasta recuperar la señal.
+      if (!navigator.onLine) {
+        reset();
+        return;
+      }
       notify('Sesión cerrada por inactividad.', 'warn');
       void signOut();
     }
@@ -329,6 +335,10 @@ export function AppShell({ children }: { children: ReactNode }) {
   useGlobalBarcodeScanner({
     enabled: Boolean(ctx),
     onScan: (code) => {
+      // Campo de código de barras aislado (p. ej. fila de Nueva Compra): la lectura queda solo en ese campo.
+      if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-scan-isolated="true"]')) {
+        return;
+      }
       // Catálogo de productos: la propia página decide (detalle si existe, alta si no existe).
       if (location.pathname === '/products') {
         window.dispatchEvent(new CustomEvent<string>('catalog:barcode-scan', { detail: code }));
@@ -591,38 +601,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="no-print flex min-h-screen flex-col">
-      {/* Aviso discreto únicamente cuando cae la red o existen operaciones pendientes de sincronizar */}
-      {(!isOnline || pendingSyncCount > 0) && (
-        <div
-          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5 text-xs font-medium"
-          style={{
-            backgroundColor: !isOnline ? 'var(--warn-bg)' : 'var(--surface-muted)',
-            color: !isOnline ? 'var(--warn-ink)' : 'var(--ink)',
-            borderColor: 'var(--divider)',
-          }}
-        >
-          <div className="flex items-center gap-2">
-            {!isOnline && <WifiOff size={13} />}
-            {!isOnline ? (
-              <span>Sin conexión: facturando en cola local ({pendingSyncCount} pendiente(s)).</span>
-            ) : (
-              <span>{pendingSyncCount} operación(es) listas para sincronizar con Supabase.</span>
-            )}
-          </div>
-          {!ctx.isLocalMode && pendingSyncCount > 0 && (
-            <button
-              type="button"
-              disabled={!isOnline || isSyncing}
-              className="btn min-h-0 px-2.5 py-1 text-xs"
-              onClick={() => void syncNow()}
-            >
-              <RefreshCw size={12} />
-              {isSyncing ? 'Sincronizando...' : 'Sincronizar'}
-            </button>
-          )}
-        </div>
-      )}
-
       <div className="flex flex-1">
         {/* Barra lateral fija fuera del Modo Foco del POS (RF-02) */}
         {/* Riel de solo iconos fijo: se despliega al pasar el mouse y no se desplaza con el contenido */}
@@ -703,6 +681,13 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              {!ctx.isLocalMode && (
+                <SyncStatusIndicator
+                  state={syncState}
+                  onSync={() => void syncNow()}
+                  onRetry={() => void retrySync()}
+                />
+              )}
               {selectedRegister && hasPermission('cash.session') && (
                 <button
                   type="button"
@@ -980,6 +965,178 @@ export function AppShell({ children }: { children: ReactNode }) {
           })}
         </AnimatePresence>
       </div>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------------------------------------
+// Indicador de conexión y sincronización (barra superior)
+// ------------------------------------------------------------------------------------------------
+
+interface SyncStatusIndicatorProps {
+  state: SyncEngineState;
+  onSync: () => void;
+  onRetry: () => void;
+}
+
+const SYNC_ENTITY_LABEL: Record<string, string> = {
+  sale: 'Venta',
+  cash_session: 'Caja',
+  cash_movement: 'Movimiento de caja',
+  customer: 'Cliente',
+  product: 'Producto',
+  product_bulk_status: 'Productos',
+  purchase: 'Compra',
+  sale_void: 'Anulación / devolución',
+  audit_event: 'Bitácora',
+};
+
+function SyncStatusIndicator({ state, onSync, onRetry }: SyncStatusIndicatorProps) {
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (e: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [open]);
+
+  const total = state.pending + state.failed;
+  const tone: 'ok' | 'warn' | 'info' | 'danger' = state.syncing
+    ? 'info'
+    : state.failed > 0
+      ? 'danger'
+      : !state.online || state.pending > 0
+        ? 'warn'
+        : 'ok';
+  const label = state.syncing
+    ? `Sincronizando ${total}...`
+    : state.failed > 0
+      ? `${state.failed} con error`
+      : !state.online || state.pending > 0
+        ? `Modo local · ${state.pending} pendiente(s)`
+        : 'En línea';
+  const palette = {
+    ok: { bg: 'var(--ok-bg)', border: 'var(--ok-border)', ink: 'var(--ok-ink)' },
+    warn: { bg: 'var(--warn-bg)', border: 'var(--warn-border)', ink: 'var(--warn-ink)' },
+    danger: { bg: 'var(--danger-bg)', border: 'var(--danger-border)', ink: 'var(--danger-ink)' },
+    info: { bg: '#e0edff', border: '#93c5fd', ink: '#1d4ed8' },
+  }[tone];
+  const lastSync = state.lastSyncAt
+    ? new Date(state.lastSyncAt).toLocaleString('es-NI', { dateStyle: 'short', timeStyle: 'short' })
+    : 'Aún no se ha sincronizado';
+
+  return (
+    <div ref={wrapRef} className="relative">
+      <button
+        type="button"
+        className="inline-flex min-h-0 items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-[13px] font-bold"
+        style={{ backgroundColor: palette.bg, borderColor: palette.border, color: palette.ink }}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        aria-label={`Estado de conexión: ${label}`}
+        title="Estado de conexión y sincronización"
+      >
+        {state.syncing ? (
+          <RefreshCw size={14} className="animate-spin" style={{ animationDuration: '1.6s' }} />
+        ) : tone === 'danger' ? (
+          <AlertTriangle size={14} />
+        ) : tone === 'warn' ? (
+          <WifiOff size={14} />
+        ) : (
+          <Wifi size={14} />
+        )}
+        <span className="whitespace-nowrap">{label}</span>
+      </button>
+
+      {open && (
+        <div
+          className="absolute right-0 z-50 mt-2 w-[340px] max-w-[92vw] rounded-xl border p-3.5 shadow-xl"
+          style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', color: 'var(--ink)' }}
+          role="dialog"
+          aria-label="Panel de sincronización"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-sm font-bold">
+              {state.online ? 'Conectado a Supabase' : 'Sin conexión · Modo local'}
+            </span>
+            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: palette.ink }} aria-hidden="true" />
+          </div>
+          <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Última sincronización: {lastSync}
+          </p>
+          {!state.online && (
+            <p className="mt-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold" style={{ backgroundColor: 'var(--warn-bg)', color: 'var(--warn-ink)' }}>
+              Puede seguir vendiendo: las operaciones se guardan en este equipo y se suben solas al volver la señal.
+            </p>
+          )}
+
+          <div className="mt-3 max-h-64 space-y-1.5 overflow-y-auto">
+            {state.items.length === 0 ? (
+              <p className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+                No hay operaciones pendientes.
+              </p>
+            ) : (
+              state.items.map((it) => (
+                <div
+                  key={it.queueId}
+                  className="rounded-lg border px-2.5 py-1.5 text-xs"
+                  style={{
+                    borderColor: it.status === 'failed' ? 'var(--danger-border)' : 'var(--border)',
+                    backgroundColor: it.status === 'failed' ? 'var(--danger-bg)' : 'var(--surface-muted)',
+                  }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold">{it.label || SYNC_ENTITY_LABEL[it.entity] || it.entity}</span>
+                    <span
+                      className="shrink-0 font-semibold"
+                      style={{ color: it.status === 'failed' ? 'var(--danger-ink)' : 'var(--ink-muted)' }}
+                    >
+                      {it.status === 'failed' ? 'Error' : it.status === 'syncing' ? 'Subiendo…' : 'Pendiente'}
+                    </span>
+                  </div>
+                  <div className="font-medium" style={{ color: 'var(--ink-muted)' }}>
+                    {SYNC_ENTITY_LABEL[it.entity] ?? it.entity} ·{' '}
+                    {new Date(it.createdAt).toLocaleTimeString('es-NI', { hour: '2-digit', minute: '2-digit' })}
+                  </div>
+                  {it.lastError && (
+                    <div className="mt-0.5 font-semibold" style={{ color: 'var(--danger-ink)' }}>
+                      {it.lastError}
+                    </div>
+                  )}
+                </div>
+              ))
+            )}
+          </div>
+
+          <div className="mt-3 flex justify-end gap-2">
+            {state.failed > 0 && (
+              <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs font-bold" disabled={state.syncing} onClick={onRetry}>
+                <RotateCcw size={13} /> Reintentar
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary min-h-0 px-3 py-1.5 text-xs font-bold"
+              disabled={state.syncing}
+              onClick={onSync}
+            >
+              <RefreshCw size={13} className={state.syncing ? 'animate-spin' : ''} />
+              {state.syncing ? 'Sincronizando…' : 'Sincronizar ahora'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
