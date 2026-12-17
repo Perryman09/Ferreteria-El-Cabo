@@ -1,9 +1,9 @@
-import { FileDown, Printer, RotateCcw } from 'lucide-react';
+import { FileDown, FileText, Printer, RotateCcw } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { InfoCell, LargeModal } from './ui/LargeModal';
-import { ReceiptPaper, downloadSaleInvoicePdf } from './ReceiptModal';
+import { ReceiptPaper, downloadSaleInvoicePdf, openSaleInvoiceDigital } from './ReceiptModal';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
@@ -53,6 +53,15 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
         <>
           <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc)}>
             <FileDown size={16} /> Descargar PDF
+          </button>
+          <button
+            type="button"
+            className="btn font-semibold"
+            onClick={() => {
+              if (!openSaleInvoiceDigital(doc)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
+            }}
+          >
+            <FileText size={16} /> Factura digital
           </button>
           {onReprint && (
             <button type="button" className="btn" onClick={() => onReprint(doc)}>

@@ -1,8 +1,8 @@
 import { useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { FileDown, Printer, X } from 'lucide-react';
-import { exportToPdf } from '@/lib/exportUtils';
-import { formatNumber, formatQty } from '@/lib/money';
+import { FileDown, FileText, Printer, X } from 'lucide-react';
+import { exportToPdf, type PdfExportParams } from '@/lib/exportUtils';
+import { formatMoney, formatNumber, formatQty, round2 } from '@/lib/money';
 import { triggerThermalPrint } from '@/services/hardwareService';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
@@ -39,14 +39,19 @@ function folioBars(folio: string): string {
     .trim();
 }
 
-/**
- * Descarga la factura de venta en PDF (`factura_<numero>.pdf`) con la misma librería que cotizaciones
- * (jsPDF + autotable): encabezado Ferretería El Cabo, datos de venta/cliente, artículos con precio
- * unitario final (sin IVA) y bloque de totales alineado al final de la hoja.
- */
-export function downloadSaleInvoicePdf(doc: SaleDocument): void {
-  const { sale, items, payments, customer, cashier_name, register, branch } = doc;
-  const folio = String(sale.folio).padStart(6, '0');
+function escapeHtml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/** Datos comunes de la factura (PDF y vista digital), con la misma estructura que la cotización. */
+function saleInvoiceData(doc: SaleDocument) {
+  const { sale, items, payments, customer, cashier_name } = doc;
+  const folioStr = String(sale.folio).padStart(5, '0');
   const dateStr = new Date(sale.created_at).toLocaleString('es-NI', {
     day: '2-digit',
     month: '2-digit',
@@ -54,52 +59,153 @@ export function downloadSaleInvoicePdf(doc: SaleDocument): void {
     hour: '2-digit',
     minute: '2-digit',
   });
-  const money = (n: number) => `C$ ${formatNumber(n)}`;
-  const clientLabel = customer
-    ? `${customer.name}${customer.tax_id?.trim() ? ` · RUC/Céd.: ${customer.tax_id.trim()}` : ''}`
-    : 'Consumidor final';
+  const customerName = customer?.name ?? 'Consumidor final';
   const paymentSummary = payments.map((p) => METHOD_LABEL[p.method] ?? p.method).join(' + ') || 'Efectivo';
-  const subtotal = sale.total + sale.discount_total;
-
-  const totals: Array<{ label: string; value: string; bold?: boolean }> = [{ label: 'Subtotal', value: money(subtotal) }];
-  if (sale.discount_total > 0) totals.push({ label: 'Descuento', value: `-${money(sale.discount_total)}` });
-  totals.push({ label: 'TOTAL', value: money(sale.total), bold: true });
-  if (sale.cash_received > 0) {
-    totals.push({ label: 'Efectivo recibido', value: money(sale.cash_received) });
-    totals.push({ label: 'Cambio', value: money(Math.round(sale.change_given)) });
-  }
-  if (sale.balance_due > 0) totals.push({ label: 'Saldo pendiente', value: money(sale.balance_due) });
-
-  const footerParts = [
-    `Atendió: ${cashier_name || '-'} · Caja: ${register?.name ?? '-'} · Pago: ${paymentSummary}`,
-    branch?.tax_id?.trim() ? `RUC Ferretería El Cabo: ${branch.tax_id.trim()}` : '',
+  const subtotal = round2(sale.total + sale.discount_total);
+  const lines = items.map((it) => ({
+    description: it.description,
+    quantity: it.quantity,
+    unitPrice: it.unit_price,
+    discount: it.discount,
+    importe: round2(it.quantity * it.unit_price),
+  }));
+  const footer = [
+    `Atendió: ${cashier_name || '-'}`,
+    `Pago: ${paymentSummary}`,
+    sale.cash_received > 0
+      ? `Efectivo recibido: ${formatMoney(sale.cash_received)} · Cambio: ${formatMoney(Math.round(sale.change_given))}`
+      : '',
     'Precios finales sin IVA.',
-    branch?.receipt_footer?.trim() ?? '',
-    sale.status === 'voided' ? 'VENTA ANULADA' : '',
-  ].filter(Boolean);
+    sale.status === 'voided' ? 'VENTA ANULADA.' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  return { folioStr, dateStr, customerName, paymentSummary, subtotal, lines, footer };
+}
 
-  exportToPdf({
-    filename: `factura_${folio}`,
-    title: `Factura de venta #${folio}${doc.isReprint ? ' (copia)' : ''}`,
-    subtitle: `Fecha: ${dateStr} · Cliente: ${clientLabel}`,
+type InvoiceLine = ReturnType<typeof saleInvoiceData>['lines'][number];
+
+/** Parámetros del PDF de la factura: misma estructura que el PDF de cotizaciones (exportToPdf). */
+export function buildSaleInvoicePdfParams(doc: SaleDocument): PdfExportParams<InvoiceLine> {
+  const d = saleInvoiceData(doc);
+  return {
+    filename: `factura_${d.folioStr}`,
+    title: `Factura de Venta #${d.folioStr}${doc.isReprint ? ' (copia)' : ''}`,
+    subtitle: `Cliente: ${d.customerName} · Fecha: ${d.dateStr}`,
     columns: [
-      { header: 'Cant.', value: (it: SaleDocument['items'][number]) => formatQty(it.quantity) },
-      {
-        header: 'Descripción',
-        value: (it: SaleDocument['items'][number]) =>
-          [it.description, cleanSecondarySpecs(it.description, it.specs)].filter(Boolean).join(' - '),
-      },
-      { header: 'Precio unit. (sin IVA)', value: (it: SaleDocument['items'][number]) => money(it.unit_price) },
-      {
-        header: 'Descuento',
-        value: (it: SaleDocument['items'][number]) => (it.discount > 0 ? `-${money(it.discount)}` : '-'),
-      },
-      { header: 'Total', value: (it: SaleDocument['items'][number]) => money(it.total) },
+      { header: 'Descripción', value: (r) => r.description },
+      { header: 'Cantidad', value: (r) => formatQty(r.quantity) },
+      { header: 'Precio Unitario', value: (r) => formatMoney(r.unitPrice) },
+      { header: 'Importe', value: (r) => formatMoney(r.importe) },
     ],
-    rows: items,
-    bottomTotals: totals,
-    footerNote: footerParts.join('  ·  '),
-  });
+    rows: d.lines,
+    bottomTotals: [
+      { label: 'Subtotal', value: formatMoney(d.subtotal) },
+      { label: 'Descuento', value: formatMoney(doc.sale.discount_total) },
+      { label: 'TOTAL', value: formatMoney(doc.sale.total), bold: true },
+    ],
+    footerNote: d.footer,
+  };
+}
+
+/** Descarga la factura de venta en PDF (`factura_<numero>.pdf`) con la estructura de cotizaciones. */
+export function downloadSaleInvoicePdf(doc: SaleDocument): void {
+  exportToPdf(buildSaleInvoicePdfParams(doc));
+}
+
+/**
+ * Factura digital (tamaño carta) en una ventana nueva, con la misma estructura visual que la
+ * cotización impresa: encabezado del negocio, datos del documento, tabla, totales y nota.
+ */
+export function openSaleInvoiceDigital(doc: SaleDocument): boolean {
+  const win = window.open('', '_blank', 'width=860,height=720');
+  if (!win) return false;
+  const { branch, customer, sale } = doc;
+  const d = saleInvoiceData(doc);
+  const rowsHtml = d.lines
+    .map(
+      (it) => `
+        <tr>
+          <td>${escapeHtml(it.description)}</td>
+          <td style="text-align:right">${escapeHtml(formatQty(it.quantity))}</td>
+          <td style="text-align:right">${escapeHtml(formatMoney(it.unitPrice))}</td>
+          <td style="text-align:right">${escapeHtml(formatMoney(it.discount))}</td>
+          <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.importe))}</td>
+        </tr>`,
+    )
+    .join('');
+
+  win.document.write(`<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <title>Factura #${d.folioStr} - ${escapeHtml(branch.name)}</title>
+  <style>
+    body { font-family: Inter, Arial, sans-serif; color: #0f172a; margin: 28px; font-size: 13px; }
+    .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 18px; }
+    h1 { margin: 0; font-size: 20px; }
+    .meta { margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; }
+    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
+    th { background: #0f172a; color: #fff; padding: 8px 10px; text-align: left; font-size: 12px; }
+    td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
+    .totals { margin-top: 16px; margin-left: auto; width: 280px; }
+    .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
+    .totals .grand { font-size: 16px; font-weight: 700; border-top: 2px solid #0f172a; padding-top: 8px; margin-top: 4px; }
+    .note { margin-top: 22px; font-size: 11.5px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 10px; }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div>
+      <h1>${escapeHtml(branch.name)}</h1>
+      ${branch.tax_id ? `<div>RUC: ${escapeHtml(branch.tax_id)}</div>` : ''}
+      ${branch.phone ? `<div>Tel: ${escapeHtml(branch.phone)}</div>` : ''}
+      ${branch.address ? `<div>${escapeHtml(branch.address)}</div>` : ''}
+    </div>
+    <div style="text-align:right">
+      <div style="font-size:18px;font-weight:700">FACTURA #${d.folioStr}${doc.isReprint ? ' (COPIA)' : ''}</div>
+      <div>Emitida: ${escapeHtml(d.dateStr)}</div>
+      ${sale.status === 'voided' ? '<div><strong>VENTA ANULADA</strong></div>' : ''}
+    </div>
+  </div>
+  <div class="meta">
+    <div><strong>Cliente:</strong> ${escapeHtml(d.customerName)}</div>
+    <div><strong>RUC / Cédula:</strong> ${escapeHtml(customer?.tax_id?.trim() || '-')}</div>
+    <div><strong>Método de pago:</strong> ${escapeHtml(d.paymentSummary)}</div>
+    <div><strong>Atendió:</strong> ${escapeHtml(doc.cashier_name || '-')}</div>
+    ${sale.notes ? `<div style="grid-column:span 2"><strong>Notas / Referencia:</strong> ${escapeHtml(sale.notes)}</div>` : ''}
+  </div>
+  <table>
+    <thead>
+      <tr>
+        <th>Producto / Descripción</th>
+        <th style="text-align:right">Cant.</th>
+        <th style="text-align:right">Precio Unitario</th>
+        <th style="text-align:right">Desc.</th>
+        <th style="text-align:right">Importe</th>
+      </tr>
+    </thead>
+    <tbody>${rowsHtml}</tbody>
+  </table>
+  <div class="totals">
+    <div><span>Subtotal:</span><strong>${escapeHtml(formatMoney(d.subtotal))}</strong></div>
+    <div><span>Descuento:</span><strong>-${escapeHtml(formatMoney(sale.discount_total))}</strong></div>
+    <div class="grand"><span>TOTAL:</span><span>${escapeHtml(formatMoney(sale.total))}</span></div>
+    ${
+      sale.cash_received > 0
+        ? `<div><span>Efectivo recibido:</span><strong>${escapeHtml(formatMoney(sale.cash_received))}</strong></div>
+    <div><span>Cambio:</span><strong>${escapeHtml(formatMoney(Math.round(sale.change_given)))}</strong></div>`
+        : ''
+    }
+  </div>
+  <div class="note">
+    Precios finales sin IVA. ${escapeHtml(branch.receipt_footer?.trim() || 'Conserve esta factura para cambios y garantías.')}
+  </div>
+  <script>window.onload = function() { window.print(); };</script>
+</body>
+</html>`);
+  win.document.close();
+  return true;
 }
 
 export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
@@ -336,6 +442,16 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
             <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc)}>
               <FileDown size={16} />
               Descargar PDF
+            </button>
+            <button
+              type="button"
+              className="btn font-semibold"
+              onClick={() => {
+                if (!openSaleInvoiceDigital(doc)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
+              }}
+            >
+              <FileText size={16} />
+              Factura digital
             </button>
             <button type="button" className="btn btn-primary" onClick={triggerThermalPrint}>
               <Printer size={16} />
