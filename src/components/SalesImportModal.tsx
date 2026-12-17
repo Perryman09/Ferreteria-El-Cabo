@@ -5,6 +5,7 @@ import { useApp } from '@/context/AppContext';
 import { formatMoney, round2 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
 import { importHistoricalSales, type ImportSaleInput } from '@/services/posBackend';
+import { toErrorMessage } from '@/services/syncEngine';
 import type { PaymentMethod } from '@/types/database';
 import { LargeModal } from '@/components/ui/LargeModal';
 
@@ -63,12 +64,33 @@ const normHeader = (h: string) =>
 
 function toNum(v: unknown): number {
   if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
-  const s = String(v ?? '')
-    .replace(/[C$\s]/gi, '')
-    .replace(/,(?=\d{3}(\D|$))/g, '')
-    .replace(',', '.');
-  if (s === '') return NaN;
+  // Acepta «C$ 1,150.00», «10.00 Unidad», «2,5»: se toma el primer número del texto.
+  const raw = String(v ?? '').replace(/C\$/gi, '').trim();
+  const m = raw.match(/-?\d[\d.,]*/);
+  if (!m) return NaN;
+  const s = m[0].replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.');
   return Number(s);
+}
+
+/** Todas las variantes de encabezado reconocidas (para ubicar la fila de encabezados). */
+const ALL_ALIASES = new Set(FIELDS.flatMap((f) => f.aliases));
+
+/**
+ * Algunos sistemas exportan un título en la primera fila («Ventas - Ferretería…») y los encabezados
+ * más abajo: se usa como encabezado la fila (de las primeras 15) con más columnas reconocidas.
+ */
+function findHeaderRow(sheet: XLSX.WorkSheet): number {
+  const grid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', raw: true }).slice(0, 15);
+  let best = 0;
+  let bestHits = 0;
+  grid.forEach((row, idx) => {
+    const hits = row.filter((c) => ALL_ALIASES.has(normHeader(String(c ?? '')))).length;
+    if (hits > bestHits) {
+      best = idx;
+      bestHits = hits;
+    }
+  });
+  return best;
 }
 
 /** Acepta Date de Excel, ISO (2026-12-31) y dd/mm/aaaa. Devuelve ISO o null si es inválida. */
@@ -168,7 +190,11 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
         : XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
       const sheet = wb.Sheets[wb.SheetNames[0]];
       if (!sheet) throw new Error('El archivo no contiene hojas con datos.');
-      const data = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true });
+      const headerRow = findHeaderRow(sheet);
+      const data = XLSX.utils
+        .sheet_to_json<Record<string, unknown>>(sheet, { defval: '', raw: true, range: headerRow })
+        // Filas totalmente vacías (separadores, pies de página) se ignoran
+        .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''));
       if (data.length === 0) throw new Error('El archivo no tiene filas.');
       if (data.length > MAX_ROWS) throw new Error(`El archivo excede el máximo de ${MAX_ROWS} líneas.`);
 
@@ -180,7 +206,12 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
         col[f.key] = hit ?? '';
         if (hit) used.add(hit);
       }
-      if (!col.cantidad) throw new Error('Falta la columna "cantidad".');
+      if (!col.cantidad) {
+        throw new Error(
+          `Falta la columna "cantidad". Columnas encontradas: ${hdrs.filter((h) => !h.startsWith('__EMPTY')).join(', ') || '(ninguna)'}. ` +
+            'El archivo debe tener una fila por producto vendido (use «Descargar plantilla CSV»).',
+        );
+      }
       if (!col.producto && !col.sku && !col.codigo_barras) {
         throw new Error('Falta una columna para identificar el producto (producto, sku o codigo_barras).');
       }
@@ -207,7 +238,8 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
       const groups = new Map<string, PreviewSale>();
 
       data.forEach((row, i) => {
-        const rowNo = i + 2;
+        // Número de fila real del Excel (sheet_to_json guarda __rowNum__ en base 0)
+        const rowNo = ((row as { __rowNum__?: number }).__rowNum__ ?? i + headerRow + 1) + 1;
         const refRaw = String(get(row, 'factura') ?? '').trim();
         const ref = refRaw || `FILA-${rowNo}`;
         let sale = groups.get(ref);
@@ -283,7 +315,7 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
       }
       setSales(list);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(toErrorMessage(err, 'No se pudo leer el archivo.'));
     } finally {
       setBusy(false);
     }
@@ -322,7 +354,17 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
       onImported();
       close();
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const code = (err as { code?: string } | null)?.code;
+      const msg = toErrorMessage(err, 'No se pudieron importar las ventas.');
+      // RPC inexistente en Supabase (script de importación no aplicado)
+      if (code === 'PGRST202' || /could not find the function|import_historical_sales/i.test(msg)) {
+        setError(
+          'La función de importación de ventas (import_historical_sales) no está instalada en la base de datos. ' +
+            'Hay que aplicarla desde el SQL Editor de Supabase.',
+        );
+      } else {
+        setError(`No se importó ninguna venta: ${msg}`);
+      }
     } finally {
       setBusy(false);
     }
