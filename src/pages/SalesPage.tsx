@@ -45,6 +45,9 @@ import {
 import type { PaymentMethod, SaleItemRow, SalePaymentRow, SaleReturnRow } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
+import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
+import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
+import type { SaleRow } from '@/types/database';
 
 type SalesStatusFilter = 'all' | 'completed' | 'partially_returned' | 'returned' | 'voided' | 'credit';
 type PaymentMethodFilter = 'all' | PaymentMethod;
@@ -89,6 +92,7 @@ export function SalesPage() {
     refreshSession,
     notify,
     searchIndex,
+    catalog,
   } = useApp();
   const qtyAllowsDecimal = (id: string | null | undefined) => {
     const it = id ? searchIndex.getById(id) : null;
@@ -471,6 +475,54 @@ export function SalesPage() {
     }
   };
 
+  /* ---------------- Exportar historial (lo filtrado en pantalla) ---------------- */
+  const saleStatusLabel = (st: string) =>
+    st === 'completed' ? 'Completada' : st === 'partially_returned' ? 'Devuelta parcial' : st === 'returned' ? 'Devuelta' : 'Anulada';
+  const salePaymentLabel = (sale: SaleRow) => {
+    const m = [...new Set((paymentsBySaleId.get(sale.id) ?? []).map((p) => PAYMENT_LABELS[p.method] ?? p.method))];
+    return m.length ? m.join(' + ') : sale.is_credit ? 'Crédito' : 'Efectivo';
+  };
+  const saleExportCols: ExportColumn<SaleRow>[] = [
+    { header: 'Folio', value: (r) => String(r.folio).padStart(6, '0') },
+    { header: 'Fecha', value: (r) => localDateTime(r.created_at) },
+    { header: 'Cliente', value: (r) => (r.customer_id ? customerMap.get(r.customer_id)?.name : null) ?? 'Consumidor final' },
+    { header: 'Artículos', value: (r) => (itemsBySaleId.get(r.id) ?? []).length },
+    { header: 'Forma de pago', value: (r) => salePaymentLabel(r) },
+    { header: 'Subtotal (C$)', value: (r) => amount2(r.subtotal) },
+    { header: 'Descuento (C$)', value: (r) => amount2(r.discount_total) },
+    { header: 'Total (C$)', value: (r) => amount2(r.total) },
+    { header: 'Estado', value: (r) => saleStatusLabel(r.status) },
+  ];
+  /** Detalle con una fila por artículo, con las columnas de «Importar ventas» (se puede reimportar). */
+  const exportSalesDetail = () => {
+    const productById = new Map(catalog.products.map((p) => [p.id, p]));
+    type DetailRow = { sale: SaleRow; item: SaleItemRow };
+    const rows: DetailRow[] = filteredSales.flatMap((sale) => (itemsBySaleId.get(sale.id) ?? []).map((item) => ({ sale, item })));
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const isoDay = (iso: string) => {
+      const d = new Date(iso);
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    };
+    const firstMethod = (sale: SaleRow) => {
+      const m = (paymentsBySaleId.get(sale.id) ?? [])[0]?.method;
+      return m === 'card' ? 'tarjeta' : m === 'transfer' ? 'transferencia' : 'efectivo';
+    };
+    const cols: ExportColumn<DetailRow>[] = [
+      { header: 'factura', value: (r) => String(r.sale.folio).padStart(6, '0') },
+      { header: 'fecha', value: (r) => isoDay(r.sale.created_at) },
+      { header: 'cliente', value: (r) => (r.sale.customer_id ? customerMap.get(r.sale.customer_id)?.name : '') ?? '' },
+      { header: 'forma_pago', value: (r) => firstMethod(r.sale) },
+      { header: 'sku', value: (r) => productById.get(r.item.product_id)?.sku ?? '' },
+      { header: 'codigo_barras', value: (r) => productById.get(r.item.product_id)?.barcode ?? '' },
+      { header: 'producto', value: (r) => r.item.description },
+      { header: 'cantidad', value: (r) => r.item.quantity },
+      { header: 'precio', value: (r) => amount2(r.item.unit_price) },
+      { header: 'descuento', value: (r) => amount2(r.item.discount) },
+    ];
+    exportToXlsx(`ventas_detalle_${exportStamp()}`, 'Detalle ventas', cols, rows);
+  };
+  const salesExportTotal = round2(filteredSales.filter((x) => x.status !== 'voided').reduce((a, x) => a + x.total, 0));
+
   const handlePreviewDrawer = async (saleId: string) => {
     try {
       const doc = await fetchSaleDocument(saleId);
@@ -630,6 +682,31 @@ export function SalesPage() {
                   <Upload size={16} /> Importar ventas
                 </button>
               )}
+              <ExportMenu
+                disabled={filteredSales.length === 0}
+                options={[
+                  {
+                    label: 'Excel (una fila por venta)',
+                    kind: 'xlsx',
+                    onClick: () => exportToXlsx(`ventas_${exportStamp()}`, 'Ventas', saleExportCols, filteredSales),
+                  },
+                  { label: 'Excel detalle por artículo (para Importar ventas)', kind: 'xlsx', onClick: exportSalesDetail },
+                  {
+                    label: 'PDF resumen',
+                    kind: 'pdf',
+                    onClick: () =>
+                      exportToPdf({
+                        filename: `ventas_${exportStamp()}`,
+                        title: 'Historial de Ventas',
+                        subtitle: `${filteredSales.length} venta(s) · generado ${localDateTime(new Date().toISOString())}`,
+                        columns: saleExportCols.filter((c) => c.header !== 'Subtotal (C$)' && c.header !== 'Artículos'),
+                        rows: filteredSales,
+                        bottomTotals: [{ label: 'Total vendido (sin anuladas)', value: formatMoney(salesExportTotal), bold: true }],
+                      }),
+                  },
+                  { label: 'CSV', kind: 'csv', onClick: () => exportToCsv(`ventas_${exportStamp()}`, saleExportCols, filteredSales) },
+                ]}
+              />
               {hasPermission('pos.sell') && (
                 <button type="button" className="btn btn-charge text-sm" onClick={() => navigate('/pos')}>
                   <PlusCircle size={17} strokeWidth={2.4} /> Agregar Venta

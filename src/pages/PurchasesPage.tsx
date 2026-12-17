@@ -24,7 +24,8 @@ import { PillTabs } from '@/components/dashboard/PillTabs';
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { PurchaseImportModal, type ImportedPurchaseLine } from '@/components/PurchaseImportModal';
 import { useApp } from '@/context/AppContext';
-import { exportToPdf } from '@/lib/exportUtils';
+import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
+import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
 import {
   deleteSupplier,
@@ -492,6 +493,62 @@ export function PurchasesPage() {
     });
   };
 
+  /* ---------------- Exportar (lo filtrado en pantalla) ---------------- */
+  const purchaseSupplierName = (p: PurchaseRow) => (p.supplier_id ? (supplierMap.get(p.supplier_id)?.name ?? 'Proveedor') : 'Compra directa');
+  const purchaseExportCols: ExportColumn<PurchaseRow>[] = [
+    { header: 'Fecha factura', value: (r) => r.invoice_date },
+    { header: 'N° factura', value: (r) => r.invoice_number ?? '' },
+    { header: 'Proveedor', value: (r) => purchaseSupplierName(r) },
+    { header: 'Artículos', value: (r) => (itemsByPurchaseId.get(r.id) ?? []).length },
+    { header: 'Subtotal (C$)', value: (r) => amount2(r.subtotal) },
+    { header: 'IVA (C$)', value: (r) => amount2(r.tax_total) },
+    { header: 'Total (C$)', value: (r) => amount2(r.total) },
+    { header: 'Método de costo', value: (r) => (r.cost_method === 'average' ? 'Promedio' : 'Último') },
+    { header: 'Registrada', value: (r) => localDateTime(r.created_at) },
+    { header: 'Notas', value: (r) => r.notes ?? '' },
+  ];
+  const exportPurchasesDetail = () => {
+    type DetailRow = { purchase: PurchaseRow; item: PurchaseItemRow };
+    const rows: DetailRow[] = filteredPurchases.flatMap((purchase) =>
+      (itemsByPurchaseId.get(purchase.id) ?? []).map((item) => ({ purchase, item })),
+    );
+    exportToXlsx(`compras_detalle_${exportStamp()}`, 'Detalle compras', [
+      { header: 'Fecha factura', value: (r) => r.purchase.invoice_date },
+      { header: 'N° factura', value: (r) => r.purchase.invoice_number ?? '' },
+      { header: 'Proveedor', value: (r) => purchaseSupplierName(r.purchase) },
+      { header: 'SKU', value: (r) => productMap.get(r.item.product_id)?.sku ?? '' },
+      { header: 'Código de barras', value: (r) => productMap.get(r.item.product_id)?.barcode ?? '' },
+      { header: 'Producto', value: (r) => productMap.get(r.item.product_id)?.name ?? '' },
+      { header: 'Presentación', value: (r) => r.item.unit_name },
+      { header: 'Cantidad', value: (r) => r.item.quantity },
+      { header: 'Factor', value: (r) => r.item.factor },
+      { header: 'Unidades base', value: (r) => r.item.base_quantity },
+      { header: 'Costo unitario (C$)', value: (r) => amount2(r.item.unit_cost) },
+      { header: 'Total (C$)', value: (r) => amount2(r.item.total) },
+    ] as ExportColumn<DetailRow>[], rows);
+  };
+  const exportPurchasesPdf = () =>
+    exportToPdf({
+      filename: `compras_${exportStamp()}`,
+      title: 'Historial de Compras',
+      subtitle: `${filteredPurchases.length} compra(s)${dateFrom || dateTo ? ` · del ${dateFrom || 'inicio'} al ${dateTo || 'hoy'}` : ''}`,
+      columns: purchaseExportCols.filter((c) => !['Registrada', 'Notas', 'Método de costo'].includes(c.header)),
+      rows: filteredPurchases,
+      bottomTotals: [
+        { label: 'IVA', value: formatMoney(filteredPurchases.reduce((a, p) => a + p.tax_total, 0)) },
+        { label: 'TOTAL COMPRADO', value: formatMoney(filteredPurchases.reduce((a, p) => a + p.total, 0)), bold: true },
+      ],
+    });
+  const supplierExportCols: ExportColumn<SupplierRow>[] = [
+    { header: 'Proveedor', value: (r) => r.name },
+    { header: 'RUC', value: (r) => r.tax_id ?? '' },
+    { header: 'Contacto', value: (r) => r.contact_name ?? '' },
+    { header: 'Teléfono', value: (r) => r.phone ?? '' },
+    { header: 'Correo', value: (r) => r.email ?? '' },
+    { header: 'Dirección', value: (r) => r.address ?? '' },
+    { header: 'Estado', value: (r) => (r.active ? 'Activo' : 'Inactivo') },
+  ];
+
   // =========================================================================
   // VISTA DEDICADA: DIRECTORIO DE PROVEEDORES (/suppliers)
   // =========================================================================
@@ -591,6 +648,28 @@ export function PurchasesPage() {
                 { value: 'all', label: 'Todos', count: catalog.suppliers.length },
                 { value: 'active', label: 'Activos', count: activeSuppliersCount },
                 { value: 'inactive', label: 'Inactivos', count: catalog.suppliers.length - activeSuppliersCount },
+              ]}
+            />
+            <ExportMenu
+              disabled={filteredSuppliers.length === 0}
+              options={[
+                {
+                  label: 'Excel',
+                  kind: 'xlsx',
+                  onClick: () => exportToXlsx(`proveedores_${exportStamp()}`, 'Proveedores', supplierExportCols, filteredSuppliers),
+                },
+                {
+                  label: 'PDF',
+                  kind: 'pdf',
+                  onClick: () =>
+                    exportToPdf({
+                      filename: `proveedores_${exportStamp()}`,
+                      title: 'Directorio de Proveedores',
+                      subtitle: `${filteredSuppliers.length} proveedor(es)`,
+                      columns: supplierExportCols,
+                      rows: filteredSuppliers,
+                    }),
+                },
               ]}
             />
           </div>
@@ -1412,6 +1491,19 @@ export function PurchasesPage() {
               </div>
             </div>
 
+            <div className="flex flex-wrap justify-end gap-2">
+              <ExportMenu
+                disabled={filteredPurchases.length === 0}
+                options={[
+                  {
+                    label: 'Excel (una fila por compra)',
+                    kind: 'xlsx',
+                    onClick: () => exportToXlsx(`compras_${exportStamp()}`, 'Compras', purchaseExportCols, filteredPurchases),
+                  },
+                  { label: 'Excel detalle por artículo', kind: 'xlsx', onClick: exportPurchasesDetail },
+                  { label: 'PDF resumen', kind: 'pdf', onClick: exportPurchasesPdf },
+                ]}
+              />
             {(purchaseQuery || filterSupplierId !== 'all' || dateFrom || dateTo || methodFilter !== 'all') && (
               <div className="flex justify-end">
                 <button
@@ -1429,6 +1521,7 @@ export function PurchasesPage() {
                 </button>
               </div>
             )}
+            </div>
           </BentoCard>
 
           <BentoCard largeRadius className="overflow-hidden">

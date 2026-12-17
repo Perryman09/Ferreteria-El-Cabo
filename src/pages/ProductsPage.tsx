@@ -7,7 +7,6 @@ import {
   ArrowUpDown,
   Database,
   DollarSign,
-  Download,
   Edit3,
   Eye,
   FileUp,
@@ -41,6 +40,7 @@ import { ProductImportModal } from '@/components/ProductImportModal';
 import { PriceEditModal } from '@/components/PriceEditModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
+import { ExportMenu, amount2, exportStamp } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty } from '@/lib/money';
 import type { CatalogItem } from '@/lib/search';
 import { deleteProduct, seedDemoHardwareCatalog, setProductsActive } from '@/services/posBackend';
@@ -360,6 +360,29 @@ export function ProductsPage() {
     ...(canViewCost ? [{ header: 'Margen %', value: (r: CatalogItem) => marginPctOf(r.product) }] : []),
   ];
 
+  /** Mismas columnas que la plantilla de «Importar productos» (se puede volver a importar). */
+  const importCols: ExportColumn<CatalogItem>[] = [
+    { header: 'nombre', value: (r) => r.product.name },
+    { header: 'precio_venta', value: (r) => amount2(r.product.price) },
+    { header: 'costo', value: (r) => amount2(r.product.cost) },
+    { header: 'codigo_barras', value: (r) => r.product.barcode ?? '' },
+    { header: 'sku', value: (r) => r.product.sku ?? '' },
+    { header: 'categoria', value: (r) => r.categoryName ?? '' },
+    { header: 'marca', value: (r) => r.brandName ?? '' },
+    { header: 'unidad', value: (r) => r.unitAbbr ?? '' },
+    { header: 'stock_inicial', value: (r) => (r.product.is_kit ? 0 : r.product.stock) },
+    { header: 'stock_minimo', value: (r) => r.product.min_stock },
+    { header: 'descripcion', value: (r) => r.product.description ?? '' },
+  ];
+  const priceListCols: ExportColumn<CatalogItem>[] = [
+    { header: 'SKU', value: (r) => r.product.sku ?? '' },
+    { header: 'Producto', value: (r) => r.product.name },
+    { header: 'Marca', value: (r) => r.brandName ?? '' },
+    { header: 'Categoría', value: (r) => r.categoryName ?? '' },
+    { header: 'Unidad', value: (r) => r.unitAbbr ?? '' },
+    { header: 'Precio (C$)', value: (r) => formatMoney(r.product.price) },
+  ];
+
   // RF-03: Venta directa desde catálogo hacia el carrito activo del POS
   const handleSellDirect = (item: CatalogItem) => {
     const ok = addProductToCart(item.product.id, null, 1);
@@ -548,38 +571,47 @@ export function ProductsPage() {
             ]}
           />
 
-          <button
-            type="button"
-            className="btn text-sm"
+          <ExportMenu
             disabled={filteredItems.length === 0}
-            onClick={() => exportToCsv('catalogo-ferreteria-el-cabo', exportCols, sortedItems)}
-          >
-            <Download size={14} /> CSV
-          </button>
-          <button
-            type="button"
-            className="btn text-sm"
-            disabled={filteredItems.length === 0}
-            onClick={() => exportToXlsx('catalogo-ferreteria-el-cabo', 'Catálogo', exportCols, sortedItems)}
-          >
-            <Download size={14} /> Excel
-          </button>
-          <button
-            type="button"
-            className="btn text-sm"
-            disabled={filteredItems.length === 0}
-            onClick={() =>
-              exportToPdf({
-                filename: 'catalogo-ferreteria-el-cabo',
-                title: 'Catálogo de Productos',
-                subtitle: `Total de artículos exportados: ${filteredItems.length}`,
-                columns: exportCols,
-                rows: sortedItems,
-              })
-            }
-          >
-            <Download size={14} /> PDF
-          </button>
+            options={[
+              {
+                label: 'Excel catálogo',
+                kind: 'xlsx',
+                onClick: () => exportToXlsx(`productos_${exportStamp()}`, 'Catálogo', exportCols, sortedItems),
+              },
+              {
+                label: 'Excel compatible con Importar productos',
+                kind: 'xlsx',
+                hidden: !canViewCost,
+                onClick: () => exportToXlsx(`productos_importar_${exportStamp()}`, 'Productos', importCols, sortedItems),
+              },
+              {
+                label: 'PDF catálogo',
+                kind: 'pdf',
+                onClick: () =>
+                  exportToPdf({
+                    filename: `productos_${exportStamp()}`,
+                    title: 'Catálogo de Productos',
+                    subtitle: `Total de artículos exportados: ${filteredItems.length}`,
+                    columns: exportCols,
+                    rows: sortedItems,
+                  }),
+              },
+              {
+                label: 'PDF lista de precios',
+                kind: 'pdf',
+                onClick: () =>
+                  exportToPdf({
+                    filename: `lista_precios_${exportStamp()}`,
+                    title: 'Lista de Precios',
+                    subtitle: `${filteredItems.length} artículo(s) · precios finales en C$`,
+                    columns: priceListCols,
+                    rows: sortedItems.filter((i) => i.product.active),
+                  }),
+              },
+              { label: 'CSV', kind: 'csv', onClick: () => exportToCsv(`productos_${exportStamp()}`, exportCols, sortedItems) },
+            ]}
+          />
           {canEdit && (
             <>
               <button

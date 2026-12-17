@@ -22,6 +22,7 @@ import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/
 import { useApp } from '@/context/AppContext';
 import { breakdownTotal, mergeBreakdown, planChange } from '@/lib/coinChange';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
+import { ExportMenu, amount2, exportStamp } from '@/components/ui/ExportMenu';
 import { formatMoney, round2 } from '@/lib/money';
 import { kickCashDrawer } from '@/services/hardwareService';
 import {
@@ -127,6 +128,18 @@ export function CustomersPage() {
       );
     });
   }, [customers, query, filterTab]);
+
+  const customerExportCols: ExportColumn<CustomerRow>[] = [
+    { header: 'Cliente', value: (c) => c.name },
+    { header: 'RUC / Cédula', value: (c) => c.tax_id ?? '' },
+    { header: 'Teléfono', value: (c) => c.phone ?? '' },
+    { header: 'Correo', value: (c) => c.email ?? '' },
+    { header: 'Dirección', value: (c) => c.address ?? '' },
+    { header: 'Saldo pendiente (C$)', value: (c) => amount2(c.balance) },
+    { header: 'Saldo a favor (C$)', value: (c) => amount2(c.store_credit) },
+    { header: 'Estado', value: (c) => (c.active ? 'Activo' : 'Inactivo') },
+    { header: 'Notas', value: (c) => c.notes ?? '' },
+  ];
 
   const loadStatement = useCallback(
     async (customer: CustomerRow) => {
@@ -332,6 +345,29 @@ export function CustomersPage() {
           </p>
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+        <ExportMenu
+          disabled={filtered.length === 0}
+          options={[
+            {
+              label: 'Excel',
+              kind: 'xlsx',
+              onClick: () => exportToXlsx(`clientes_${exportStamp()}`, 'Clientes', customerExportCols, filtered),
+            },
+            {
+              label: 'PDF',
+              kind: 'pdf',
+              onClick: () =>
+                exportToPdf({
+                  filename: `clientes_${exportStamp()}`,
+                  title: 'Directorio de Clientes',
+                  subtitle: `${filtered.length} cliente(s)`,
+                  columns: customerExportCols.filter((c) => c.header !== 'Correo' && c.header !== 'Notas'),
+                  rows: filtered,
+                }),
+            },
+          ]}
+        />
         {canManageCustomers && (
           <button
             type="button"
@@ -344,6 +380,7 @@ export function CustomersPage() {
             <Plus size={17} strokeWidth={2.5} /> Nuevo Cliente
           </button>
         )}
+        </div>
       </div>
 
       {/* KPIs del directorio */}

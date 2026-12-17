@@ -6,6 +6,8 @@ import { useApp } from '@/context/AppContext';
 import { deleteTaxon, saveTaxon, type TaxonKind } from '@/services/posBackend';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { TaxonImportModal } from '@/components/TaxonImportModal';
+import { ExportMenu, exportStamp } from '@/components/ui/ExportMenu';
+import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 
 interface CatalogTaxonPageProps {
   kind: TaxonKind;
@@ -107,6 +109,46 @@ export function CatalogTaxonPage({ kind }: CatalogTaxonPageProps) {
 
   if (!ctx) return null;
 
+  /* ---- Exportar (lo filtrado), con las mismas columnas de la plantilla de importación ---- */
+  type Row = (typeof rows)[number];
+  type ExportRow = Row & { subcategory: string };
+  const exportRows: ExportRow[] =
+    kind === 'category'
+      ? rows.flatMap((r) => {
+          const subs = catalog.subcategories.filter((sc) => sc.category_id === r.id).sort((a, b) => a.name.localeCompare(b.name, 'es'));
+          return subs.length ? subs.map((sc) => ({ ...r, subcategory: sc.name })) : [{ ...r, subcategory: '' }];
+        })
+      : rows.map((r) => ({ ...r, subcategory: '' }));
+  const yesNo = (b: boolean) => (b ? 'Sí' : 'No');
+  const importCols: ExportColumn<ExportRow>[] =
+    kind === 'unit'
+      ? [
+          { header: 'nombre', value: (r) => r.name },
+          { header: 'abreviatura', value: (r) => r.abbreviation },
+          { header: 'admite_decimales', value: (r) => yesNo(r.allowsDecimal) },
+        ]
+      : [
+          { header: 'nombre', value: (r) => r.name },
+          ...(kind === 'category' ? [{ header: 'subcategoria', value: (r: ExportRow) => r.subcategory }] : []),
+          { header: 'descripcion', value: (r) => r.description ?? '' },
+          { header: 'activo', value: (r) => yesNo(r.active) },
+        ];
+  const pdfCols: ExportColumn<ExportRow>[] = [
+    { header: labels.title === 'Unidades' ? 'Unidad' : labels.title, value: (r) => r.name },
+    ...(kind === 'unit'
+      ? [
+          { header: 'Abreviatura', value: (r: ExportRow) => r.abbreviation },
+          { header: 'Admite decimales', value: (r: ExportRow) => yesNo(r.allowsDecimal) },
+        ]
+      : [
+          ...(kind === 'category' ? [{ header: 'Subcategoría', value: (r: ExportRow) => r.subcategory || '-' }] : []),
+          { header: 'Descripción', value: (r: ExportRow) => r.description || '-' },
+          { header: 'Estado', value: (r: ExportRow) => (r.active ? 'Activa' : 'Inactiva') },
+        ]),
+    { header: 'Productos', value: (r) => usageCount.get(r.id) ?? 0 },
+  ];
+  const fileBase = `${labels.plural}_${exportStamp()}`;
+
   const openNew = () => {
     setError(null);
     setForm({ ...EMPTY_FORM });
@@ -173,16 +215,37 @@ export function CatalogTaxonPage({ kind }: CatalogTaxonPageProps) {
             {labels.subtitle}
           </p>
         </div>
-        {canEdit && (
-          <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-2">
+          {canEdit && (
             <button type="button" className="btn text-base font-semibold" onClick={() => setImportOpen(true)}>
               <Upload size={18} /> Importar
             </button>
+          )}
+            <ExportMenu
+              disabled={rows.length === 0}
+              options={[
+                { label: 'Excel (compatible con Importar)', kind: 'xlsx', onClick: () => exportToXlsx(fileBase, labels.title, importCols, exportRows) },
+                {
+                  label: 'PDF',
+                  kind: 'pdf',
+                  onClick: () =>
+                    exportToPdf({
+                      filename: fileBase,
+                      title: kind === 'unit' ? 'Unidades de medida' : kind === 'brand' ? 'Marcas' : 'Categorías',
+                      subtitle: `${rows.length} registro(s)`,
+                      columns: pdfCols,
+                      rows: exportRows,
+                    }),
+                },
+                { label: 'CSV', kind: 'csv', onClick: () => exportToCsv(fileBase, importCols, exportRows) },
+              ]}
+            />
+          {canEdit && (
             <button type="button" className="btn btn-primary text-base" onClick={openNew}>
               <Plus size={18} /> Nueva {labels.singular}
             </button>
-          </div>
-        )}
+          )}
+        </div>
       </div>
 
       {form && canEdit && (

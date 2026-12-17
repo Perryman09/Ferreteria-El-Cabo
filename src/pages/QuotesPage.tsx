@@ -19,7 +19,8 @@ import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
-import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
+import { exportToPdf, exportToPdfFile, exportToXlsx, type ExportColumn, type PdfExportParams } from '@/lib/exportUtils';
+import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { priceCartLine } from '@/lib/pricing';
 import { cancelQuote, createQuote, fetchQuotes } from '@/services/posBackend';
@@ -389,6 +390,41 @@ export function QuotesPage() {
       ],
       footerNote: `Precios finales sujetos a vigencia (${q.valid_days} días, hasta ${q.valid_until}). No reserva ni descuenta inventario.`,
     };
+  };
+
+  /* ---------------- Exportar listado (lo filtrado en pantalla) ---------------- */
+  const quoteStatusLabel = (q: QuoteRow) => {
+    if (q.status === 'converted') return 'Facturada';
+    if (q.status === 'cancelled') return 'Cancelada';
+    const today = new Date().toISOString().slice(0, 10);
+    return q.valid_until < today ? 'Vencida' : 'Vigente';
+  };
+  const quoteExportCols: ExportColumn<QuoteRow>[] = [
+    { header: 'Folio', value: (q) => String(q.folio).padStart(5, '0') },
+    { header: 'Emitida', value: (q) => localDateTime(q.created_at) },
+    { header: 'Cliente', value: (q) => q.customer_name ?? 'Consumidor final' },
+    { header: 'Vigente hasta', value: (q) => q.valid_until },
+    { header: 'Artículos', value: (q) => (itemsByQuoteId.get(q.id) ?? []).length },
+    { header: 'Subtotal (C$)', value: (q) => amount2(q.subtotal) },
+    { header: 'Descuento (C$)', value: (q) => amount2(q.discount_total) },
+    { header: 'Total (C$)', value: (q) => amount2(q.subtotal - q.discount_total) },
+    { header: 'Estado', value: (q) => quoteStatusLabel(q) },
+  ];
+  const exportQuotesDetail = () => {
+    type DetailRow = { q: QuoteRow; it: QuoteItemRow };
+    const rows: DetailRow[] = filteredQuotes.flatMap((q) => (itemsByQuoteId.get(q.id) ?? []).map((it) => ({ q, it })));
+    const cols: ExportColumn<DetailRow>[] = [
+      { header: 'Folio', value: (r) => String(r.q.folio).padStart(5, '0') },
+      { header: 'Emitida', value: (r) => localDateTime(r.q.created_at) },
+      { header: 'Cliente', value: (r) => r.q.customer_name ?? 'Consumidor final' },
+      { header: 'Descripción', value: (r) => r.it.description },
+      { header: 'Cantidad', value: (r) => r.it.quantity },
+      { header: 'Precio unitario (C$)', value: (r) => amount2(r.it.unit_price) },
+      { header: 'Descuento (C$)', value: (r) => amount2(r.it.discount) },
+      { header: 'Importe (C$)', value: (r) => amount2(r.it.subtotal) },
+      { header: 'Estado', value: (r) => quoteStatusLabel(r.q) },
+    ];
+    exportToXlsx(`cotizaciones_detalle_${exportStamp()}`, 'Detalle cotizaciones', cols, rows);
   };
 
   const handleExportPdf = (q: QuoteRow) => {
@@ -907,6 +943,29 @@ export function QuotesPage() {
               value={dateTo}
               onChange={(e) => setDateTo(e.target.value)}
               title="Emitida hasta"
+            />
+            <ExportMenu
+              disabled={filteredQuotes.length === 0}
+              options={[
+                {
+                  label: 'Excel (una fila por cotización)',
+                  kind: 'xlsx',
+                  onClick: () => exportToXlsx(`cotizaciones_${exportStamp()}`, 'Cotizaciones', quoteExportCols, filteredQuotes),
+                },
+                { label: 'Excel detalle por artículo', kind: 'xlsx', onClick: exportQuotesDetail },
+                {
+                  label: 'PDF resumen',
+                  kind: 'pdf',
+                  onClick: () =>
+                    exportToPdf({
+                      filename: `cotizaciones_${exportStamp()}`,
+                      title: 'Listado de Cotizaciones',
+                      subtitle: `${filteredQuotes.length} cotización(es)`,
+                      columns: quoteExportCols.filter((c) => c.header !== 'Subtotal (C$)' && c.header !== 'Artículos'),
+                      rows: filteredQuotes,
+                    }),
+                },
+              ]}
             />
             {(query || dateFrom || dateTo || filterTab !== 'all') && (
               <button
