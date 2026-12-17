@@ -6,8 +6,10 @@ import {
   Check,
   Eye,
   FileCheck2,
+  FileDown,
   Filter,
   History,
+  MessageCircle,
   Plus,
   PlusCircle,
   Printer,
@@ -21,6 +23,11 @@ import {
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { SaleDetailModal } from '@/components/SaleDetailModal';
+import {
+  downloadSaleInvoicePdf,
+  shareSaleInvoiceWhatsApp,
+  useSaleUnitResolver,
+} from '@/components/ReceiptModal';
 import { SalesImportModal } from '@/components/SalesImportModal';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
@@ -436,6 +443,29 @@ export function SalesPage() {
       const doc = await fetchSaleDocument(saleId);
       void logClientAuditEvent('sales.reprint', 'sales', saleId, { folio: doc.sale.folio }, selectedRegister?.id);
       openReceipt({ ...doc, isReprint: true }, false);
+    } catch (err) {
+      notify(toErrorMessage(err), 'danger');
+    }
+  };
+
+  const unitOf = useSaleUnitResolver();
+
+  /** Descarga la factura en PDF (misma estructura que cotizaciones). */
+  const handleDownloadPdf = async (saleId: string) => {
+    try {
+      const doc = await fetchSaleDocument(saleId);
+      downloadSaleInvoicePdf(doc, unitOf);
+    } catch (err) {
+      notify(toErrorMessage(err), 'danger');
+    }
+  };
+
+  /** Envía la factura en PDF por WhatsApp, igual que en Cotizaciones. */
+  const handleShareWhatsApp = async (saleId: string) => {
+    try {
+      const doc = await fetchSaleDocument(saleId);
+      const res = await shareSaleInvoiceWhatsApp(doc, unitOf);
+      if (res) notify(res.text, res.tone);
     } catch (err) {
       notify(toErrorMessage(err), 'danger');
     }
@@ -1152,6 +1182,12 @@ export function SalesPage() {
                           items={[
                             { label: 'Ver', icon: <Eye size={15} />, onClick: () => void handlePreviewDrawer(s.id) },
                             { label: 'Copia 80 mm', icon: <Printer size={15} />, onClick: () => void handleReprint(s.id) },
+                            { label: 'Descargar PDF', icon: <FileDown size={15} />, onClick: () => void handleDownloadPdf(s.id) },
+                            {
+                              label: 'WhatsApp',
+                              icon: <MessageCircle size={15} />,
+                              onClick: () => void handleShareWhatsApp(s.id),
+                            },
                             {
                               label: 'Devolución',
                               icon: <RotateCcw size={15} />,

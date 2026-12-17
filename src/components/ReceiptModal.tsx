@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileDown, FileText, MessageCircle, Printer, X } from 'lucide-react';
+import { FileDown, MessageCircle, Printer, X } from 'lucide-react';
 import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
 import { formatMoney, formatNumber, formatQty, round2 } from '@/lib/money';
 import { triggerThermalPrint } from '@/services/hardwareService';
@@ -38,15 +38,6 @@ function folioBars(folio: string): string {
     })
     .join('')
     .trim();
-}
-
-function escapeHtml(value: string): string {
-  return value
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
 }
 
 type SaleLine = SaleDocument['items'][number];
@@ -230,101 +221,6 @@ export function WhatsAppInvoiceButton({ doc }: { doc: SaleDocument }) {
       )}
     </>
   );
-}
-
-/**
- * Factura digital (tamaño carta) en una ventana nueva, con la misma estructura visual que la
- * cotización impresa: encabezado del negocio, datos del documento, tabla, totales y nota.
- */
-export function openSaleInvoiceDigital(doc: SaleDocument, unitOf?: SaleUnitResolver): boolean {
-  const win = window.open('', '_blank', 'width=860,height=720');
-  if (!win) return false;
-  const { branch, customer, sale } = doc;
-  const d = saleInvoiceData(doc, unitOf);
-  const rowsHtml = d.lines
-    .map(
-      (it) => `
-        <tr>
-          <td>${escapeHtml(it.description)}</td>
-          <td style="text-align:right;white-space:nowrap">${escapeHtml(it.qtyLabel)}</td>
-          <td style="text-align:right">${escapeHtml(formatMoney(it.unitPrice))}</td>
-          <td style="text-align:right">${escapeHtml(formatMoney(it.discount))}</td>
-          <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.importe))}</td>
-        </tr>`,
-    )
-    .join('');
-
-  win.document.write(`<!doctype html>
-<html lang="es">
-<head>
-  <meta charset="utf-8" />
-  <title>Factura #${d.folioStr} - ${escapeHtml(branch.name)}</title>
-  <style>
-    body { font-family: Inter, Arial, sans-serif; color: #0f172a; margin: 28px; font-size: 13px; }
-    .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 18px; }
-    h1 { margin: 0; font-size: 20px; }
-    .meta { margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th { background: #0f172a; color: #fff; padding: 8px 10px; text-align: left; font-size: 12px; }
-    td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
-    .totals { margin-top: 16px; margin-left: auto; width: 280px; }
-    .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
-    .totals .grand { font-size: 16px; font-weight: 700; border-top: 2px solid #0f172a; padding-top: 8px; margin-top: 4px; }
-    .note { margin-top: 22px; font-size: 11.5px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 10px; }
-  </style>
-</head>
-<body>
-  <div class="header">
-    <div>
-      <h1>${escapeHtml(branch.name)}</h1>
-      ${branch.tax_id ? `<div>RUC: ${escapeHtml(branch.tax_id)}</div>` : ''}
-      ${branch.phone ? `<div>Tel: ${escapeHtml(branch.phone)}</div>` : ''}
-      ${branch.address ? `<div>${escapeHtml(branch.address)}</div>` : ''}
-    </div>
-    <div style="text-align:right">
-      <div style="font-size:18px;font-weight:700">FACTURA #${d.folioStr}${doc.isReprint ? ' (COPIA)' : ''}</div>
-      <div>Emitida: ${escapeHtml(d.dateStr)}</div>
-      ${sale.status === 'voided' ? '<div><strong>VENTA ANULADA</strong></div>' : ''}
-    </div>
-  </div>
-  <div class="meta">
-    <div><strong>Cliente:</strong> ${escapeHtml(d.customerName)}</div>
-    <div><strong>RUC / Cédula:</strong> ${escapeHtml(customer?.tax_id?.trim() || '-')}</div>
-    <div><strong>Método de pago:</strong> ${escapeHtml(d.paymentSummary)}</div>
-    <div><strong>Atendió:</strong> ${escapeHtml(doc.cashier_name || '-')}</div>
-    ${sale.notes ? `<div style="grid-column:span 2"><strong>Notas / Referencia:</strong> ${escapeHtml(sale.notes)}</div>` : ''}
-  </div>
-  <table>
-    <thead>
-      <tr>
-        <th>Producto / Descripción</th>
-        <th style="text-align:right">Cant.</th>
-        <th style="text-align:right">Precio Unitario</th>
-        <th style="text-align:right">Desc.</th>
-        <th style="text-align:right">Importe</th>
-      </tr>
-    </thead>
-    <tbody>${rowsHtml}</tbody>
-  </table>
-  <div class="totals">
-    <div><span>Subtotal:</span><strong>${escapeHtml(formatMoney(d.subtotal))}</strong></div>
-    <div><span>Descuento:</span><strong>-${escapeHtml(formatMoney(sale.discount_total))}</strong></div>
-    <div class="grand"><span>TOTAL:</span><span>${escapeHtml(formatMoney(sale.total))}</span></div>
-    ${
-      sale.cash_received > 0
-        ? `<div><span>Efectivo recibido:</span><strong>${escapeHtml(formatMoney(sale.cash_received))}</strong></div>
-    <div><span>Cambio:</span><strong>${escapeHtml(formatMoney(Math.round(sale.change_given)))}</strong></div>`
-        : ''
-    }
-  </div>
-  <div class="note">
-    Precios finales sin IVA. ${escapeHtml(branch.receipt_footer?.trim() || 'Conserve esta factura para cambios y garantías.')}
-  </div>
-  <script>window.onload = function() { window.print(); };</script>
-</body>
-</html>`);
-  win.document.close();
-  return true;
 }
 
 export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
@@ -566,16 +462,6 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
             <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc, unitOf)}>
               <FileDown size={16} />
               Descargar PDF
-            </button>
-            <button
-              type="button"
-              className="btn font-semibold"
-              onClick={() => {
-                if (!openSaleInvoiceDigital(doc, unitOf)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
-              }}
-            >
-              <FileText size={16} />
-              Factura digital
             </button>
             <WhatsAppInvoiceButton doc={doc} />
             <button type="button" className="btn btn-primary" onClick={triggerThermalPrint}>

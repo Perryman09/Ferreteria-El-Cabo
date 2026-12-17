@@ -1,4 +1,4 @@
-import { FileDown, FileText, Printer, RotateCcw } from 'lucide-react';
+import { FileDown, Printer, RotateCcw } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
@@ -8,7 +8,6 @@ import {
   WhatsAppInvoiceButton,
   downloadSaleInvoicePdf,
   formatQtyWithUnit,
-  openSaleInvoiceDigital,
   useSaleUnitResolver,
 } from './ReceiptModal';
 
@@ -61,15 +60,6 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
         <>
           <button type="button" className="btn font-semibold" onClick={() => downloadSaleInvoicePdf(doc, unitOf)}>
             <FileDown size={16} /> Descargar PDF
-          </button>
-          <button
-            type="button"
-            className="btn font-semibold"
-            onClick={() => {
-              if (!openSaleInvoiceDigital(doc, unitOf)) window.alert('Habilite las ventanas emergentes para ver la factura digital o use «Descargar PDF».');
-            }}
-          >
-            <FileText size={16} /> Factura digital
           </button>
           <WhatsAppInvoiceButton doc={doc} />
           {onReprint && (
