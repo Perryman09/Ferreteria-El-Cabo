@@ -7,26 +7,31 @@ import {
   Download,
   Edit3,
   Eye,
+  FileSpreadsheet,
   FileText,
-  MapPin,
-  Phone,
+  Package,
   Plus,
   Power,
   Search,
+  ShoppingBag,
   Trash2,
   Truck,
-  UserCheck,
   X,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { ProductFormModal } from '@/components/ProductFormModal';
+import { PurchaseImportModal, type ImportedPurchaseLine } from '@/components/PurchaseImportModal';
 import { useApp } from '@/context/AppContext';
 import { exportToPdf } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
 import { deleteSupplier, fetchPurchasesBundle, registerPurchase, saveSupplier } from '@/services/posBackend';
 import type { ProductRow, PurchaseItemRow, PurchaseRow, SupplierRow } from '@/types/database';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
+import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
+import { InfoCell, LargeModal } from '@/components/ui/LargeModal';
 
 type PurchasesViewTab = 'history' | 'new';
 type SupplierStatusFilter = 'all' | 'active' | 'inactive';
@@ -52,11 +57,17 @@ const EMPTY_SUPPLIER_FORM: Partial<SupplierRow> & { name: string } = {
 
 export function PurchasesPage() {
   const { ctx, catalog, searchIndex, hasPermission, refreshCatalog, notify } = useApp();
+  const qtyAllowsDecimal = (id: string | null | undefined) => {
+    const it = id ? searchIndex.getById(id) : null;
+    return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
+  };
   const location = useLocation();
   const navigate = useNavigate();
   const isSuppliersRoute = location.pathname === '/suppliers';
 
-  const [tab, setTab] = useState<PurchasesViewTab>('history');
+  // La pestaña sigue la ruta: /purchases/new = Nueva Compra, /purchases = Historial (submenú de la barra lateral)
+  const tab: PurchasesViewTab = location.pathname === '/purchases/new' ? 'new' : 'history';
+  const goTab = (next: PurchasesViewTab) => navigate(next === 'new' ? '/purchases/new' : '/purchases');
   const [purchases, setPurchases] = useState<PurchaseRow[]>([]);
   const [purchaseItems, setPurchaseItems] = useState<PurchaseItemRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -75,17 +86,16 @@ export function PurchasesPage() {
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [updateCost, setUpdateCost] = useState(true);
   const [costMethod, setCostMethod] = useState<'average' | 'last'>('average');
-  const [taxTotal, setTaxTotal] = useState<number>(0);
   const [notes, setNotes] = useState('');
   const [productSearchQ, setProductSearchQ] = useState('');
-  const [lines, setLines] = useState<PurchaseDraftLine[]>([
-    { id: crypto.randomUUID(), product_id: '', unit_name: 'Unidad', quantity: 1, factor: 1, unit_cost: 0 },
-  ]);
+  // Los productos se agregan con el buscador rápido o importando la factura
+  const [lines, setLines] = useState<PurchaseDraftLine[]>([]);
 
   const [marginWarnings, setMarginWarnings] = useState<
     Array<{ product_id: string; name: string; price: number; new_cost: number; margin_pct: number; min_margin_pct: number }>
   >([]);
   const [editingProduct, setEditingProduct] = useState<ProductRow | null>(null);
+  const [importOpen, setImportOpen] = useState(false);
 
   // CRUD de Proveedores
   const [supplierQuery, setSupplierQuery] = useState('');
@@ -111,6 +121,37 @@ export function PurchasesPage() {
   useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
+
+  // Precarga de producto al llegar desde el Dashboard («Comprar»)
+  const prefillProductId = (location.state as { prefillProductId?: string } | null)?.prefillProductId ?? null;
+  useEffect(() => {
+    if (!prefillProductId) return;
+    const prod = catalog.products.find((p) => p.id === prefillProductId);
+    if (prod) {
+      const unit = catalog.units.find((u) => u.id === prod.base_unit_id);
+      setLines((prev) => {
+        if (prev.some((l) => l.product_id === prod.id)) return prev;
+        const newLine: PurchaseDraftLine = {
+          id: crypto.randomUUID(),
+          product_id: prod.id,
+          unit_name: unit?.name ?? 'Unidad',
+          quantity: 1,
+          factor: 1,
+          unit_cost: prod.cost,
+        };
+        const emptyIdx = prev.findIndex((l) => !l.product_id);
+        if (emptyIdx >= 0) {
+          const copy = [...prev];
+          copy[emptyIdx] = newLine;
+          return copy;
+        }
+        return [...prev, newLine];
+      });
+      if (prod.preferred_supplier_id) setSupplierId((cur) => cur || prod.preferred_supplier_id || '');
+    }
+    navigate(location.pathname, { replace: true, state: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [prefillProductId]);
 
   const supplierMap = useMemo(() => new Map(catalog.suppliers.map((s) => [s.id, s])), [catalog.suppliers]);
   const productMap = useMemo(() => new Map(catalog.products.map((p) => [p.id, p])), [catalog.products]);
@@ -192,6 +233,24 @@ export function PurchasesPage() {
     return map;
   }, [purchases]);
 
+  const purchaseTaxRate = ctx?.branch.default_tax_rate || 15;
+
+  const productSuggestion = (prod: ProductRow): AutocompleteSuggestion => ({
+    key: prod.id,
+    label: prod.name,
+    sublabel: `${prod.sku ?? 'Sin SKU'} · Stock: ${formatQty(prod.stock)} · Costo: ${formatMoney(prod.cost)}`,
+    meta: formatMoney(prod.price),
+    icon: <Package size={15} />,
+  });
+
+  /** Precio de venta de la unidad de compra (presentación si coincide, o precio base × factor). */
+  const salePriceFor = (productId: string, unitName: string, factor: number, basePrice: number): number => {
+    const pres = catalog.presentations.find(
+      (pr) => pr.product_id === productId && pr.name === unitName && pr.factor === factor,
+    );
+    return pres ? pres.price : round2(basePrice * (factor || 1));
+  };
+
   const productSearchHits = useMemo(() => {
     if (!productSearchQ.trim()) return [];
     return searchIndex
@@ -202,20 +261,30 @@ export function PurchasesPage() {
   if (!ctx) return null;
 
   const subtotal = round2(lines.reduce((acc, l) => acc + round2((l.quantity || 0) * (l.unit_cost || 0)), 0));
-  const grandTotal = round2(subtotal + (taxTotal || 0));
+  const computedTax = round2((subtotal * purchaseTaxRate) / 100);
+  // El IVA de la factura siempre se calcula sobre el subtotal (se suma completo al final)
+  const effectiveTax = computedTax;
+  const grandTotal = round2(subtotal + effectiveTax);
 
-  const handleSelectProduct = (idx: number, prodId: string) => {
-    const prod = catalog.products.find((p) => p.id === prodId);
-    const unit = catalog.units.find((u) => u.id === prod?.base_unit_id);
-    const copy = [...lines];
-    copy[idx] = {
-      ...copy[idx],
-      product_id: prodId,
-      unit_name: unit?.name ?? 'Unidad',
-      factor: 1,
-      unit_cost: prod?.cost ?? 0,
-    };
-    setLines(copy);
+  /** Deja el formulario de Nueva Compra en blanco. */
+  const resetPurchaseForm = () => {
+    setSupplierId('');
+    setInvoiceNumber('');
+    setInvoiceDate(new Date().toISOString().slice(0, 10));
+    setNotes('');
+    setProductSearchQ('');
+    setLines([]);
+  };
+
+  const handleClearPurchase = () => {
+    if (lines.length > 0 && !window.confirm('¿Limpiar el formulario? Se quitarán todos los productos agregados.')) return;
+    resetPurchaseForm();
+  };
+
+  const handleCancelPurchase = () => {
+    if (lines.length > 0 && !window.confirm('¿Cancelar esta compra? No se guardará nada.')) return;
+    resetPurchaseForm();
+    goTab('history');
   };
 
   const handleQuickAddProductToPurchase = (prodId: string) => {
@@ -248,6 +317,28 @@ export function PurchasesPage() {
     setProductSearchQ('');
   };
 
+  /** Agrega las líneas importadas desde la factura CSV/Excel (reemplaza las filas vacías). */
+  const handleImportedLines = (result: { supplierId: string; lines: ImportedPurchaseLine[]; newProducts: number }) => {
+    setImportOpen(false);
+    if (result.supplierId) setSupplierId(result.supplierId);
+    setLines((prev) => [
+      ...prev.filter((l) => l.product_id),
+      ...result.lines.map((l) => ({ id: crypto.randomUUID(), ...l })),
+    ]);
+    notify(
+      `${result.lines.length} línea(s) cargadas desde la factura${
+        result.newProducts > 0 ? `; ${result.newProducts} producto(s) nuevo(s) creados` : ''
+      }. Revise y registre la compra.`,
+      'ok',
+    );
+  };
+
+  const startPurchaseForSupplier = (sup: SupplierRow) => {
+    setViewingSupplier(null);
+    setSupplierId(sup.id);
+    navigate('/purchases/new');
+  };
+
   const handleSubmitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     const valid = lines.filter((l) => l.product_id && l.quantity > 0 && l.factor > 0);
@@ -263,7 +354,7 @@ export function PurchasesPage() {
         invoice_date: invoiceDate,
         cost_method: costMethod,
         update_cost: updateCost,
-        tax_total: taxTotal,
+        tax_total: effectiveTax,
         notes: notes.trim(),
         items: valid.map((l) => ({
           product_id: l.product_id,
@@ -276,10 +367,9 @@ export function PurchasesPage() {
       setMarginWarnings(res.margin_warnings);
       setInvoiceNumber('');
       setNotes('');
-      setTaxTotal(0);
-      setLines([{ id: crypto.randomUUID(), product_id: '', unit_name: 'Unidad', quantity: 1, factor: 1, unit_cost: 0 }]);
+      setLines([]);
       await Promise.all([refreshCatalog(), loadHistory()]);
-      setTab('history');
+      goTab('history');
       notify(
         res.margin_warnings.length > 0
           ? `Compra ingresada (${formatMoney(res.purchase.total)}) con ${res.margin_warnings.length} alerta(s) de margen.`
@@ -476,7 +566,7 @@ export function PurchasesPage() {
         </BentoCard>
 
         <div className="grid gap-4 lg:grid-cols-12">
-          <BentoCard largeRadius className={`overflow-hidden ${viewingSupplier ? 'lg:col-span-8' : 'lg:col-span-12'}`}>
+          <BentoCard largeRadius className="overflow-hidden lg:col-span-12">
             {filteredSuppliers.length === 0 ? (
               <div className="space-y-3 p-8 text-center">
                 <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
@@ -551,40 +641,19 @@ export function PurchasesPage() {
                             </div>
                           </td>
                           <td className="text-right">
-                            <div className="inline-flex gap-1.5">
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                                onClick={() => setViewingSupplier(s)}
-                                title="Ver ficha e historial"
-                              >
-                                <Eye size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                                onClick={() => openEditSupplierModal(s)}
-                                title="Editar proveedor"
-                              >
-                                <Edit3 size={14} /> Editar
-                              </button>
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                                onClick={() => void handleToggleSupplierActive(s)}
-                                title={s.active ? 'Desactivar proveedor' : 'Activar proveedor'}
-                              >
-                                <Power size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger min-h-0 px-2.5 py-1.5 text-xs"
-                                onClick={() => void handleDeleteSupplier(s)}
-                                title="Eliminar proveedor"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </div>
+                            <ActionsMenu
+                              items={[
+                                { label: 'Ver', icon: <Eye size={15} />, onClick: () => setViewingSupplier(s) },
+                                { label: 'Editar', icon: <Edit3 size={15} />, onClick: () => openEditSupplierModal(s) },
+                                { label: 'Nueva compra', icon: <ShoppingBag size={15} />, onClick: () => startPurchaseForSupplier(s), hidden: !s.active },
+                                {
+                                  label: s.active ? 'Desactivar' : 'Activar',
+                                  icon: <Power size={15} />,
+                                  onClick: () => void handleToggleSupplierActive(s),
+                                },
+                                { label: 'Eliminar', icon: <Trash2 size={15} />, onClick: () => void handleDeleteSupplier(s), danger: true },
+                              ]}
+                            />
                           </td>
                         </tr>
                       );
@@ -595,77 +664,106 @@ export function PurchasesPage() {
             )}
           </BentoCard>
 
-          {viewingSupplier && (
-            <BentoCard largeRadius className="space-y-4 p-5 lg:col-span-4">
-              <div className="flex items-start justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
-                <div>
-                  <h2 className="text-lg font-bold">{viewingSupplier.name}</h2>
-                  <p className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                    RUC: {viewingSupplier.tax_id ?? 'No registrado'}
-                  </p>
-                </div>
-                <button type="button" className="btn min-h-0 p-1.5" onClick={() => setViewingSupplier(null)}>
-                  <X size={15} />
-                </button>
-              </div>
-
-              <div className="space-y-2 text-sm">
-                <div className="flex items-center gap-2">
-                  <UserCheck size={15} style={{ color: 'var(--ink-muted)' }} />
-                  <span>
-                    <strong>Contacto:</strong> {viewingSupplier.contact_name ?? 'Sin especificar'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <Phone size={15} style={{ color: 'var(--ink-muted)' }} />
-                  <span>
-                    <strong>Teléfono:</strong> {viewingSupplier.phone ?? 'Sin especificar'}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2">
-                  <MapPin size={15} style={{ color: 'var(--ink-muted)' }} />
-                  <span>
-                    <strong>Dirección:</strong> {viewingSupplier.address ?? 'Sin especificar'}
-                  </span>
-                </div>
-              </div>
-
-              <div className="border-t pt-3" style={{ borderColor: 'var(--divider)' }}>
-                <div className="mb-2 text-xs font-bold">
-                  Historial de compras con este proveedor ({purchases.filter((p) => p.supplier_id === viewingSupplier.id).length})
-                </div>
-                <div className="max-h-64 space-y-2 overflow-y-auto">
-                  {purchases.filter((p) => p.supplier_id === viewingSupplier.id).length === 0 ? (
-                    <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                      Aún no se registran facturas de compra para este proveedor.
-                    </p>
-                  ) : (
-                    purchases
-                      .filter((p) => p.supplier_id === viewingSupplier.id)
-                      .map((p) => (
-                        <div
-                          key={p.id}
-                          className="flex items-center justify-between rounded-xl border px-3 py-2 text-xs"
-                          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
-                        >
-                          <div>
-                            <div className="font-bold">{p.invoice_number || 'Sin N° factura'}</div>
-                            <div className="tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                              {p.invoice_date}
-                            </div>
-                          </div>
-                          <div className="font-bold tabular-nums">{formatMoney(p.total)}</div>
-                        </div>
-                      ))
-                  )}
-                </div>
-              </div>
-            </BentoCard>
-          )}
         </div>
 
+        {renderSupplierDetailModal()}
         {renderSupplierModal()}
       </BentoGrid>
+    );
+  }
+
+  // =========================================================================
+  // MODAL GRANDE: FICHA COMPLETA DEL PROVEEDOR
+  // =========================================================================
+  function renderSupplierDetailModal() {
+    const sup = viewingSupplier;
+    if (!sup) return null;
+    const supPurchases = purchases.filter((p) => p.supplier_id === sup.id);
+    const stats = supplierPurchaseStats.get(sup.id);
+    return (
+      <LargeModal
+        open
+        onClose={() => setViewingSupplier(null)}
+        title={sup.name}
+        subtitle={`RUC: ${sup.tax_id ?? 'No registrado'} · ${sup.active ? 'Activo' : 'Inactivo'}`}
+        actions={
+          <>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setViewingSupplier(null);
+                openEditSupplierModal(sup);
+              }}
+            >
+              <Edit3 size={16} /> Editar
+            </button>
+            {sup.active && (
+              <button type="button" className="btn btn-primary" onClick={() => startPurchaseForSupplier(sup)}>
+                <ShoppingBag size={16} /> Nueva compra
+              </button>
+            )}
+            <button type="button" className="btn" onClick={() => void handleToggleSupplierActive(sup)}>
+              <Power size={16} /> {sup.active ? 'Desactivar' : 'Activar'}
+            </button>
+          </>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <InfoCell label="Contacto">{sup.contact_name ?? 'Sin especificar'}</InfoCell>
+          <InfoCell label="Teléfono">{sup.phone ?? 'Sin especificar'}</InfoCell>
+          <InfoCell label="Correo">{sup.email ?? 'Sin especificar'}</InfoCell>
+          <InfoCell label="Dirección">{sup.address ?? 'Sin especificar'}</InfoCell>
+          <InfoCell label="Facturas de compra">{stats?.count ?? 0}</InfoCell>
+          <InfoCell label="Total comprado">{formatMoney(stats?.total ?? 0)}</InfoCell>
+          <InfoCell label="Última compra">{stats?.lastDate ?? '—'}</InfoCell>
+        </div>
+
+        <div>
+          <h3 className="form-section-title mb-2">Historial de compras ({supPurchases.length})</h3>
+          {supPurchases.length === 0 ? (
+            <p className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Aún no se registran facturas de compra para este proveedor.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+              <table className="data-table w-full text-sm">
+                <thead>
+                  <tr className="text-left">
+                    <th>N° factura</th>
+                    <th>Fecha</th>
+                    <th className="text-right">Artículos</th>
+                    <th className="text-right">Total</th>
+                    <th className="text-right">Acciones</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {supPurchases.map((p) => (
+                    <tr key={p.id}>
+                      <td className="font-bold">{p.invoice_number || 'Sin N° factura'}</td>
+                      <td className="tabular-nums">{p.invoice_date}</td>
+                      <td className="text-right tabular-nums">{(itemsByPurchaseId.get(p.id) ?? []).length}</td>
+                      <td className="text-right font-bold tabular-nums">{formatMoney(p.total)}</td>
+                      <td className="text-right">
+                        <button
+                          type="button"
+                          className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                          onClick={() => {
+                            setViewingSupplier(null);
+                            setViewingPurchase(p);
+                          }}
+                        >
+                          <Eye size={14} /> Ver
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      </LargeModal>
     );
   }
 
@@ -715,7 +813,11 @@ export function PurchasesPage() {
                 className="field-input text-sm"
                 placeholder="Ej. 2255-8800"
                 value={supForm.phone ?? ''}
-                onChange={(e) => setSupForm({ ...supForm, phone: e.target.value })}
+                inputMode="numeric"
+                maxLength={8}
+                pattern="\d{8}"
+                title="Número de teléfono de 8 dígitos"
+                onChange={(e) => setSupForm({ ...supForm, phone: e.target.value.replace(/\D/g, '').slice(0, 8) })}
               />
             </div>
             <div>
@@ -788,7 +890,7 @@ export function PurchasesPage() {
           <PillTabs
             layoutId="purchases-module-tabs"
             value={tab}
-            onChange={setTab}
+            onChange={goTab}
             options={[
               { value: 'history', label: 'Historial de Compras', icon: <FileText size={14} />, count: purchases.length },
               { value: 'new', label: 'Registrar Compra', icon: <Truck size={14} /> },
@@ -798,7 +900,7 @@ export function PurchasesPage() {
             <Building2 size={16} /> Proveedores ({catalog.suppliers.length})
           </button>
           {tab !== 'new' && (
-            <button type="button" className="btn btn-charge text-sm font-bold" onClick={() => setTab('new')}>
+            <button type="button" className="btn btn-charge text-sm font-bold" onClick={() => goTab('new')}>
               <Plus size={17} strokeWidth={2.5} /> Nueva Compra
             </button>
           )}
@@ -822,7 +924,7 @@ export function PurchasesPage() {
           </div>
         </BentoCard>
 
-        <BentoCard className="flex flex-col justify-between p-4" onClick={() => setTab('history')}>
+        <BentoCard className="flex flex-col justify-between p-4" onClick={() => goTab('history')}>
           <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
             <span>Facturas de compra registradas</span>
             <FileText size={16} />
@@ -898,15 +1000,20 @@ export function PurchasesPage() {
                   Al guardar, las existencias se incrementan automáticamente en el inventario y Kardex
                 </p>
               </div>
-              <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs" onClick={openCreateSupplierModal}>
-                <Plus size={14} /> Nuevo Proveedor
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn btn-primary min-h-0 px-3 py-1.5 text-xs" onClick={() => setImportOpen(true)}>
+                  <FileSpreadsheet size={14} /> Importar factura (CSV/Excel)
+                </button>
+                <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs" onClick={openCreateSupplierModal}>
+                  <Plus size={14} /> Nuevo Proveedor
+                </button>
+              </div>
             </div>
 
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
               <div className="lg:col-span-2">
                 <label className="mb-1 block text-xs font-bold">Proveedor</label>
-                <select className="field-input text-sm" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+                <SearchableSelect className="field-input text-sm" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
                   <option value="">Compra directa / sin proveedor asignado</option>
                   {catalog.suppliers
                     .filter((s) => s.active || s.id === supplierId)
@@ -915,7 +1022,7 @@ export function PurchasesPage() {
                         {s.name} {s.tax_id ? `(${s.tax_id})` : ''}
                       </option>
                     ))}
-                </select>
+                </SearchableSelect>
               </div>
 
               <div>
@@ -964,36 +1071,14 @@ export function PurchasesPage() {
             <div className="grid gap-3 sm:grid-cols-12">
               <div className="sm:col-span-7">
                 <label className="mb-1 block text-xs font-bold">Buscador rápido de productos para agregar</label>
-                <div className="relative">
-                  <Search
-                    size={16}
-                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-                    style={{ color: 'var(--ink-subtle)' }}
-                  />
-                  <input
-                    className="field-input pl-9 text-sm"
-                    placeholder="Escriba nombre, SKU o escanee código de barras..."
-                    value={productSearchQ}
-                    onChange={(e) => setProductSearchQ(e.target.value)}
-                  />
-                </div>
-                {productSearchHits.length > 0 && (
-                  <div
-                    className="mt-1.5 flex flex-wrap gap-1.5 rounded-xl border p-2.5"
-                    style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
-                  >
-                    {productSearchHits.map((h) => (
-                      <button
-                        key={h.product.id}
-                        type="button"
-                        className="btn min-h-0 px-2.5 py-1.5 text-xs tabular-nums"
-                        onClick={() => handleQuickAddProductToPurchase(h.product.id)}
-                      >
-                        + {h.product.name} (Stock: {formatQty(h.product.stock)} · Costo: {formatMoney(h.product.cost)})
-                      </button>
-                    ))}
-                  </div>
-                )}
+                <AutocompleteSearch
+                  inputClassName="text-sm"
+                  placeholder="Escriba nombre, SKU o escanee código de barras..."
+                  value={productSearchQ}
+                  onChange={setProductSearchQ}
+                  suggestions={productSearchHits.map((h) => productSuggestion(h.product))}
+                  onSelect={(sug) => handleQuickAddProductToPurchase(sug.key)}
+                />
               </div>
 
               <div className="sm:col-span-5">
@@ -1014,8 +1099,9 @@ export function PurchasesPage() {
                     <th>Producto</th>
                     <th>Unidad de compra</th>
                     <th className="text-right">Cantidad</th>
-                    <th className="text-right">Factor base</th>
-                    <th className="text-right">Costo unitario</th>
+                    <th className="text-right">Costo (sin IVA)</th>
+                    <th className="text-right">Costo con IVA</th>
+                    <th className="text-right">Precio de venta</th>
                     <th className="text-right">Subtotal</th>
                     <th className="text-right">Incremento stock</th>
                     <th className="w-10" />
@@ -1024,8 +1110,8 @@ export function PurchasesPage() {
                 <tbody>
                   {lines.map((line, idx) => {
                     const prod = catalog.products.find((p) => p.id === line.product_id);
+                    const prodBrand = prod?.brand_id ? catalog.brands.find((b) => b.id === prod.brand_id)?.name ?? '' : '';
                     const baseUnit = catalog.units.find((u) => u.id === prod?.base_unit_id);
-                    const prodPres = catalog.presentations.filter((pr) => pr.product_id === line.product_id);
                     const baseQty = round3((line.quantity || 0) * (line.factor || 1));
                     const baseCost = line.factor > 0 ? (line.unit_cost || 0) / line.factor : 0;
                     const lineTotal = round2((line.quantity || 0) * (line.unit_cost || 0));
@@ -1033,63 +1119,37 @@ export function PurchasesPage() {
                     return (
                       <tr key={line.id}>
                         <td className="align-top">
-                          <select
-                            className="field-input text-sm"
-                            value={line.product_id}
-                            onChange={(e) => handleSelectProduct(idx, e.target.value)}
-                          >
-                            <option value="">Seleccione producto...</option>
-                            {catalog.products
-                              .filter((p) => !p.is_kit && (p.active || p.id === line.product_id))
-                              .map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.name} (Stock actual: {formatQty(p.stock)})
-                                </option>
-                              ))}
-                          </select>
-                          {prodPres.length > 0 && (
-                            <div className="mt-1.5 flex flex-wrap gap-1">
-                              {prodPres.map((pr) => (
-                                <button
-                                  key={pr.id}
-                                  type="button"
-                                  className="status-pill cursor-pointer hover:border-[var(--border-strong)]"
-                                  onClick={() => {
-                                    const copy = [...lines];
-                                    copy[idx] = {
-                                      ...line,
-                                      unit_name: pr.name,
-                                      factor: pr.factor,
-                                      unit_cost: round2((prod?.cost ?? 0) * pr.factor),
-                                    };
-                                    setLines(copy);
-                                  }}
-                                >
-                                  Usar {pr.name} (×{pr.factor})
-                                </button>
-                              ))}
+                          <div className="min-w-[240px] text-sm font-bold leading-snug">
+                            {prod ? prod.name : 'Producto no encontrado'}
+                            {prodBrand && (
+                              <span className="ml-1 font-semibold" style={{ color: 'var(--brand-blue, var(--ink-muted))' }}>
+                                · {prodBrand}
+                              </span>
+                            )}
+                          </div>
+                          {prod && (prod.sku || prod.barcode) && (
+                            <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                              {[prod.sku && `SKU ${prod.sku}`, prod.barcode && `Cód. barras ${prod.barcode}`].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                          {prod && (
+                            <div className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                              Stock actual: {formatQty(prod.stock)} {baseUnit?.abbreviation ?? 'und'}
                             </div>
                           )}
                         </td>
 
                         <td className="align-top">
-                          <input
-                            className="field-input text-sm"
-                            placeholder="Ej. Unidad / Caja / Saco"
-                            value={line.unit_name}
-                            onChange={(e) => {
-                              const copy = [...lines];
-                              copy[idx] = { ...line, unit_name: e.target.value };
-                              setLines(copy);
-                            }}
-                          />
+                          <span className="min-w-[110px] text-sm font-semibold">
+                            {prod ? (line.factor === 1 ? line.unit_name : `${line.unit_name} (x${formatQty(line.factor)})`) : '—'}
+                          </span>
                         </td>
 
                         <td className="text-right align-top">
                           <input
                             type="number"
-                            min={0.001}
-                            step="0.001"
+                            min={qtyAllowsDecimal(line.product_id) ? 0.001 : 1}
+                            step={qtyAllowsDecimal(line.product_id) ? '0.001' : '1'}
                             className="field-input ml-auto w-24 text-right text-sm font-semibold tabular-nums"
                             value={line.quantity}
                             onChange={(e) => {
@@ -1103,13 +1163,14 @@ export function PurchasesPage() {
                         <td className="text-right align-top">
                           <input
                             type="number"
-                            min={0.0001}
-                            step="0.0001"
-                            className="field-input ml-auto w-24 text-right text-sm tabular-nums"
-                            value={line.factor}
+                            min={0}
+                            step="0.01"
+                            className="field-input ml-auto w-28 text-right text-sm font-semibold tabular-nums"
+                            aria-label="Costo del producto sin IVA"
+                            value={line.unit_cost}
                             onChange={(e) => {
                               const copy = [...lines];
-                              copy[idx] = { ...line, factor: Number(e.target.value) };
+                              copy[idx] = { ...line, unit_cost: Number(e.target.value) };
                               setLines(copy);
                             }}
                           />
@@ -1120,14 +1181,23 @@ export function PurchasesPage() {
                             type="number"
                             min={0}
                             step="0.01"
-                            className="field-input ml-auto w-28 text-right text-sm font-semibold tabular-nums"
-                            value={line.unit_cost}
+                            className="field-input ml-auto w-28 text-right text-sm tabular-nums"
+                            aria-label="Costo con IVA"
+                            title={`Calculado automáticamente con IVA ${purchaseTaxRate}%`}
+                            value={round2((line.unit_cost || 0) * (1 + purchaseTaxRate / 100))}
                             onChange={(e) => {
                               const copy = [...lines];
-                              copy[idx] = { ...line, unit_cost: Number(e.target.value) };
+                              copy[idx] = {
+                                ...line,
+                                unit_cost: Math.round((Number(e.target.value) / (1 + purchaseTaxRate / 100)) * 10000) / 10000,
+                              };
                               setLines(copy);
                             }}
                           />
+                        </td>
+
+                        <td className="text-right align-top font-semibold tabular-nums">
+                          {prod ? formatMoney(salePriceFor(prod.id, line.unit_name, line.factor, prod.price)) : '—'}
                         </td>
 
                         <td className="text-right align-top font-bold tabular-nums">{formatMoney(lineTotal)}</td>
@@ -1144,7 +1214,6 @@ export function PurchasesPage() {
                         <td className="align-top">
                           <button
                             type="button"
-                            disabled={lines.length <= 1}
                             className="btn btn-danger min-h-0 px-2 py-1.5"
                             onClick={() => setLines(lines.filter((_, i) => i !== idx))}
                             aria-label="Eliminar renglón"
@@ -1155,37 +1224,35 @@ export function PurchasesPage() {
                       </tr>
                     );
                   })}
+                  {lines.length === 0 && (
+                    <tr>
+                      <td colSpan={9} className="py-8 text-center text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                        Agregue productos con el buscador rápido o con «Importar factura (CSV/Excel)».
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              <button
-                type="button"
-                className="btn text-sm"
-                onClick={() =>
-                  setLines([
-                    ...lines,
-                    { id: crypto.randomUUID(), product_id: '', unit_name: 'Unidad', quantity: 1, factor: 1, unit_cost: 0 },
-                  ])
-                }
-              >
-                <Plus size={15} /> Agregar renglón
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className="btn btn-danger text-sm" onClick={handleCancelPurchase} disabled={busy}>
+                  <X size={15} /> Cancelar compra
+                </button>
+                <button type="button" className="btn text-sm" onClick={handleClearPurchase} disabled={busy}>
+                  <Trash2 size={15} /> Limpiar
+                </button>
+              </div>
 
               <div className="flex flex-wrap items-center gap-3 text-sm">
-                <div className="flex items-center gap-1.5">
-                  <label className="text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-                    IVA factura (C$):
-                  </label>
-                  <input
-                    type="number"
-                    min={0}
-                    step="0.01"
-                    className="field-input h-9 w-28 text-right text-sm font-semibold tabular-nums"
-                    value={taxTotal}
-                    onChange={(e) => setTaxTotal(Math.max(0, Number(e.target.value)))}
-                  />
+                <div className="text-right text-sm font-semibold tabular-nums leading-tight">
+                  <div>
+                    Subtotal (sin IVA): <b>{formatMoney(subtotal)}</b>
+                  </div>
+                  <div title={`IVA ${purchaseTaxRate}% calculado siempre sobre el subtotal`}>
+                    IVA {purchaseTaxRate}%: <b>{formatMoney(effectiveTax)}</b>
+                  </div>
                 </div>
                 <div
                   className="rounded-xl border px-4 py-2 text-base font-bold tabular-nums"
@@ -1210,24 +1277,37 @@ export function PurchasesPage() {
             <div className="grid gap-3 md:grid-cols-12">
               <div className="md:col-span-4">
                 <label className="mb-1 block text-xs font-bold">Buscar compra</label>
-                <div className="relative">
-                  <Search
-                    size={16}
-                    className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-                    style={{ color: 'var(--ink-subtle)' }}
-                  />
-                  <input
-                    className="field-input pl-9 text-sm"
-                    placeholder="N° factura, proveedor, producto o nota..."
-                    value={purchaseQuery}
-                    onChange={(e) => setPurchaseQuery(e.target.value)}
-                  />
-                </div>
+                <AutocompleteSearch
+                  inputClassName="text-sm"
+                  placeholder="N° factura, proveedor, producto o nota..."
+                  value={purchaseQuery}
+                  onChange={setPurchaseQuery}
+                  suggestions={
+                    purchaseQuery.trim()
+                      ? filteredPurchases.slice(0, 8).map((pu) => ({
+                          key: pu.id,
+                          label: `Factura ${pu.invoice_number || '(sin número)'} · ${
+                            pu.supplier_id ? (supplierMap.get(pu.supplier_id)?.name ?? 'Proveedor') : 'Compra directa'
+                          }`,
+                          sublabel: `${pu.invoice_date} · ${(itemsByPurchaseId.get(pu.id) ?? [])
+                            .map((it) => productMap.get(it.product_id)?.name ?? '')
+                            .filter(Boolean)
+                            .join(', ')}`,
+                          meta: formatMoney(pu.total),
+                          icon: <FileText size={15} />,
+                        }))
+                      : []
+                  }
+                  onSelect={(sug) => {
+                    const pu = purchases.find((x) => x.id === sug.key);
+                    if (pu) setViewingPurchase(pu);
+                  }}
+                />
               </div>
 
               <div className="md:col-span-3">
                 <label className="mb-1 block text-xs font-bold">Proveedor</label>
-                <select
+                <SearchableSelect
                   className="field-input text-sm"
                   value={filterSupplierId}
                   onChange={(e) => setFilterSupplierId(e.target.value)}
@@ -1239,7 +1319,7 @@ export function PurchasesPage() {
                       {s.name}
                     </option>
                   ))}
-                </select>
+                </SearchableSelect>
               </div>
 
               <div className="md:col-span-2">
@@ -1305,7 +1385,7 @@ export function PurchasesPage() {
                 <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
                   No hay compras que coincidan con la búsqueda o filtros seleccionados.
                 </p>
-                <button type="button" className="btn btn-charge text-sm font-bold" onClick={() => setTab('new')}>
+                <button type="button" className="btn btn-charge text-sm font-bold" onClick={() => goTab('new')}>
                   <Plus size={16} /> Registrar Primera Compra
                 </button>
               </div>
@@ -1356,24 +1436,12 @@ export function PurchasesPage() {
                           <td className="text-right tabular-nums">{formatMoney(p.tax_total)}</td>
                           <td className="text-right font-bold tabular-nums">{formatMoney(p.total)}</td>
                           <td className="text-right">
-                            <div className="inline-flex gap-1.5">
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                                onClick={() => setViewingPurchase(p)}
-                                title="Ver detalle de compra"
-                              >
-                                <Eye size={14} /> Detalle
-                              </button>
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                                onClick={() => handleExportPurchasePdf(p)}
-                                title="Exportar comprobante PDF"
-                              >
-                                <Download size={14} /> PDF
-                              </button>
-                            </div>
+                            <ActionsMenu
+                              items={[
+                                { label: 'Ver detalle', icon: <Eye size={15} />, onClick: () => setViewingPurchase(p) },
+                                { label: 'Exportar PDF', icon: <Download size={15} />, onClick: () => handleExportPurchasePdf(p) },
+                              ]}
+                            />
                           </td>
                         </tr>
                       );
@@ -1504,6 +1572,14 @@ export function PurchasesPage() {
           setEditingProduct(null);
           notify('Precio actualizado.', 'ok');
         }}
+      />
+
+      <PurchaseImportModal
+        open={importOpen}
+        initialSupplierId={supplierId}
+        purchaseTaxRate={purchaseTaxRate}
+        onClose={() => setImportOpen(false)}
+        onImported={handleImportedLines}
       />
     </BentoGrid>
   );

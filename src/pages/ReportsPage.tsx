@@ -6,7 +6,6 @@ import {
   Download,
   Layers,
   RefreshCw,
-  Wallet,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
@@ -86,8 +85,7 @@ export function ReportsPage() {
     { header: 'Agrupación', value: (r) => r.group_name },
     { header: 'Tickets', value: (r) => r.tickets },
     { header: 'Unidades', value: (r) => r.quantity },
-    { header: 'Ventas s/IVA (C$)', value: (r) => r.sales },
-    { header: 'IVA (C$)', value: (r) => r.tax },
+    { header: 'Ventas (C$)', value: (r) => r.sales },
     { header: 'Costo (C$)', value: (r) => r.cost },
     { header: 'Utilidad bruta (C$)', value: (r) => r.profit },
     { header: 'Margen %', value: (r) => (r.sales > 0 ? round2((r.profit / r.sales) * 100) : 0) },
@@ -147,7 +145,7 @@ export function ReportsPage() {
       const profitSum = round2(salesRows.reduce((a, r) => a + Number(r.profit), 0));
       const marginPct = salesSum > 0 ? (profitSum / salesSum) * 100 : 0;
       return {
-        heroLabel: 'Ventas netas sin IVA',
+        heroLabel: 'Ventas netas',
         heroVal: salesSum,
         heroFmt: 'currency' as const,
         c2Label: 'Utilidad bruta real',
@@ -224,7 +222,7 @@ export function ReportsPage() {
         <div>
           <h1 className="text-xl font-semibold tracking-tight">Reportes Operativos y Financieros</h1>
           <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Ventas, utilidad bruta real, rotación, inventario valorizado, capital inmovilizado y cartera vencida
+            Ventas, utilidad bruta real, rotación, inventario valorizado y capital inmovilizado
           </p>
         </div>
 
@@ -253,7 +251,6 @@ export function ReportsPage() {
           { value: 'valuation', label: 'Inventario valorizado', icon: <Layers size={13} /> },
           { value: 'rotation', label: 'Rotación de productos', icon: <Activity size={13} /> },
           { value: 'dead_stock', label: 'Sin movimiento', icon: <Archive size={13} /> },
-          { value: 'receivables', label: 'Cartera vencida', icon: <Wallet size={13} /> },
         ]}
       />
 
@@ -367,8 +364,7 @@ export function ReportsPage() {
                       <th>Agrupación</th>
                       <th className="text-right">Tickets</th>
                       <th className="text-right">Unidades</th>
-                      <th className="text-right">Ventas s/IVA</th>
-                      <th className="text-right">IVA</th>
+                      <th className="text-right">Ventas</th>
                       <th className="text-right">Costo real</th>
                       <th className="text-right">Utilidad bruta</th>
                       <th className="text-right">Margen</th>
@@ -381,7 +377,6 @@ export function ReportsPage() {
                         <td className="text-right tabular-nums">{r.tickets}</td>
                         <td className="text-right tabular-nums">{formatQty(Number(r.quantity))}</td>
                         <td className="text-right font-semibold tabular-nums">{formatMoney(Number(r.sales))}</td>
-                        <td className="text-right tabular-nums">{formatMoney(Number(r.tax))}</td>
                         <td className="text-right tabular-nums">{formatMoney(Number(r.cost))}</td>
                         <td className="text-right font-bold tabular-nums" style={{ color: 'var(--ok-ink)' }}>
                           {formatMoney(Number(r.profit))}

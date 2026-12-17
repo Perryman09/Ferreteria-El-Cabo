@@ -22,18 +22,25 @@ interface ColumnSpec {
   aliases: string[];
 }
 
+// Plantilla alineada al formulario de Producto: sin precios 2/3 ni IVA en ventas
 const COLUMNS: ColumnSpec[] = [
   { key: 'nombre', required: true, description: 'Nombre comercial del producto.', example: 'Cinta teflón 1/2"', aliases: ['producto', 'name'] },
   {
-    key: 'precio1',
+    key: 'precio_venta',
     required: true,
-    description: 'Precio 1 de venta SIN IVA (número, ej. 15.50).',
+    description: 'Precio de venta (número, ej. 15.50). 0 = sin precio (no se podrá vender hasta asignarlo).',
     example: '15',
-    aliases: ['precio_1', 'precio'],
+    aliases: ['precio1', 'precio_1', 'precio', 'precio_de_venta'],
+  },
+  {
+    key: 'costo',
+    required: false,
+    description: 'Precio de compra SIN IVA por unidad (número). El sistema le suma el IVA de compra. Vacío = 0.',
+    example: '8.5',
+    aliases: ['costo_base', 'precio_compra', 'precio_de_compra', 'costo_sin_iva'],
   },
   { key: 'codigo_barras', required: false, description: 'Código de barras (EAN/UPC). No debe repetirse.', example: '7501206612345', aliases: ['codigo', 'barcode'] },
-  { key: 'sku', required: false, description: 'Código interno (SKU). No debe repetirse.', example: 'TEF-12', aliases: [] },
-  { key: 'descripcion', required: false, description: 'Descripción o detalle del producto.', example: 'Rollo 12 m alta densidad', aliases: [] },
+  { key: 'sku', required: false, description: 'Código interno (SKU). Vacío = se genera automático (ej. FON-0001).', example: 'TEF-12', aliases: [] },
   { key: 'categoria', required: false, description: 'Nombre de la Categoría. Si no existe se crea automáticamente.', example: 'Fontanería y PVC', aliases: [] },
   { key: 'marca', required: false, description: 'Nombre de la Marca. Si no existe se crea automáticamente.', example: 'Truper', aliases: [] },
   {
@@ -43,13 +50,20 @@ const COLUMNS: ColumnSpec[] = [
     example: 'und',
     aliases: ['unidad_medida'],
   },
-  { key: 'costo', required: false, description: 'Costo unitario (número). Vacío = 0.', example: '8.5', aliases: ['costo_base'] },
-  { key: 'precio2', required: false, description: 'Precio 2 sin IVA. Vacío = 0.', example: '14', aliases: ['precio_2'] },
-  { key: 'precio3', required: false, description: 'Precio 3 sin IVA. Vacío = 0.', example: '13', aliases: ['precio_3'] },
   { key: 'stock_inicial', required: false, description: 'Existencia inicial (se registra en Kardex). Vacío = 0.', example: '60', aliases: ['stock', 'existencia'] },
   { key: 'stock_minimo', required: false, description: 'Existencia mínima para alertas de reorden. Vacío = 0.', example: '20', aliases: ['minimo'] },
-  { key: 'grava_iva', required: false, description: 'si / no. Indica si el producto grava IVA. Vacío = si.', example: 'si', aliases: ['iva'] },
+  { key: 'descripcion', required: false, description: 'Descripción o detalle del producto.', example: 'Rollo 12 m alta densidad', aliases: [] },
 ];
+
+/** Prefijo de 3 letras sin tildes a partir del nombre de la categoría (GEN si no hay). */
+function skuPrefixFrom(text: string | undefined): string {
+  const clean = (text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toUpperCase();
+  return clean.slice(0, 3) || 'GEN';
+}
 
 const MAX_ROWS = 2000;
 
@@ -162,6 +176,7 @@ export function ProductImportModal({
       }
       const defaultUnit = catalog.units[0];
 
+      const usedSkus = new Set(catalog.products.map((p) => (p.sku ?? '').toUpperCase()).filter(Boolean));
       let imported = 0;
       const errs: string[] = [];
 
@@ -178,11 +193,11 @@ export function ProductImportModal({
         try {
           const name = text('nombre');
           if (!name) throw new Error('El nombre es obligatorio');
-          const price1 = toNumber(row.precio1);
-          if (price1 === null || Number.isNaN(price1) || price1 < 0) throw new Error('Precio 1 obligatorio y numérico');
+          const price1 = toNumber(row.precio_venta);
+          if (price1 === null || Number.isNaN(price1) || price1 < 0) throw new Error('Precio de venta obligatorio y numérico');
 
           const numbers: Record<string, number> = {};
-          for (const k of ['costo', 'precio2', 'precio3', 'stock_inicial', 'stock_minimo']) {
+          for (const k of ['costo', 'stock_inicial', 'stock_minimo']) {
             const n = toNumber(row[k]);
             if (n !== null && (Number.isNaN(n) || n < 0)) throw new Error(`Valor inválido en "${k}"`);
             numbers[k] = n ?? 0;
@@ -220,12 +235,21 @@ export function ProductImportModal({
             }
           }
 
-          const ivaRaw = norm(text('grava_iva'));
-          const taxable = !['no', 'n', '0', 'false', 'exento'].includes(ivaRaw);
+          let sku = text('sku');
+          if (!sku) {
+            const prefix = skuPrefixFrom(text('categoria'));
+            let n = [...usedSkus].filter((x) => x.startsWith(`${prefix}-`)).length + 1;
+            sku = `${prefix}-${String(n).padStart(4, '0')}`;
+            while (usedSkus.has(sku)) {
+              n += 1;
+              sku = `${prefix}-${String(n).padStart(4, '0')}`;
+            }
+          }
+          usedSkus.add(sku.toUpperCase());
 
           await saveProductComplete({
             branch_id: branchId,
-            sku: text('sku') || null,
+            sku,
             barcode: text('codigo_barras') || null,
             name,
             specs: null,
@@ -236,10 +260,8 @@ export function ProductImportModal({
             base_unit_id: unit.id,
             cost: numbers.costo,
             price: price1,
-            price2: numbers.precio2,
-            price3: numbers.precio3,
-            is_taxable: taxable,
-            tax_rate: taxable ? defaultTaxRate : 0,
+            is_taxable: true,
+            tax_rate: defaultTaxRate,
             min_margin_pct: 20,
             initial_stock: numbers.stock_inicial,
             min_stock: numbers.stock_minimo,
@@ -306,7 +328,7 @@ export function ProductImportModal({
               <li>La <strong>primera fila</strong> debe contener los nombres de columna exactamente como se indican abajo (sin importar mayúsculas ni tildes).</li>
               <li>Se lee únicamente la <strong>primera hoja</strong> del archivo. Máximo {MAX_ROWS} filas por importación.</li>
               <li>Las columnas marcadas como <strong>Obligatoria</strong> deben existir y tener dato en cada fila.</li>
-              <li>Los precios van <strong>sin IVA</strong>; use punto o coma para decimales.</li>
+              <li>Los precios de venta son <strong>finales</strong>; use punto o coma para decimales.</li>
               <li>Las Categorías y Marcas que no existan se crean automáticamente; las Unidades deben estar registradas previamente.</li>
               <li>Las filas con error (código de barras o SKU repetido, datos inválidos) se omiten y se listan al finalizar; el resto se importa.</li>
             </ul>

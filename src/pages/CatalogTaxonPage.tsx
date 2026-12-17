@@ -4,6 +4,7 @@ import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { useApp } from '@/context/AppContext';
 import { deleteTaxon, saveTaxon, type TaxonKind } from '@/services/posBackend';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
 
 interface CatalogTaxonPageProps {
   kind: TaxonKind;
@@ -350,19 +351,17 @@ export function CatalogTaxonPage({ kind }: CatalogTaxonPageProps) {
                     <td className="text-right font-semibold tabular-nums">{usageCount.get(r.id) ?? 0}</td>
                     {canEdit && (
                       <td className="text-right">
-                        <div className="inline-flex gap-1.5">
-                          <button type="button" className="btn min-h-0 px-2.5 py-1.5 text-sm" onClick={() => openEdit(r)}>
-                            <Edit3 size={14} /> Editar
-                          </button>
-                          <button
-                            type="button"
-                            className="btn btn-danger min-h-0 px-2.5 py-1.5 text-sm"
-                            onClick={() => setToDelete({ id: r.id, name: r.name })}
-                            aria-label={`Eliminar ${r.name}`}
-                          >
-                            <Trash2 size={14} />
-                          </button>
-                        </div>
+                        <ActionsMenu
+                          items={[
+                            { label: 'Editar', icon: <Edit3 size={15} />, onClick: () => openEdit(r) },
+                            {
+                              label: 'Eliminar',
+                              icon: <Trash2 size={15} />,
+                              onClick: () => setToDelete({ id: r.id, name: r.name }),
+                              danger: true,
+                            },
+                          ]}
+                        />
                       </td>
                     )}
                   </tr>

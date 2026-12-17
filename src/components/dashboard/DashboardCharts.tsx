@@ -3,9 +3,11 @@ import {
   Area,
   AreaChart,
   Bar,
+  BarChart,
   CartesianGrid,
   Cell,
   ComposedChart,
+  Line,
   Pie,
   PieChart,
   ResponsiveContainer,
@@ -92,12 +94,17 @@ export function ProfitLossChart({
   granularityLabel: string;
 }) {
   const hasActivity = data.some((d) => d.revenue > 0 || d.cost > 0);
+  // Margen de ganancia (%) por periodo para la línea del eje derecho
+  const chartData = data.map((d) => ({
+    ...d,
+    marginPct: d.revenue > 0 ? round2((d.profit / d.revenue) * 100) : 0,
+  }));
 
   return (
     <div className="flex h-full flex-col justify-between">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold">Evolución de Ingresos, Costos y Ganancia Bruta</h2>
+          <h2 className="text-sm font-semibold">Ventas, Ganancia y Margen de Ganancia</h2>
           <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
             Estado de resultados operativo ({granularityLabel})
           </p>
@@ -106,15 +113,15 @@ export function ProfitLossChart({
         <div className="flex flex-wrap items-center gap-3 text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: 'var(--chart-revenue)' }} />
-            Ingresos netos
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: 'var(--chart-cost)' }} />
-            Costo mercancía
+            Ventas
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: 'var(--chart-profit)' }} />
-            Ganancia bruta
+            Ganancia (utilidad bruta)
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-0.5 w-3.5 rounded" style={{ backgroundColor: 'var(--brand-amber)' }} />
+            Margen %
           </span>
         </div>
       </div>
@@ -134,7 +141,7 @@ export function ProfitLossChart({
       ) : (
         <div className="h-68 w-full">
           <ResponsiveContainer width="100%" height="100%">
-            <ComposedChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+            <ComposedChart data={chartData} margin={{ top: 8, right: 0, left: -12, bottom: 0 }}>
               <defs>
                 <linearGradient id="profitFill" x1="0" y1="0" x2="0" y2="1">
                   <stop offset="5%" stopColor="var(--chart-profit)" stopOpacity={0.26} />
@@ -149,9 +156,19 @@ export function ProfitLossChart({
                 tick={{ fontSize: 11, fill: 'var(--ink-subtle)' }}
               />
               <YAxis
+                yAxisId="money"
                 tickFormatter={compactCurrency}
                 tickLine={false}
                 axisLine={false}
+                tick={{ fontSize: 11, fill: 'var(--ink-subtle)' }}
+              />
+              <YAxis
+                yAxisId="pct"
+                orientation="right"
+                tickFormatter={(v: number) => `${v}%`}
+                tickLine={false}
+                axisLine={false}
+                width={42}
                 tick={{ fontSize: 11, fill: 'var(--ink-subtle)' }}
               />
               <Tooltip
@@ -175,34 +192,40 @@ export function ProfitLossChart({
                       </div>
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-4">
-                          <span style={{ color: 'var(--ink-muted)' }}>Ingresos s/IVA:</span>
+                          <span style={{ color: 'var(--ink-muted)' }}>Ventas:</span>
                           <span className="font-semibold">{formatMoney(row.revenue)}</span>
                         </div>
-                        <div className="flex items-center justify-between gap-4">
-                          <span style={{ color: 'var(--ink-muted)' }}>Costo vendido:</span>
-                          <span>{formatMoney(row.cost)}</span>
-                        </div>
-                        <div
-                          className="flex items-center justify-between gap-4 border-t pt-1 font-semibold"
-                          style={{ borderColor: 'var(--border)', color: 'var(--ok-ink)' }}
-                        >
-                          <span>Ganancia ({margin}%):</span>
+                        <div className="flex items-center justify-between gap-4 font-semibold" style={{ color: 'var(--ok-ink)' }}>
+                          <span>Ganancia:</span>
                           <span>{formatMoney(row.profit)}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4 font-semibold">
+                          <span style={{ color: 'var(--ink-muted)' }}>Margen de ganancia:</span>
+                          <span>{margin}%</span>
                         </div>
                       </div>
                     </div>
                   );
                 }}
               />
-              <Bar dataKey="revenue" name="Ingresos" fill="var(--chart-revenue)" radius={[5, 5, 0, 0]} maxBarSize={26} />
-              <Bar dataKey="cost" name="Costo" fill="var(--chart-cost)" radius={[5, 5, 0, 0]} maxBarSize={26} />
+              <Bar yAxisId="money" dataKey="revenue" name="Ventas" fill="var(--chart-revenue)" radius={[5, 5, 0, 0]} maxBarSize={30} />
               <Area
+                yAxisId="money"
                 type="monotone"
                 dataKey="profit"
                 name="Ganancia"
                 stroke="var(--chart-profit)"
                 strokeWidth={2.2}
                 fill="url(#profitFill)"
+              />
+              <Line
+                yAxisId="pct"
+                type="monotone"
+                dataKey="marginPct"
+                name="Margen %"
+                stroke="var(--brand-amber)"
+                strokeWidth={2}
+                dot={{ r: 2.5 }}
               />
             </ComposedChart>
           </ResponsiveContainer>
@@ -463,7 +486,7 @@ export function PaymentDonutChart({
       <div className="mb-2">
         <h2 className="text-sm font-semibold">Desglose por Método de Pago</h2>
         <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-          Proporción de cobros en efectivo, tarjeta, transferencia y crédito
+          Proporción de cobros en efectivo, tarjeta, transferencia y nota de crédito
         </p>
       </div>
 
@@ -539,6 +562,115 @@ export function PaymentDonutChart({
               </div>
             ))}
           </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+export interface TopProductPoint {
+  productId: string;
+  name: string;
+  units: number;
+  sales: number;
+}
+
+/** Gráfico de barras horizontales con el Top de productos más vendidos (período y filtros activos). */
+export function TopProductsChart({
+  data,
+  onSelectProduct,
+  limit = 10,
+}: {
+  data: TopProductPoint[];
+  onSelectProduct?: (productId: string) => void;
+  limit?: number;
+}) {
+  const [metric, setMetric] = useState<'sales' | 'units'>('sales');
+  const rows = [...data]
+    .sort((a, b) => b[metric] - a[metric])
+    .slice(0, limit)
+    .map((r) => ({ ...r, shortName: r.name.length > 34 ? `${r.name.slice(0, 32)}…` : r.name }));
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">Productos Más Vendidos</h2>
+          <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Top {limit} del período y filtros activos · clic en una barra para ver el producto
+          </p>
+        </div>
+        <PillTabs
+          layoutId="top-products-metric"
+          value={metric}
+          onChange={setMetric}
+          options={[
+            { value: 'sales', label: 'Ventas C$' },
+            { value: 'units', label: 'Unidades' },
+          ]}
+        />
+      </div>
+
+      {rows.length === 0 ? (
+        <div
+          className="flex h-48 items-center justify-center rounded-2xl border border-dashed p-6 text-center text-xs"
+          style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
+        >
+          No hay productos vendidos con los filtros seleccionados.
+        </div>
+      ) : (
+        <div className="w-full" style={{ height: Math.max(220, rows.length * 34 + 30) }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={rows} layout="vertical" margin={{ top: 0, right: 24, left: 8, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" horizontal={false} stroke="var(--chart-grid)" />
+              <XAxis
+                type="number"
+                tickFormatter={metric === 'sales' ? compactCurrency : undefined}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fontSize: 11, fill: 'var(--ink-subtle)' }}
+              />
+              <YAxis
+                type="category"
+                dataKey="shortName"
+                width={220}
+                tickLine={false}
+                axisLine={false}
+                tick={{ fontSize: 12, fill: 'var(--ink)', fontWeight: 600 }}
+              />
+              <Tooltip
+                cursor={{ fill: 'var(--surface-muted)', opacity: 0.55 }}
+                content={({ active, payload }) => {
+                  if (!active || !payload || payload.length === 0) return null;
+                  const row = payload[0]?.payload as TopProductPoint | undefined;
+                  if (!row) return null;
+                  return (
+                    <div
+                      className="rounded-xl border p-3 text-xs tabular-nums"
+                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)', boxShadow: 'var(--shadow-lg)' }}
+                    >
+                      <div className="mb-1 font-semibold">{row.name}</div>
+                      <div>Ventas: <strong>{formatMoney(row.sales)}</strong></div>
+                      <div>Unidades: <strong>{round2(row.units)}</strong></div>
+                    </div>
+                  );
+                }}
+              />
+              <Bar
+                dataKey={metric}
+                name={metric === 'sales' ? 'Ventas' : 'Unidades'}
+                fill="var(--chart-revenue)"
+                radius={[0, 6, 6, 0]}
+                maxBarSize={22}
+                cursor={onSelectProduct ? 'pointer' : undefined}
+                onClick={(entry: unknown) => {
+                  const id = (entry as { productId?: string; payload?: { productId?: string } })?.productId
+                    ?? (entry as { payload?: { productId?: string } })?.payload?.productId;
+                  if (id && onSelectProduct) onSelectProduct(id);
+                }}
+              />
+            </BarChart>
+          </ResponsiveContainer>
         </div>
       )}
     </div>

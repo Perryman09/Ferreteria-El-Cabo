@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Edit3, MapPin, Settings2, ShoppingCart, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, Edit3, Eye, MapPin, Settings2, ShoppingCart, Truck, X } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
 import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
@@ -19,6 +19,12 @@ interface ProductDetailModalProps {
   onSell: (item: CatalogItem) => void;
   /** Se invoca tras registrar un ajuste (refrescar catálogo y notificar). */
   onAdjusted: (message: string) => Promise<void> | void;
+  /** Botón «Ver producto» (abre la ficha en el catálogo). */
+  onViewProduct?: (item: CatalogItem) => void;
+  /** Botón «Comprar» (abre una nueva compra con el producto precargado). */
+  onPurchase?: (item: CatalogItem) => void;
+  /** Contenido adicional al inicio del cuerpo (p. ej. rendimiento en el período). */
+  extraContent?: React.ReactNode;
 }
 
 function DataCell({ label, children }: { label: string; children: React.ReactNode }) {
@@ -44,6 +50,9 @@ export function ProductDetailModal({
   onEdit,
   onSell,
   onAdjusted,
+  onViewProduct,
+  onPurchase,
+  extraContent,
 }: ProductDetailModalProps) {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [direction, setDirection] = useState<'in' | 'out'>('in');
@@ -75,8 +84,6 @@ export function ProductDetailModal({
 
   const p = item.product;
   const snap1 = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
-  const snap2 = computeMarginFromPrice(p.cost, p.price2 ?? 0, p.is_taxable, p.tax_rate);
-  const snap3 = computeMarginFromPrice(p.cost, p.price3 ?? 0, p.is_taxable, p.tax_rate);
   const loc = [p.aisle, p.shelf, p.bin].filter(Boolean).join('-');
   const isOut = !p.is_kit && p.stock <= 0;
   const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
@@ -143,6 +150,16 @@ export function ProductDetailModal({
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onViewProduct && (
+              <button type="button" className="btn" onClick={() => onViewProduct(item)}>
+                <Eye size={16} /> Ver producto
+              </button>
+            )}
+            {onPurchase && (
+              <button type="button" className="btn btn-primary" onClick={() => onPurchase(item)}>
+                <Truck size={16} /> Comprar
+              </button>
+            )}
             {canSellThis && (
               <button type="button" className="btn btn-primary" onClick={() => onSell(item)}>
                 <ShoppingCart size={16} /> Vender producto
@@ -165,6 +182,7 @@ export function ProductDetailModal({
         </div>
 
         <div className="flex-1 space-y-5 overflow-y-auto p-5">
+          {extraContent}
           {adjustOpen && canAdjustThis && (
             <form
               onSubmit={handleAdjust}
@@ -267,16 +285,12 @@ export function ProductDetailModal({
                 </div>
               )}
             </DataCell>
-            <DataCell label="Stock mínimo / Reorden">
-              {formatQty(p.min_stock)} / {formatQty(p.reorder_qty)}
-            </DataCell>
+            <DataCell label="Stock mínimo">{formatQty(p.min_stock)}</DataCell>
           </div>
 
-          <div className="grid gap-3 md:grid-cols-3">
+          <div className="grid gap-3 md:grid-cols-2">
             {[
-              { label: 'Precio 1', exTax: p.price, snap: snap1 },
-              { label: 'Precio 2', exTax: p.price2 ?? 0, snap: snap2 },
-              { label: 'Precio 3', exTax: p.price3 ?? 0, snap: snap3 },
+              { label: 'Precio de venta', exTax: p.price, snap: snap1 },
             ].map((pr) => (
               <div
                 key={pr.label}
@@ -288,16 +302,14 @@ export function ProductDetailModal({
                 </div>
                 <div className="mt-1 text-3xl font-bold tabular-nums">{formatMoney(pr.snap.finalPrice)}</div>
                 <div className="text-sm font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  s/IVA: {formatMoney(pr.exTax)}
-                  {canViewCost && pr.exTax > 0 ? ` · Margen ${pr.snap.marginPct}%` : ''}
+                  {canViewCost && pr.exTax > 0 ? `Margen ${pr.snap.marginPct}%` : 'Precio final'}
                 </div>
               </div>
             ))}
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-            {canViewCost && <DataCell label="Costo">{formatMoney(p.cost)}</DataCell>}
-            <DataCell label="IVA">{p.is_taxable ? `${p.tax_rate}%` : 'Exento'}</DataCell>
+            {canViewCost && <DataCell label="Precio de Compra">{formatMoney(p.cost)}</DataCell>}
             <DataCell label="Proveedor habitual">{supplierName ?? '—'}</DataCell>
             <DataCell label="Ubicación">
               {loc ? (

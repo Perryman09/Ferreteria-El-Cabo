@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import * as Switch from '@radix-ui/react-switch';
 import { AnimatePresence, motion } from 'motion/react';
-import { Calendar, FilterX, Search, SlidersHorizontal, Tag, Layers, X } from 'lucide-react';
+import { Calendar, FilterX, SlidersHorizontal, Tag, Layers } from 'lucide-react';
 import type { BrandRow, CashRegisterRow, CategoryRow, ProfileRow } from '@/types/database';
 import { PillTabs } from './PillTabs';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 
 export type DatePreset =
   | 'today'
@@ -41,6 +43,9 @@ interface FilterBarProps {
   sellers: ProfileRow[];
   branchName: string;
   onSearchEnter?: (query: string) => void;
+  /** Sugerencias en tiempo real para el buscador (productos, folios). */
+  searchSuggestions?: AutocompleteSuggestion[];
+  onSelectSuggestion?: (suggestion: AutocompleteSuggestion) => void;
 }
 
 function RadixToggle({
@@ -90,6 +95,8 @@ export function FilterBar({
   sellers,
   branchName,
   onSearchEnter,
+  searchSuggestions = [],
+  onSelectSuggestion,
 }: FilterBarProps) {
   const [expanded, setExpanded] = useState(false);
 
@@ -152,35 +159,21 @@ export function FilterBar({
           </div>
 
           <div className="flex flex-1 flex-wrap items-center justify-end gap-2 min-w-[260px]">
-            <div className="relative w-full max-w-[270px]">
-              <Search
-                size={14}
-                className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-                style={{ color: 'var(--ink-subtle)' }}
-              />
-              <input
-                className="field-input min-h-0 h-8 pr-8 pl-9 text-xs"
-                value={filters.searchQuery}
-                onChange={(e) => onChange({ searchQuery: e.target.value })}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && filters.searchQuery.trim() && onSearchEnter) {
-                    e.preventDefault();
-                    onSearchEnter(filters.searchQuery.trim());
-                  }
-                }}
-                placeholder="Buscar SKU, producto, #folio o 3nStar..."
-              />
-              {filters.searchQuery && (
-                <button
-                  type="button"
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 opacity-60 hover:opacity-100"
-                  onClick={() => onChange({ searchQuery: '' })}
-                  aria-label="Limpiar búsqueda"
-                >
-                  <X size={13} />
-                </button>
-              )}
-            </div>
+            <AutocompleteSearch
+              className="w-full max-w-[320px]"
+              inputClassName="min-h-0 h-9 text-sm"
+              value={filters.searchQuery}
+              onChange={(v) => onChange({ searchQuery: v })}
+              suggestions={searchSuggestions}
+              onSelect={(s) => onSelectSuggestion?.(s)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && filters.searchQuery.trim() && onSearchEnter) {
+                  e.preventDefault();
+                  onSearchEnter(filters.searchQuery.trim());
+                }
+              }}
+              placeholder="Buscar SKU, producto, #folio o 3nStar..."
+            />
 
             <button
               type="button"
@@ -220,7 +213,7 @@ export function FilterBar({
           <label className="inline-flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--ink)' }}>
             <Layers size={15} style={{ color: 'var(--ink-muted)' }} />
             <span>Categoría</span>
-            <select
+            <SearchableSelect
               aria-label="Filtrar por categoría"
               className="field-input min-h-0 h-9 w-auto min-w-[200px] py-1 text-sm font-semibold"
               value={selectedCategoryId}
@@ -232,13 +225,13 @@ export function FilterBar({
                   {cat.name}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </label>
 
           <label className="inline-flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--ink)' }}>
             <Tag size={15} style={{ color: 'var(--ink-muted)' }} />
             <span>Marca</span>
-            <select
+            <SearchableSelect
               aria-label="Filtrar por marca"
               className="field-input min-h-0 h-9 w-auto min-w-[200px] py-1 text-sm font-semibold"
               value={filters.brandId}
@@ -250,7 +243,7 @@ export function FilterBar({
                   {b.name}
                 </option>
               ))}
-            </select>
+            </SearchableSelect>
           </label>
         </div>
 
@@ -279,7 +272,6 @@ export function FilterBar({
                       { value: 'cash', label: 'Efectivo' },
                       { value: 'card', label: 'Tarjeta' },
                       { value: 'transfer', label: 'Transferencia' },
-                      { value: 'credit', label: 'Crédito / Fiado' },
                     ]}
                   />
 

@@ -176,6 +176,21 @@ export type ProductPresentationRow = {
   created_at: string;
 };
 
+/** Equivalencia «código/nombre del proveedor → producto del sistema» usada al importar facturas de compra. */
+export type SupplierProductCodeRow = {
+  id: string;
+  supplier_id: string;
+  product_id: string;
+  /** Clave normalizada: «c:<código>» o «d:<descripción>». Única por proveedor. */
+  match_key: string;
+  supplier_code: string | null;
+  supplier_description: string | null;
+  unit_name: string | null;
+  factor: number;
+  last_cost: number | null;
+  created_at: string;
+  updated_at: string;
+};
 export type ProductAliasRow = { id: string; product_id: string; alias: string; normalized: string; created_at: string };
 export type ProductRelationRow = { product_id: string; related_id: string; relation: RelationType };
 export type ProductKitRow = { id: string; product_id: string; notes: string | null; created_at: string };
@@ -471,6 +486,7 @@ export type Database = {
       products: Table<ProductRow, 'branch_id' | 'name'>;
       product_presentations: Table<ProductPresentationRow, 'product_id' | 'name'>;
       product_aliases: Table<ProductAliasRow, 'product_id' | 'alias'>;
+      supplier_product_codes: Table<SupplierProductCodeRow, 'supplier_id' | 'product_id' | 'match_key'>;
       product_relations: Table<ProductRelationRow, 'product_id' | 'related_id' | 'relation'>;
       product_kits: Table<ProductKitRow, 'product_id'>;
       product_kit_items: Table<ProductKitItemRow, 'kit_id' | 'component_id' | 'quantity'>;

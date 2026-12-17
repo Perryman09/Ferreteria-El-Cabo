@@ -1,19 +1,22 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
+import { logoMain } from '@/assets/logos';
 import {
-  ArrowLeftRight,
+  AlertTriangle,
   Award,
   Building2,
   Calendar,
+  CheckCircle2,
   ChevronDown,
   Contact,
   Cpu,
   FileText,
   FolderTree,
-  Hammer,
   History,
+  Info,
   LayoutDashboard,
+  Lock,
   LockOpen,
   LogOut,
   Menu,
@@ -24,6 +27,7 @@ import {
   RefreshCw,
   RotateCcw,
   Ruler,
+  Settings,
   ShoppingCart,
   Sun,
   Truck,
@@ -33,6 +37,7 @@ import {
   Vault,
   WifiOff,
   X,
+  XCircle,
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { useGlobalBarcodeScanner } from '@/hooks/useGlobalBarcodeScanner';
@@ -42,6 +47,7 @@ import type { AppRole } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { GlobalScannerModal } from './GlobalScannerModal';
 import { HardwareSettingsModal } from './HardwareSettingsModal';
+import { CloseCashModal } from './CloseCashModal';
 import { ManualDrawerModal } from './ManualDrawerModal';
 import { ProductFormModal } from './ProductFormModal';
 import { ReceiptModal } from './ReceiptModal';
@@ -114,12 +120,14 @@ const NAV_ITEMS: NavNode[] = [
     ],
   },
   {
-    kind: 'link',
-    id: 'purchases',
-    to: '/purchases',
+    kind: 'group',
+    id: 'purchases-group',
     label: 'Compras',
     icon: Truck,
-    permission: 'purchases.manage',
+    children: [
+      { to: '/purchases/new', label: 'Nueva Compra', icon: PlusCircle, permission: 'purchases.manage' },
+      { to: '/purchases', label: 'Historial de Compras', icon: History, permission: 'purchases.manage' },
+    ],
   },
   {
     kind: 'group',
@@ -146,6 +154,14 @@ const NAV_ITEMS: NavNode[] = [
     label: 'Gestión de Usuarios',
     icon: UserCog,
     permission: 'users.manage',
+  },
+  {
+    kind: 'link',
+    id: 'settings',
+    to: '/settings',
+    label: 'Configuración',
+    icon: Settings,
+    permission: 'settings.manage',
   },
 ];
 
@@ -199,6 +215,58 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState<string | null>(null);
+  const [closeCashOpen, setCloseCashOpen] = useState(false);
+  const headerRef = useRef<HTMLElement | null>(null);
+  // Posición de desplazamiento de la barra lateral desplegada: se guarda mientras el usuario
+  // navega por ella y se restaura al volver a desplegarla, para que no salte al inicio
+  const railScrollRef = useRef<HTMLDivElement | null>(null);
+  const railScrollTopRef = useRef(0);
+  const saveRailScroll = () => {
+    const el = railScrollRef.current;
+    if (el && el.parentElement?.matches(':hover, :has(:focus-visible)')) {
+      railScrollTopRef.current = el.scrollTop;
+    }
+  };
+  const restoreRailScroll = () => {
+    requestAnimationFrame(() => {
+      const el = railScrollRef.current;
+      if (el) el.scrollTop = railScrollTopRef.current;
+    });
+  };
+
+  // Publica la altura real de la barra superior para paneles fijos (p. ej. cobro del POS)
+  useEffect(() => {
+    const el = headerRef.current;
+    if (!el) return;
+    const apply = () =>
+      document.documentElement.style.setProperty('--app-header-h', `${Math.round(el.getBoundingClientRect().height)}px`);
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [ctx]);
+  // Seguridad: cierra la sesión tras 30 min sin actividad (solo con cuentas reales, no en modo local)
+  const isLocalSession = Boolean(ctx?.isLocalMode);
+  useEffect(() => {
+    if (isLocalSession) return undefined;
+    const IDLE_MS = 30 * 60 * 1000;
+    let timer = window.setTimeout(onIdle, IDLE_MS);
+    function onIdle() {
+      notify('Sesión cerrada por inactividad.', 'warn');
+      void signOut();
+    }
+    const reset = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(onIdle, IDLE_MS);
+    };
+    const events: Array<keyof WindowEventMap> = ['mousedown', 'keydown', 'touchstart', 'scroll'];
+    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
+    return () => {
+      window.clearTimeout(timer);
+      events.forEach((ev) => window.removeEventListener(ev, reset));
+    };
+  }, [isLocalSession, notify, signOut]);
+
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};
     for (const item of NAV_ITEMS) {
@@ -308,13 +376,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   const renderBrandHeader = () => (
     <div className="flex items-center gap-2.5">
-      <div
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg"
-        style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
-      >
-        <Hammer size={16} strokeWidth={2.2} />
-      </div>
-      <div className="min-w-0">
+      <img src={logoMain} alt="Ferretería El Cabo" className="h-10 w-10 shrink-0 rounded-lg object-cover" />
+      <div className="rail-label min-w-0">
         <div className="truncate text-[15px] font-bold leading-tight">{ctx.branch.name}</div>
         <div className="truncate text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
           {selectedRegister ? `${selectedRegister.name} · ${selectedRegister.code}` : 'Sin caja asignada'}
@@ -350,10 +413,10 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
               <span className="relative z-10 flex w-full items-center gap-2.5">
                 <Icon size={17} strokeWidth={active ? 2.3 : 2} />
-                <span className="truncate">{item.label}</span>
+                <span className="rail-label truncate">{item.label}</span>
                 {item.to === '/pos' && cartLines.length > 0 && (
                   <span
-                    className="ml-auto rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums"
+                    className="rail-label ml-auto rounded-full px-1.5 py-0.5 text-xs font-bold tabular-nums"
                     style={{
                       backgroundColor: active ? 'rgba(128,128,128,0.28)' : 'var(--surface-muted)',
                       color: active ? 'var(--accent-ink)' : 'var(--ink)',
@@ -387,18 +450,18 @@ export function AppShell({ children }: { children: ReactNode }) {
               }}
             >
               <GroupIcon size={17} strokeWidth={hasActiveChild ? 2.3 : 2} />
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+              <span className="rail-label min-w-0 flex-1 truncate">{item.label}</span>
               <ChevronDown
                 size={16}
                 strokeWidth={2.2}
-                className={`shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
+                className={`rail-label shrink-0 transition-transform duration-200 ${isOpen ? 'rotate-180' : ''}`}
                 style={{ color: 'var(--ink-muted)' }}
               />
             </button>
 
             {isOpen && (
               <div
-                className="ml-4 space-y-0.5 border-l-2 pl-2.5"
+                className="rail-collapsible ml-4 space-y-0.5 border-l-2 pl-2.5"
                 style={{ borderColor: 'var(--border-strong)' }}
               >
                 {item.children.map((child) => {
@@ -430,7 +493,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   );
 
   const renderSidebarFooter = () => (
-    <div className="space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
+    <div className="rail-collapsible space-y-2.5 border-t pt-3 text-xs" style={{ borderColor: 'var(--divider)' }}>
       {ctx.registers.length > 1 && (
         <div>
           <label className="mb-1 block text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
@@ -562,12 +625,21 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <div className="flex flex-1">
         {/* Barra lateral fija fuera del Modo Foco del POS (RF-02) */}
+        {/* Riel de solo iconos fijo: se despliega al pasar el mouse y no se desplaza con el contenido */}
+        {!isPosFocus && (
+          <div className="sidebar-rail-spacer hidden shrink-0 lg:block" aria-hidden="true" />
+        )}
         {!isPosFocus && (
           <aside
-            className="sticky top-0 hidden h-screen w-64 shrink-0 flex-col justify-between overflow-y-auto border-r p-3.5 lg:flex"
+            className="sidebar-rail fixed top-0 left-0 z-40 hidden h-screen flex-col justify-between border-r p-3.5 lg:flex"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
+            onMouseEnter={restoreRailScroll}
           >
-            <div className="space-y-3.5">
+            <div
+              ref={railScrollRef}
+              onScroll={saveRailScroll}
+              className="sidebar-rail-scroll min-h-0 flex-1 space-y-3.5"
+            >
               <div className="px-1 pt-0.5">{renderBrandHeader()}</div>
               {renderNavLinks('sidebar-fixed')}
             </div>
@@ -578,10 +650,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Barra superior global visible en todo el sistema */}
           <header
-            className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 border-b px-4 py-2.5"
+            ref={headerRef}
+            className={`sticky top-0 z-30 flex items-center justify-between gap-3 border-b px-4 py-2.5 ${
+              isPosFocus ? 'flex-nowrap' : 'flex-wrap'
+            }`}
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
           >
-            <div className="flex min-w-0 items-center gap-2.5">
+            <div className={`flex min-w-0 items-center gap-2.5 ${isPosFocus ? 'flex-1 overflow-hidden' : ''}`}>
               <button
                 type="button"
                 className={`btn min-h-0 px-2.5 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
@@ -590,24 +665,19 @@ export function AppShell({ children }: { children: ReactNode }) {
               >
                 <Menu size={16} />
                 <span>Menú</span>
-                <span className="kbd-hint hidden sm:inline-flex">Alt+M</span>
+                <span className={`kbd-hint hidden ${isPosFocus ? '' : 'sm:inline-flex'}`}>Alt+M</span>
               </button>
 
               <div className={`hidden items-center gap-2 sm:flex ${isPosFocus ? '' : 'lg:hidden'}`}>
-                <div
-                  className="flex h-7 w-7 items-center justify-center rounded-md"
-                  style={{ backgroundColor: 'var(--accent)', color: 'var(--accent-ink)' }}
-                >
-                  <Hammer size={13} strokeWidth={2.3} />
-                </div>
+                <img src={logoMain} alt="Ferretería El Cabo" className="h-8 w-8 rounded-md object-cover" />
                 <span className="truncate text-sm font-bold">{ctx.branch.name}</span>
               </div>
 
               <div
-                className="flex items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-semibold sm:text-[13px]"
+                className="flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-1 text-xs font-semibold sm:text-[13px]"
                 style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--ink)' }}
               >
-                <Calendar size={15} style={{ color: 'var(--ink-muted)' }} />
+                <Calendar size={15} className="shrink-0" style={{ color: 'var(--ink-muted)' }} />
                 <span className="truncate">{todayLabel}</span>
               </div>
 
@@ -632,8 +702,25 @@ export function AppShell({ children }: { children: ReactNode }) {
               )}
             </div>
 
-            <div className="flex items-center gap-2">
-              {hasPermission('pos.sell') && (
+            <div className="flex shrink-0 items-center gap-2">
+              {selectedRegister && hasPermission('cash.session') && (
+                <button
+                  type="button"
+                  className="btn min-h-0 px-3.5 py-2 text-[13px] font-bold"
+                  style={
+                    activeSession
+                      ? { backgroundColor: 'var(--danger-bg)', borderColor: 'var(--danger-border)', color: 'var(--danger-ink)' }
+                      : { backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }
+                  }
+                  onClick={() => (activeSession ? setCloseCashOpen(true) : requestNavigate('/cash'))}
+                  title={activeSession ? 'Revisar resumen y confirmar cierre de caja' : 'Ir a Control de Caja para abrir turno'}
+                >
+                  {activeSession ? <Lock size={16} strokeWidth={2.3} /> : <LockOpen size={16} strokeWidth={2.3} />}
+                  <span>{activeSession ? 'Cerrar Caja' : 'Abrir Caja'}</span>
+                </button>
+              )}
+
+              {hasPermission('pos.sell') && !isPosFocus && (
                 <button
                   type="button"
                   className="btn btn-charge min-h-0 px-3.5 py-2 text-[13px]"
@@ -691,11 +778,13 @@ export function AppShell({ children }: { children: ReactNode }) {
               {isPosFocus && (
                 <button
                   type="button"
-                  className="btn min-h-0 px-2.5 py-1.5 text-xs"
+                  className="btn min-h-0 px-3.5 py-2 text-[13px] font-bold"
+                  style={{ backgroundColor: '#dc2626', borderColor: '#dc2626', color: '#ffffff' }}
                   onClick={() => requestNavigate('/dashboard')}
+                  title="Salir del Punto de Venta"
                 >
-                  <ArrowLeftRight size={14} />
-                  <span>Dashboard</span>
+                  <LogOut size={15} strokeWidth={2.3} />
+                  <span>Salir</span>
                 </button>
               )}
             </div>
@@ -826,57 +915,71 @@ export function AppShell({ children }: { children: ReactNode }) {
         />
       )}
 
+      <CloseCashModal open={closeCashOpen} onClose={() => setCloseCashOpen(false)} />
+
       <HardwareSettingsModal open={hardwareModalOpen} onClose={() => setHardwareModalOpen(false)} />
 
       <ReceiptModal doc={activeReceipt} autoPrint={receiptAutoPrint} onClose={closeReceipt} />
 
-      {notices.length > 0 && (
-        <div className="fixed right-4 bottom-4 z-50 flex max-w-sm flex-col gap-2" role="status" aria-live="polite">
-          {notices.map((n) => (
-            <div
-              key={n.id}
-              className="flex items-start justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium"
-              style={{
-                boxShadow: 'var(--shadow-sm)',
-                backgroundColor:
-                  n.tone === 'danger'
-                    ? 'var(--danger-bg)'
-                    : n.tone === 'warn'
-                      ? 'var(--warn-bg)'
-                      : n.tone === 'ok'
-                        ? 'var(--ok-bg)'
-                        : 'var(--surface)',
-                color:
-                  n.tone === 'danger'
-                    ? 'var(--danger-ink)'
-                    : n.tone === 'warn'
-                      ? 'var(--warn-ink)'
-                      : n.tone === 'ok'
-                        ? 'var(--ok-ink)'
-                        : 'var(--ink)',
-                borderColor:
-                  n.tone === 'danger'
-                    ? 'var(--danger-border)'
-                    : n.tone === 'warn'
-                      ? 'var(--warn-border)'
-                      : n.tone === 'ok'
-                        ? 'var(--ok-border)'
-                        : 'var(--divider)',
-              }}
-            >
-              <span>{n.text}</span>
-              <button
-                type="button"
-                className="opacity-70 hover:opacity-100"
-                onClick={() => dismissNotice(n.id)}
-                aria-label="Descartar aviso"
+      {/* Avisos del sistema: más visibles, con ícono, barra de tiempo y sonido según el tipo */}
+      <div className="no-print fixed right-4 bottom-4 z-[70] flex w-[min(26rem,calc(100vw-2rem))] flex-col gap-2.5" role="status" aria-live="polite">
+        <AnimatePresence initial={false}>
+          {notices.map((n) => {
+            const tone = n.tone === 'info' ? null : n.tone;
+            const Icon = n.tone === 'danger' ? XCircle : n.tone === 'warn' ? AlertTriangle : n.tone === 'ok' ? CheckCircle2 : Info;
+            const title = n.tone === 'danger' ? 'Error' : n.tone === 'warn' ? 'Atención' : n.tone === 'ok' ? 'Hecho' : 'Aviso';
+            const duration = n.tone === 'danger' ? 9 : n.tone === 'warn' ? 7 : 5.5;
+            return (
+              <motion.div
+                key={n.id}
+                layout
+                initial={{ opacity: 0, x: 60, scale: 0.95 }}
+                animate={{ opacity: 1, x: 0, scale: 1 }}
+                exit={{ opacity: 0, x: 60, scale: 0.95 }}
+                transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                className="relative overflow-hidden rounded-2xl border-2 pl-4 pr-3 py-3"
+                style={{
+                  boxShadow: '0 12px 32px rgba(0,0,0,0.22)',
+                  backgroundColor: tone ? `var(--${tone}-bg)` : 'var(--surface)',
+                  color: tone ? `var(--${tone}-ink)` : 'var(--ink)',
+                  borderColor: tone ? `var(--${tone}-border)` : 'var(--border-strong)',
+                }}
               >
-                <X size={13} />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+                <span
+                  className="absolute inset-y-0 left-0 w-1.5"
+                  style={{ backgroundColor: tone ? `var(--${tone}-ink)` : 'var(--ink-muted)' }}
+                  aria-hidden="true"
+                />
+                <div className="flex items-start gap-3">
+                  <Icon size={24} className="mt-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-sm font-extrabold uppercase tracking-wide">{title}</div>
+                    <div className="text-[15px] font-semibold leading-snug" style={{ color: 'var(--ink)' }}>
+                      {n.text}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="rounded-lg p-1 opacity-70 hover:opacity-100"
+                    onClick={() => dismissNotice(n.id)}
+                    aria-label="Descartar aviso"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+                <motion.span
+                  className="absolute bottom-0 left-0 h-1"
+                  style={{ backgroundColor: tone ? `var(--${tone}-ink)` : 'var(--ink-muted)', opacity: 0.5 }}
+                  initial={{ width: '100%' }}
+                  animate={{ width: '0%' }}
+                  transition={{ duration, ease: 'linear' }}
+                  aria-hidden="true"
+                />
+              </motion.div>
+            );
+          })}
+        </AnimatePresence>
+      </div>
     </div>
   );
 }

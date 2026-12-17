@@ -33,6 +33,7 @@ import {
 } from '@/services/posBackend';
 import type { AppRole, ProfileRow } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
 
 type SettingsTab = 'users' | 'roles' | 'branch' | 'cash';
 type UserStatusFilter = 'all' | 'active' | 'inactive';
@@ -69,7 +70,6 @@ const PERMISSION_MATRIX: ReadonlyArray<{ key: PermissionKey; label: string }> = 
   { key: 'inventory.count', label: 'Ejecutar conteos físicos de bodega' },
   { key: 'purchases.manage', label: 'Registrar compras y gestionar proveedores' },
   { key: 'customers.manage', label: 'Gestionar clientes y recibir abonos' },
-  { key: 'customers.credit', label: 'Autorizar límites y días de crédito' },
   { key: 'quotes.manage', label: 'Emitir y convertir cotizaciones / proformas' },
   { key: 'reports.view', label: 'Ver reportes financieros y utilidad real' },
   { key: 'audit.view', label: 'Consultar bitácora de auditoría' },
@@ -564,24 +564,17 @@ export function SettingsPage() {
                             </span>
                           </td>
                           <td className="text-right">
-                            <div className="inline-flex gap-1.5">
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-3 py-1.5 text-xs"
-                                onClick={() => openEditUserModal(pr)}
-                              >
-                                <Edit3 size={14} /> Editar
-                              </button>
-                              <button
-                                type="button"
-                                className={`btn min-h-0 px-3 py-1.5 text-xs ${pr.active ? 'btn-danger' : ''}`}
-                                onClick={() => void handleQuickToggleActive(pr)}
-                                title={pr.active ? 'Desactivar acceso del usuario' : 'Activar acceso del usuario'}
-                              >
-                                <Power size={14} />
-                                {pr.active ? 'Desactivar' : 'Activar'}
-                              </button>
-                            </div>
+                            <ActionsMenu
+                              items={[
+                                { label: 'Editar', icon: <Edit3 size={15} />, onClick: () => openEditUserModal(pr) },
+                                {
+                                  label: pr.active ? 'Desactivar' : 'Activar',
+                                  icon: <Power size={15} />,
+                                  onClick: () => void handleQuickToggleActive(pr),
+                                  danger: pr.active,
+                                },
+                              ]}
+                            />
                           </td>
                         </tr>
                       );
@@ -695,7 +688,11 @@ export function SettingsPage() {
                 <input
                   className="field-input text-sm"
                   value={branchForm.phone}
-                  onChange={(e) => setBranchForm({ ...branchForm, phone: e.target.value })}
+                  inputMode="numeric"
+                  maxLength={8}
+                  pattern="\d{8}"
+                  title="Número de teléfono de 8 dígitos"
+                  onChange={(e) => setBranchForm({ ...branchForm, phone: e.target.value.replace(/\D/g, '').slice(0, 8) })}
                 />
               </div>
               <div className="sm:col-span-2">
@@ -707,7 +704,7 @@ export function SettingsPage() {
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-bold">Tasa de IVA predeterminada (%)</label>
+                <label className="mb-1 block text-xs font-bold">Tasa de IVA en compras (%)</label>
                 <input
                   type="number"
                   min={0}

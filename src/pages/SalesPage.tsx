@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { motion } from 'motion/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Calendar,
+  Check,
   Eye,
   FileCheck2,
   Filter,
@@ -17,7 +19,9 @@ import {
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
-import { DetailDrawer, type DrawerSelection } from '@/components/dashboard/DetailDrawer';
+import { SaleDetailModal } from '@/components/SaleDetailModal';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
+import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { useApp } from '@/context/AppContext';
 import { breakdownTotal, planChange } from '@/lib/coinChange';
@@ -69,17 +73,39 @@ export function SalesPage() {
     drawer,
     selectedRegister,
     hasPermission,
-    addProductToCart,
     openReceipt,
     refreshCatalog,
     refreshCustomers,
     refreshSession,
     notify,
+    searchIndex,
   } = useApp();
+  const qtyAllowsDecimal = (id: string | null | undefined) => {
+    const it = id ? searchIndex.getById(id) : null;
+    return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
+  };
 
   const location = useLocation();
   const navigate = useNavigate();
   const isReturnsView = location.pathname === '/sales/returns';
+
+  // «Ventas asociadas» desde Productos: filtra por producto y señala la tabla con una animación
+  const [productFilter, setProductFilter] = useState<{ id: string; name: string } | null>(() => {
+    const st = location.state as { productId?: string; productName?: string } | null;
+    return st?.productId ? { id: st.productId, name: st.productName ?? 'Producto' } : null;
+  });
+  const [flashKey] = useState(() => (productFilter ? 1 : 0));
+  const tableAnchorRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const st = window.history.state as { usr?: { productId?: string; productName?: string } } | null;
+    if (st?.usr?.productId) {
+      // Limpia el estado del historial para que al recargar no se repita el filtro
+      window.history.replaceState({ ...st, usr: null }, '');
+    }
+  }, []);
+  useEffect(() => {
+    if (flashKey > 0) tableAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [flashKey]);
 
   const [bundle, setBundle] = useState<SalesHistoryBundle>({
     sales: [],
@@ -109,7 +135,7 @@ export function SalesPage() {
   const [salePickerOpen, setSalePickerOpen] = useState(false);
   const [salePickerQuery, setSalePickerQuery] = useState('');
 
-  const [drawerSelection, setDrawerSelection] = useState<DrawerSelection>(null);
+  const [saleDetail, setSaleDetail] = useState<SaleDocument | null>(null);
 
   // Modal de ejecución de devolución
   const [returnDoc, setReturnDoc] = useState<SaleDocument | null>(null);
@@ -168,6 +194,7 @@ export function SalesPage() {
   const filteredSales = useMemo(() => {
     const q = searchQuery.trim().toLowerCase().replace(/^#/, '');
     return bundle.sales.filter((s) => {
+      if (productFilter && !(itemsBySaleId.get(s.id) ?? []).some((it) => it.product_id === productFilter.id)) return false;
       const localDate = toLocalDateStr(s.created_at);
       if (dateFrom && localDate < dateFrom) return false;
       if (dateTo && localDate > dateTo) return false;
@@ -204,7 +231,23 @@ export function SalesPage() {
 
       return (s.notes ?? '').toLowerCase().includes(q);
     });
-  }, [bundle.sales, searchQuery, dateFrom, dateTo, statusFilter, paymentFilter, paymentsBySaleId, customerMap, itemsBySaleId]);
+  }, [bundle.sales, searchQuery, dateFrom, dateTo, statusFilter, paymentFilter, paymentsBySaleId, customerMap, itemsBySaleId, productFilter]);
+
+  // Sugerencias del buscador del historial: ventas que coinciden (clic = ver detalle)
+  const salesSuggestions = useMemo<AutocompleteSuggestion[]>(() => {
+    if (!searchQuery.trim()) return [];
+    return filteredSales.slice(0, 8).map((s) => {
+      const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
+      const items = itemsBySaleId.get(s.id) ?? [];
+      return {
+        key: s.id,
+        label: `Factura #${String(s.folio).padStart(6, '0')} · ${cust?.name ?? 'Consumidor final'}`,
+        sublabel: `${new Date(s.created_at).toLocaleString('es-NI')} · ${items.map((i) => i.description).join(', ')}`,
+        meta: formatMoney(s.total),
+        icon: <Receipt size={15} />,
+      };
+    });
+  }, [searchQuery, filteredSales, customerMap, itemsBySaleId]);
 
   // Construcción unificada de registros de devolución
   const unifiedReturns = useMemo(() => {
@@ -397,7 +440,7 @@ export function SalesPage() {
   const handlePreviewDrawer = async (saleId: string) => {
     try {
       const doc = await fetchSaleDocument(saleId);
-      setDrawerSelection({ kind: 'sale', doc });
+      setSaleDetail(doc);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'danger');
     }
@@ -647,19 +690,6 @@ export function SalesPage() {
 
           <BentoCard className="flex flex-col justify-between p-4">
             <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-              <span>Saldo al crédito pendiente</span>
-              <Wallet size={16} />
-            </div>
-            <div className="mt-2 text-2xl font-bold tracking-tight">
-              <AnimatedCounter value={kpiStats.creditPending} format="currency" />
-            </div>
-            <div className="mt-2 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-              Cuentas por cobrar vinculadas
-            </div>
-          </BentoCard>
-
-          <BentoCard className="flex flex-col justify-between p-4">
-            <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
               <span>Devoluciones / Anulaciones</span>
               <RotateCcw size={16} />
             </div>
@@ -778,19 +808,14 @@ export function SalesPage() {
           <div className="grid gap-3 md:grid-cols-12">
             <div className="md:col-span-4">
               <label className="mb-1 block text-xs font-bold">Buscar factura, cliente o producto</label>
-              <div className="relative">
-                <Search
-                  size={16}
-                  className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2"
-                  style={{ color: 'var(--ink-subtle)' }}
-                />
-                <input
-                  className="field-input pl-9 text-sm"
-                  placeholder="N° factura (#000123), nombre de cliente o artículo..."
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                />
-              </div>
+              <AutocompleteSearch
+                inputClassName="text-sm"
+                placeholder="N° factura (#000123), nombre de cliente o artículo..."
+                value={searchQuery}
+                onChange={setSearchQuery}
+                suggestions={salesSuggestions}
+                onSelect={(sug) => void handlePreviewDrawer(sug.key)}
+              />
             </div>
 
             <div className="md:col-span-2">
@@ -825,7 +850,6 @@ export function SalesPage() {
                 <option value="partially_returned">Devuelta parcial</option>
                 <option value="returned">Devuelta total</option>
                 <option value="voided">Anulada</option>
-                <option value="credit">Con saldo crédito</option>
               </select>
             </div>
 
@@ -840,7 +864,6 @@ export function SalesPage() {
                 <option value="cash">Efectivo</option>
                 <option value="transfer">Transferencia</option>
                 <option value="card">Tarjeta</option>
-                <option value="credit">Crédito</option>
                 <option value="store_credit">Nota de crédito</option>
               </select>
             </div>
@@ -969,23 +992,12 @@ export function SalesPage() {
                       </td>
                       <td className="text-right font-bold tabular-nums">{formatMoney(r.amount)}</td>
                       <td className="text-right">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => void handlePreviewDrawer(r.sale_id)}
-                            title="Ver factura original"
-                          >
-                            <Eye size={14} /> Ver venta
-                          </button>
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => void handleReprint(r.sale_id)}
-                          >
-                            <Printer size={14} /> Copia 80 mm
-                          </button>
-                        </div>
+                        <ActionsMenu
+                          items={[
+                            { label: 'Ver venta', icon: <Eye size={15} />, onClick: () => void handlePreviewDrawer(r.sale_id) },
+                            { label: 'Copia 80 mm', icon: <Printer size={15} />, onClick: () => void handleReprint(r.sale_id) },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -994,6 +1006,17 @@ export function SalesPage() {
             </div>
           </BentoCard>
         )
+      ) : productFilter && filteredSales.length === 0 ? (
+        <BentoCard largeRadius className="p-8 text-center text-sm font-medium">
+          <span style={{ color: 'var(--ink-muted)' }}>
+            «{productFilter.name}» todavía no tiene ventas registradas con los filtros actuales.
+          </span>
+          <div className="mt-3">
+            <button type="button" className="btn text-sm" onClick={() => setProductFilter(null)}>
+              <X size={14} /> Quitar filtro de producto
+            </button>
+          </div>
+        </BentoCard>
       ) : filteredSales.length === 0 ? (
         <BentoCard largeRadius className="p-8 text-center text-sm font-medium">
           <span style={{ color: 'var(--ink-muted)' }}>
@@ -1001,6 +1024,26 @@ export function SalesPage() {
           </span>
         </BentoCard>
       ) : (
+        <div
+          key={`flash-${flashKey}`}
+          className={`space-y-2 rounded-[1.6rem] ${flashKey > 0 ? 'flash-highlight' : ''}`}
+          ref={tableAnchorRef}
+        >
+        {productFilter && (
+          <motion.div
+            initial={{ opacity: 0, y: -8 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 px-4 py-3"
+            style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-ink)' }}
+          >
+            <span className="text-sm font-bold">
+              Ventas asociadas a: <span style={{ color: 'var(--ink)' }}>{productFilter.name}</span> · {filteredSales.length} factura(s)
+            </span>
+            <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs" onClick={() => setProductFilter(null)}>
+              <X size={14} /> Quitar filtro
+            </button>
+          </motion.div>
+        )}
         <BentoCard largeRadius className="overflow-hidden">
           <div className="overflow-x-auto">
             <table className="data-table">
@@ -1013,7 +1056,6 @@ export function SalesPage() {
                   <th>Pago</th>
                   <th>Estado</th>
                   <th className="text-right">Total</th>
-                  <th className="text-right">Saldo crédito</th>
                   <th className="text-right">Acciones</th>
                 </tr>
               </thead>
@@ -1025,8 +1067,10 @@ export function SalesPage() {
                   const sItems = itemsBySaleId.get(s.id) ?? [];
                   const sPayments = paymentsBySaleId.get(s.id) ?? [];
                   const methodsUsed = [...new Set(sPayments.map((p) => p.method))];
-                  const itemsPreview =
-                    sItems.length === 0
+                  const focusItem = productFilter ? sItems.find((it) => it.product_id === productFilter.id) : undefined;
+                  const itemsPreview = focusItem
+                    ? `${formatQty(focusItem.quantity)}× ${focusItem.description}${sItems.length > 1 ? ` (+${sItems.length - 1} más)` : ''}`
+                    : sItems.length === 0
                       ? '-'
                       : sItems.length === 1
                         ? `${formatQty(sItems[0].quantity)}× ${sItems[0].description}`
@@ -1094,39 +1138,19 @@ export function SalesPage() {
                         </span>
                       </td>
                       <td className="text-right font-bold tabular-nums">{formatMoney(s.total)}</td>
-                      <td
-                        className="text-right font-semibold tabular-nums"
-                        style={{ color: s.balance_due > 0 ? 'var(--warn-ink)' : 'var(--ink-muted)' }}
-                      >
-                        {s.balance_due > 0 ? formatMoney(s.balance_due) : '-'}
-                      </td>
                       <td className="text-right">
-                        <div className="inline-flex gap-1.5">
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => void handlePreviewDrawer(s.id)}
-                            title="Vista previa del ticket"
-                          >
-                            <Eye size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => void handleReprint(s.id)}
-                          >
-                            <Printer size={14} /> Copia 80 mm
-                          </button>
-                          {hasPermission('sales.return') && s.status !== 'returned' && s.status !== 'voided' && (
-                            <button
-                              type="button"
-                              className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                              onClick={() => void handleOpenReturn(s.id)}
-                            >
-                              <RotateCcw size={14} /> Devolución
-                            </button>
-                          )}
-                        </div>
+                        <ActionsMenu
+                          items={[
+                            { label: 'Ver', icon: <Eye size={15} />, onClick: () => void handlePreviewDrawer(s.id) },
+                            { label: 'Copia 80 mm', icon: <Printer size={15} />, onClick: () => void handleReprint(s.id) },
+                            {
+                              label: 'Devolución',
+                              icon: <RotateCcw size={15} />,
+                              onClick: () => void handleOpenReturn(s.id),
+                              hidden: !hasPermission('sales.return') || s.status === 'returned' || s.status === 'voided',
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   );
@@ -1135,6 +1159,7 @@ export function SalesPage() {
             </table>
           </div>
         </BentoCard>
+        </div>
       )}
 
       {/* Modal selector de venta para iniciar devolución desde la vista de Devoluciones */}
@@ -1248,10 +1273,35 @@ export function SalesPage() {
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm">
               {hasPermission('sales.void') && (
-                <label className="flex cursor-pointer items-center gap-2 font-semibold">
-                  <input type="checkbox" checked={isVoid} onChange={(e) => setIsVoid(e.target.checked)} />
-                  Anular comprobante completo (devuelve todos los artículos pendientes)
-                </label>
+                <button
+                  type="button"
+                  role="checkbox"
+                  aria-checked={isVoid}
+                  onClick={() => setIsVoid((v) => !v)}
+                  className="flex w-full items-center gap-3 rounded-xl border-2 px-4 py-3 text-left transition-colors"
+                  style={{
+                    borderColor: isVoid ? 'var(--danger-ink)' : 'var(--border-strong)',
+                    backgroundColor: isVoid ? 'var(--danger-bg)' : 'var(--surface)',
+                    color: isVoid ? 'var(--danger-ink)' : 'var(--ink)',
+                  }}
+                >
+                  <span
+                    className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border-2"
+                    style={{
+                      borderColor: isVoid ? 'var(--danger-ink)' : 'var(--border-strong)',
+                      backgroundColor: isVoid ? 'var(--danger-ink)' : 'transparent',
+                      color: '#ffffff',
+                    }}
+                  >
+                    {isVoid && <Check size={16} strokeWidth={3} />}
+                  </span>
+                  <span>
+                    <span className="block text-sm font-extrabold">Anular comprobante completo</span>
+                    <span className="block text-xs font-medium" style={{ color: isVoid ? 'var(--danger-ink)' : 'var(--ink-muted)' }}>
+                      {isVoid ? 'Marcado: se devolverán todos los artículos pendientes' : 'Desmarcado: devolución parcial por artículo'}
+                    </span>
+                  </span>
+                </button>
               )}
 
               {!isVoid && (
@@ -1276,7 +1326,7 @@ export function SalesPage() {
                                 type="number"
                                 min={0}
                                 max={available}
-                                step="0.001"
+                                step={qtyAllowsDecimal(it.product_id) ? '0.001' : '1'}
                                 disabled={available <= 0}
                                 className="h-9 w-28 rounded-lg border px-2.5 text-right text-sm font-bold tabular-nums"
                                 style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
@@ -1359,31 +1409,21 @@ export function SalesPage() {
         </div>
       )}
 
-      <DetailDrawer
-        selection={drawerSelection}
-        onClose={() => setDrawerSelection(null)}
-        onReprintSale={(doc) => {
+      <SaleDetailModal
+        doc={saleDetail}
+        onClose={() => setSaleDetail(null)}
+        onReprint={(doc) => {
           void logClientAuditEvent('sales.reprint', 'sales', doc.sale.id, { folio: doc.sale.folio }, selectedRegister?.id);
           openReceipt({ ...doc, isReprint: true }, false);
         }}
-        onSellProduct={(productId) => {
-          if (addProductToCart(productId, null, 1)) {
-            setDrawerSelection(null);
-            navigate('/pos');
-          }
-        }}
-        onGoToPurchases={() => {
-          setDrawerSelection(null);
-          navigate('/purchases');
-        }}
-        onGoToCustomers={() => {
-          setDrawerSelection(null);
-          navigate('/customers');
-        }}
-        onOpenCustomerFromSale={() => {
-          setDrawerSelection(null);
-          navigate('/customers');
-        }}
+        onReturn={
+          hasPermission('sales.return')
+            ? (doc) => {
+                setSaleDetail(null);
+                void handleOpenReturn(doc.sale.id);
+              }
+            : undefined
+        }
       />
     </BentoGrid>
   );

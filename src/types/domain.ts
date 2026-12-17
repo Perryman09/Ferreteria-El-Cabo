@@ -33,6 +33,7 @@ import type {
   SaleRow,
   SubcategoryRow,
   SupplierRow,
+  SupplierProductCodeRow,
   UnitRow,
 } from './database';
 import type { Breakdown, LowCoinAlert } from '@/lib/coinChange';
@@ -198,6 +199,7 @@ export interface LocalStoreState {
   creditPayments: CustomerCreditPaymentRow[];
   purchases: PurchaseRow[];
   purchaseItems: PurchaseItemRow[];
+  supplierCodes?: SupplierProductCodeRow[];
   kardex: KardexMovementRow[];
   quotes: QuoteRow[];
   quoteItems: QuoteItemRow[];

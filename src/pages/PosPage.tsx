@@ -4,6 +4,7 @@ import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Award,
+  Boxes,
   Calculator,
   CheckCircle2,
   ChevronDown,
@@ -15,7 +16,6 @@ import {
   FolderTree,
   LayoutGrid,
   Lock,
-  LogOut,
   MapPin,
   Minus,
   PauseCircle,
@@ -52,6 +52,7 @@ import {
 } from '@/services/posBackend';
 import type { CustomerRow, PaymentMethod } from '@/types/database';
 import type { PosSalePayload } from '@/types/domain';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 
 interface PaymentDraft {
   id: string;
@@ -86,7 +87,6 @@ const PAYMENT_TAB_OPTIONS: ReadonlyArray<{ value: PaymentMethod; label: string }
   { value: 'cash', label: 'Efectivo' },
   { value: 'transfer', label: 'Transf.' },
   { value: 'card', label: 'Tarjeta' },
-  { value: 'credit', label: 'Crédito' },
   { value: 'store_credit', label: 'Nota cr.' },
 ];
 
@@ -189,8 +189,7 @@ export function PosPage() {
     cartQuoteId,
     cartNotes,
     setCartNotes,
-    globalDiscountPct,
-    setGlobalDiscountPct,
+    applyGlobalDiscountAmount,
     addProductToCart,
     updateCartLine,
     removeCartLine,
@@ -214,6 +213,14 @@ export function PosPage() {
   const cashInputRef = useRef<HTMLInputElement | null>(null);
 
   const [query, setQuery] = useState('');
+  // Descuento global en córdobas (se aplica al salir del campo o con Enter)
+  const [globalDiscountDraft, setGlobalDiscountDraft] = useState('');
+  const cartDiscountTotal = round2(cartLines.reduce((acc, l) => acc + (l.discountAmount || 0), 0));
+  const commitGlobalDiscount = () => {
+    if (globalDiscountDraft.trim() === '') return;
+    applyGlobalDiscountAmount(Number(globalDiscountDraft) || 0);
+    setGlobalDiscountDraft('');
+  };
   const [leftView, setLeftView] = useState<'cart' | 'catalog'>('cart');
   const [selectedCategoryId, setSelectedCategoryId] = useState<string>('all');
   const [quickCreateOpen, setQuickCreateOpen] = useState(false);
@@ -439,9 +446,14 @@ export function PosPage() {
       return;
     }
 
-    const creditUsed = activePayments.some((p) => p.method === 'credit' || p.method === 'store_credit');
-    if (creditUsed && !selectedCustomer) {
-      notify('Seleccione o agregue un cliente para cobrar al crédito o usar nota de crédito.', 'warn');
+    if (activePayments.some((p) => p.method === 'credit')) {
+      notify('Las ventas al crédito están deshabilitadas. Elija otro método de pago.', 'warn');
+      return;
+    }
+
+    const storeCreditUsed = activePayments.some((p) => p.method === 'store_credit');
+    if (storeCreditUsed && !selectedCustomer) {
+      notify('Seleccione o agregue un cliente para usar nota de crédito.', 'warn');
       return;
     }
 
@@ -703,6 +715,39 @@ export function PosPage() {
     setCalcDisplay((prev) => (prev.length <= 1 ? '0' : prev.slice(0, -1)));
   };
 
+  // Teclado físico en la calculadora: 0-9 . , + - * / Enter(=) Backspace Escape(C / cerrar)
+  const calcKeyRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  calcKeyRef.current = (e: KeyboardEvent) => {
+    if (e.ctrlKey || e.altKey || e.metaKey) return;
+    const k = e.key;
+    let handled = true;
+    if (/^[0-9]$/.test(k)) calcInputDigit(k);
+    else if (k === '.' || k === ',' || k === 'Decimal') calcInputDigit('.');
+    else if (k === '+') calcChooseOp('+');
+    else if (k === '-') calcChooseOp('-');
+    else if (k === '*' || k === 'x' || k === 'X') calcChooseOp('×');
+    else if (k === '/') calcChooseOp('÷');
+    else if (k === 'Enter' || k === '=') calcEquals();
+    else if (k === 'Backspace') calcBackspace();
+    else if (k === 'Delete') calcClear();
+    else if (k === 'Escape') {
+      const isClear = calcDisplay === '0' && calcPrev === null && calcOp === null;
+      if (isClear) setCalcOpen(false);
+      else calcClear();
+    } else handled = false;
+    if (handled) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  };
+
+  useEffect(() => {
+    if (!calcOpen) return;
+    const onKey = (e: KeyboardEvent) => calcKeyRef.current(e);
+    window.addEventListener('keydown', onKey, { capture: true });
+    return () => window.removeEventListener('keydown', onKey, { capture: true });
+  }, [calcOpen]);
+
   const handleSaveAsQuote = async () => {
     if (!ctx || cartLines.length === 0) return;
     setQuoteSaving(true);
@@ -767,7 +812,6 @@ export function PosPage() {
   const canQuickCreate = hasPermission('pos.create_product') || hasPermission('catalog.edit');
   const canEditPrice = hasPermission('pos.edit_price');
   const canManageCustomers = hasPermission('customers.manage') || hasPermission('pos.sell');
-  const canAssignCredit = hasPermission('customers.credit');
 
   const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key !== 'Enter') return;
@@ -1056,9 +1100,9 @@ export function PosPage() {
   );
 
   return (
-    <BentoGrid className="flex min-h-[calc(100vh-49px)] w-full flex-col overflow-x-hidden lg:flex-row">
+    <BentoGrid className="pos-layout flex min-h-[calc(100vh-49px)] w-full flex-col overflow-x-clip lg:flex-row">
       {/* Área izquierda ~65%: herramientas superiores, buscador, catálogo táctil y carrito */}
-      <section className="flex min-w-0 flex-col gap-3 p-3.5 lg:w-[65%] lg:basis-[65%] lg:p-4">
+      <section className="pos-work-area flex min-w-0 flex-col gap-3 p-3.5 lg:w-[65%] lg:basis-[65%] lg:p-4">
         {/* Alerta visual destacada positiva o negativa al procesar una venta */}
         {saleBanner && (
           <div
@@ -1092,7 +1136,7 @@ export function PosPage() {
           </div>
         )}
 
-        {/* Barra superior del POS: Buscador + Nuevo artículo + Calculadora + Cerrar Registro */}
+        {/* Barra superior del POS: Buscador + Nuevo artículo + Calculadora */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="relative min-w-[240px] flex-1">
             <Search
@@ -1147,24 +1191,6 @@ export function PosPage() {
             <span>Calculadora</span>
           </button>
 
-          <button
-            type="button"
-            className="btn btn-danger h-11 shrink-0 rounded-xl px-3.5 text-xs font-semibold"
-            onClick={() => {
-              if (!activeSession) {
-                notify('El registro ya se encuentra cerrado. Puede abrir un nuevo turno en Control de Caja.', 'info');
-                navigate('/cash');
-                return;
-              }
-              setZCounts(emptyDenominationCounts(denominations));
-              setZNotes('');
-              setCloseRegisterModalOpen(true);
-            }}
-            title="Cerrar el turno actual de la caja registradora"
-          >
-            <LogOut size={15} />
-            <span>Cerrar Registro</span>
-          </button>
         </div>
 
         {/* Barra de modos (Carrito vs Catálogo táctil), escáner directo y ventas en espera */}
@@ -1331,46 +1357,30 @@ export function PosPage() {
                           )}
                         </div>
 
-                        {/* Categoría, Marca y Unidades altamente visibles y resaltadas */}
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold"
-                            style={{
-                              backgroundColor: 'rgba(59, 130, 246, 0.12)',
-                              borderColor: 'rgba(59, 130, 246, 0.35)',
-                              color: 'var(--brand-blue)',
-                            }}
-                          >
-                            <FolderTree size={12} />
-                            <span>Categoría: {item.categoryName ?? 'General'}</span>
+                        {/* Categoría, Marca y Unidad con un mismo color; el stock va en un indicador aparte */}
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                            <FolderTree size={12} /> {item.categoryName ?? 'General'}
                           </span>
-
-                          <span
-                            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold"
-                            style={{
-                              backgroundColor: 'rgba(99, 102, 241, 0.12)',
-                              borderColor: 'rgba(99, 102, 241, 0.35)',
-                              color: 'var(--brand-indigo)',
-                            }}
-                          >
-                            <Award size={12} />
-                            <span>Marca: {item.brandName ?? 'Genérica'}</span>
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                            <Award size={12} /> {item.brandName ?? 'Genérica'}
                           </span>
-
-                          <span
-                            className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-bold"
-                            style={{
-                              backgroundColor: outOfStock ? 'var(--danger-bg)' : 'var(--ok-bg)',
-                              borderColor: outOfStock ? 'var(--danger-border)' : 'var(--ok-border)',
-                              color: outOfStock ? 'var(--danger-ink)' : 'var(--ok-ink)',
-                            }}
-                          >
-                            <Ruler size={12} />
-                            <span>
-                              Unidad: {item.unitName ?? item.unitAbbr ?? 'Unidad'}
-                              {!p.is_kit && ` · Stock: ${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
+                          <span className="inline-flex items-center gap-1 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                            <Ruler size={12} /> {item.unitName ?? item.unitAbbr ?? 'Unidad'}
+                          </span>
+                          {!p.is_kit && (
+                            <span
+                              className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-extrabold tabular-nums"
+                              style={{
+                                backgroundColor: outOfStock ? 'var(--danger-bg)' : p.stock <= p.min_stock ? 'var(--warn-bg)' : 'var(--ok-bg)',
+                                borderColor: outOfStock ? 'var(--danger-border)' : p.stock <= p.min_stock ? 'var(--warn-border)' : 'var(--ok-border)',
+                                color: outOfStock ? 'var(--danger-ink)' : p.stock <= p.min_stock ? 'var(--warn-ink)' : 'var(--ok-ink)',
+                              }}
+                            >
+                              <Boxes size={12} />
+                              {outOfStock ? 'Agotado' : `Stock: ${formatQty(p.stock)} ${item.unitAbbr ?? 'und'}`}
                             </span>
-                          </span>
+                          )}
 
                           {p.aisle && (
                             <span
@@ -1493,8 +1503,8 @@ export function PosPage() {
                     <tr className="text-left">
                       <th>Artículo</th>
                       <th>Cantidad</th>
-                      <th className="text-right">P. Unit.</th>
-                      <th className="text-right">Desc. %</th>
+                      <th className="text-right">Precio de Venta</th>
+                      <th className="text-right">Desc. C$</th>
                       <th className="text-right">Importe</th>
                       <th className="w-10" aria-label="Quitar" />
                     </tr>
@@ -1688,18 +1698,18 @@ export function PosPage() {
                             <input
                               type="number"
                               min={0}
-                              max={100}
-                              step="0.5"
-                              aria-label={`Descuento porcentual en ${line.name}`}
-                              className="h-9 w-16 rounded-lg border px-2 text-right text-xs font-bold tabular-nums"
+                              step="0.01"
+                              aria-label={`Descuento en córdobas en ${line.name}`}
+                              className="h-9 w-20 rounded-lg border px-2 text-right text-xs font-bold tabular-nums"
                               style={{
                                 borderColor: 'var(--border-strong)',
                                 backgroundColor: 'var(--surface)',
                                 color: 'var(--ink)',
                               }}
-                              value={line.discountPct}
+                              value={line.discountAmount || ''}
+                              placeholder="0"
                               onChange={(e) =>
-                                updateCartLine(line.lineId, { discountPct: Number(e.target.value) })
+                                updateCartLine(line.lineId, { discountAmount: Number(e.target.value) || 0 })
                               }
                             />
                           </td>
@@ -1733,16 +1743,24 @@ export function PosPage() {
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <label className="font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                    Desc. global %
+                    Desc. global C$
                   </label>
                   <input
                     type="number"
                     min={0}
-                    max={100}
-                    step="0.5"
-                    className="field-input h-8 w-18 py-1 text-right text-xs font-bold"
-                    value={globalDiscountPct}
-                    onChange={(e) => setGlobalDiscountPct(Number(e.target.value))}
+                    step="0.01"
+                    className="field-input h-8 w-24 py-1 text-right text-xs font-bold"
+                    title="Se reparte entre los artículos según su importe (Enter para aplicar)"
+                    placeholder={cartDiscountTotal > 0 ? String(cartDiscountTotal) : '0'}
+                    value={globalDiscountDraft}
+                    onChange={(e) => setGlobalDiscountDraft(e.target.value)}
+                    onBlur={commitGlobalDiscount}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        commitGlobalDiscount();
+                      }
+                    }}
                   />
                   <input
                     className="field-input h-8 w-52 py-1 text-xs"
@@ -1765,10 +1783,17 @@ export function PosPage() {
                   )}
                   <button
                     type="button"
-                    className="btn btn-danger min-h-0 px-2.5 py-1.5 text-xs"
+                    className="btn min-h-0 px-3.5 py-1.5 text-sm font-extrabold"
+                    style={{
+                      backgroundColor: '#dc2626',
+                      borderColor: '#b91c1c',
+                      color: '#ffffff',
+                      boxShadow: '0 4px 12px -3px rgba(220, 38, 38, 0.45)',
+                    }}
                     onClick={() => clearCart(true)}
+                    title="Vaciar todo el carrito"
                   >
-                    Vaciar
+                    <Trash2 size={15} /> Vaciar
                   </button>
                 </div>
               </div>
@@ -1780,10 +1805,12 @@ export function PosPage() {
       {/* Panel derecho ~35%: Tarjeta Hero de cobro, cliente con Agregar Cliente, métodos de pago y botón Procesar Venta */}
       <aside
         ref={paymentSectionRef}
-        className="flex min-w-0 flex-col justify-between border-t p-3.5 lg:w-[35%] lg:basis-[35%] lg:border-t-0 lg:border-l lg:p-4"
+        className="pos-pay-panel flex min-w-0 flex-col justify-between border-t p-3.5 lg:w-[35%] lg:basis-[35%] lg:border-t-0 lg:border-l lg:p-4"
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
       >
-        <div className="space-y-3.5">
+        {/* Contenido del cobro: si crece (p. ej. Pago combinado) se desplaza por dentro y el
+            botón Procesar Venta queda siempre fijo y visible al pie del panel */}
+        <div className="pos-pay-content min-h-0 flex-1 space-y-3.5">
           {/* Tarjeta Hero Fintech: Visor de Total a Cobrar */}
           <BentoCard hero className="p-4">
             <div className="flex items-center justify-between gap-2 text-xs">
@@ -1898,9 +1925,11 @@ export function PosPage() {
               )}
             </div>
 
-            <select
+            <SearchableSelect
               id="pos-customer"
-              className="field-input text-xs font-semibold"
+              className="text-sm font-semibold"
+              clearable
+              placeholder="Buscar cliente por nombre o RUC…"
               value={cartCustomerId ?? ''}
               onChange={(e) => {
                 if (e.target.value === '__add_new__') {
@@ -1917,11 +1946,10 @@ export function PosPage() {
                   <option key={c.id} value={c.id}>
                     {c.name}
                     {c.tax_id ? ` · RUC/Céd: ${c.tax_id}` : ''}
-                    {c.credit_limit > 0 ? ` · Cupo C$ ${c.credit_limit}` : ''}
                   </option>
                 ))}
               {canManageCustomers && <option value="__add_new__">+ Agregar Cliente...</option>}
-            </select>
+            </SearchableSelect>
 
             {selectedCustomer && (
               <div
@@ -1933,11 +1961,16 @@ export function PosPage() {
                   {selectedCustomer.phone ? ` · Tel: ${selectedCustomer.phone}` : ''}
                 </div>
                 <div className="font-bold tabular-nums" style={{ color: 'var(--ok-ink)' }}>
-                  Cupo disp: {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
-                  {selectedCustomer.store_credit > 0
-                    ? ` · A favor: ${formatMoney(selectedCustomer.store_credit)}`
-                    : ''}
+                  {selectedCustomer.store_credit > 0 ? `A favor: ${formatMoney(selectedCustomer.store_credit)}` : ''}
                 </div>
+                <button
+                  type="button"
+                  className="btn btn-danger min-h-0 px-2.5 py-1 text-xs font-bold"
+                  onClick={() => setCartCustomerId(null)}
+                  title="Quitar el cliente de esta venta (no lo elimina del directorio)"
+                >
+                  <X size={13} /> Quitar cliente
+                </button>
               </div>
             )}
           </div>
@@ -2007,7 +2040,7 @@ export function PosPage() {
                         setPayments(copy);
                       }}
                     >
-                      {(['cash', 'transfer', 'card', 'credit', 'store_credit'] as PaymentMethod[]).map((m) => (
+                      {(['cash', 'transfer', 'card', 'store_credit'] as PaymentMethod[]).map((m) => (
                         <option key={m} value={m}>
                           {METHOD_NAMES[m]}
                         </option>
@@ -2075,7 +2108,7 @@ export function PosPage() {
         </div>
 
         {/* Botón ejecutivo: "Procesar Venta" */}
-        <div className="mt-4 space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--divider)' }}>
+        <div className="mt-3 shrink-0 space-y-2.5 border-t pt-3" style={{ borderColor: 'var(--divider)' }}>
           <label className="flex cursor-pointer items-center gap-2 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
             <input
               type="checkbox"
@@ -2159,7 +2192,7 @@ export function PosPage() {
                       <tr className="text-left">
                         <th>Producto</th>
                         <th className="text-right">Cant.</th>
-                        <th className="text-right">P. Unit.</th>
+                        <th className="text-right">Precio de Venta</th>
                         <th className="text-right">Subtotal</th>
                       </tr>
                     </thead>
@@ -2172,7 +2205,7 @@ export function PosPage() {
                             </div>
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                               {line.presentationName ? `${line.presentationName} (x${line.factor})` : line.unitAbbr ?? 'und'}
-                              {line.discountPct > 0 ? ` · Desc. ${line.discountPct}%` : ''}
+                              {line.discountAmount > 0 ? ` · Desc. ${formatMoney(line.discountAmount)}` : ''}
                             </div>
                           </td>
                           <td className="text-right font-bold tabular-nums">
@@ -2441,9 +2474,13 @@ export function PosPage() {
                 <label className="mb-1 block text-xs font-bold">Teléfono</label>
                 <input
                   className="field-input text-xs font-semibold"
-                  placeholder="Ej. 8888-0000"
+                  placeholder="Ej. 88880000"
                   value={customerForm.phone ?? ''}
-                  onChange={(e) => setCustomerForm({ ...customerForm, phone: e.target.value })}
+                  inputMode="numeric"
+                  maxLength={8}
+                  pattern="\d{8}"
+                  title="Número de teléfono de 8 dígitos"
+                  onChange={(e) => setCustomerForm({ ...customerForm, phone: e.target.value.replace(/\D/g, '').slice(0, 8) })}
                 />
               </div>
 
@@ -2467,33 +2504,6 @@ export function PosPage() {
                   onChange={(e) => setCustomerForm({ ...customerForm, address: e.target.value })}
                 />
               </div>
-
-              {canAssignCredit && (
-                <>
-                  <div>
-                    <label className="mb-1 block text-xs font-bold">Límite de crédito (C$)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      className="field-input text-xs font-semibold"
-                      value={customerForm.credit_limit ?? 0}
-                      onChange={(e) => setCustomerForm({ ...customerForm, credit_limit: Number(e.target.value) })}
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-bold">Plazo de crédito (días)</label>
-                    <input
-                      type="number"
-                      min={0}
-                      step={1}
-                      className="field-input text-xs font-semibold"
-                      value={customerForm.credit_days ?? 30}
-                      onChange={(e) => setCustomerForm({ ...customerForm, credit_days: Number(e.target.value) })}
-                    />
-                  </div>
-                </>
-              )}
 
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-bold">Notas / Observaciones</label>

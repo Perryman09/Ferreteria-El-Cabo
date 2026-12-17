@@ -103,7 +103,7 @@ export function DetailDrawer({
                           ? [selection.item.brandName, selection.item.categoryName, selection.item.subcategoryName]
                               .filter(Boolean)
                               .join(' · ') || 'Ficha operativa de inventario'
-                          : 'Resumen crediticio y estado de cuenta'}
+                          : 'Ficha del cliente'}
                     </Dialog.Description>
                   </div>
 
@@ -207,7 +207,7 @@ export function DetailDrawer({
                             style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
                           >
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                              Precio público {p.is_taxable ? `(IVA ${p.tax_rate}%)` : '(Exento)'}
+                              Precio público {p.is_taxable ? '' : '(Exento)'}
                             </div>
                             <div className="mt-0.5 text-lg font-bold">{formatMoney(snap.finalPrice)}</div>
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
@@ -224,7 +224,7 @@ export function DetailDrawer({
                               <div className="text-sm font-bold">{formatQty(selection.soldUnitsInPeriod)}</div>
                             </div>
                             <div>
-                              <div style={{ color: 'var(--ink-muted)' }}>Ingresos s/IVA</div>
+                              <div style={{ color: 'var(--ink-muted)' }}>Ingresos netos</div>
                               <div className="text-sm font-bold">{formatMoney(selection.revenueInPeriod)}</div>
                             </div>
                             <div>
@@ -274,34 +274,6 @@ export function DetailDrawer({
 
                   {selection.kind === 'customer' && (
                     <>
-                      <div className="grid grid-cols-2 gap-3 tabular-nums">
-                        <div
-                          className="rounded-xl border p-3.5"
-                          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
-                        >
-                          <div style={{ color: 'var(--ink-muted)' }}>Saldo pendiente</div>
-                          <div className="mt-0.5 text-lg font-bold">{formatMoney(selection.customer.balance)}</div>
-                          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                            Plazo: {selection.customer.credit_days} días
-                          </div>
-                        </div>
-
-                        <div
-                          className="rounded-xl border p-3.5"
-                          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
-                        >
-                          <div style={{ color: 'var(--ink-muted)' }}>Cupo disponible</div>
-                          <div className="mt-0.5 text-lg font-bold">
-                            {formatMoney(
-                              Math.max(0, selection.customer.credit_limit - selection.customer.balance),
-                            )}
-                          </div>
-                          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                            Límite: {formatMoney(selection.customer.credit_limit)}
-                          </div>
-                        </div>
-                      </div>
-
                       <div className="rounded-xl border p-3.5 space-y-1" style={{ borderColor: 'var(--border)' }}>
                         <div className="flex items-center gap-1.5 font-semibold">
                           <User size={14} /> Contacto
@@ -319,13 +291,13 @@ export function DetailDrawer({
                         )}
                       </div>
 
+                      {/* Solo saldos pendientes de ventas a crédito anteriores */}
+                      {selection.creditSales.some((s) => s.balance_due > 0) && (
                       <div className="space-y-2">
                         <div className="font-semibold">
-                          Facturas al crédito ({selection.creditSales.length})
+                          Saldos pendientes anteriores
                         </div>
-                        {selection.creditSales.length === 0 ? (
-                          <p style={{ color: 'var(--ink-muted)' }}>Sin facturas al crédito registradas.</p>
-                        ) : (
+                        {(
                           <div className="overflow-hidden rounded-xl border" style={{ borderColor: 'var(--border)' }}>
                             <table className="data-table">
                               <thead>
@@ -336,7 +308,7 @@ export function DetailDrawer({
                                 </tr>
                               </thead>
                               <tbody>
-                                {selection.creditSales.slice(0, 12).map((s) => {
+                                {selection.creditSales.filter((s) => s.balance_due > 0).slice(0, 12).map((s) => {
                                   const overdue = s.balance_due > 0 && s.due_date && s.due_date < today;
                                   return (
                                     <tr key={s.id}>
@@ -358,6 +330,7 @@ export function DetailDrawer({
                           </div>
                         )}
                       </div>
+                      )}
                     </>
                   )}
                 </div>

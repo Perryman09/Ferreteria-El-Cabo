@@ -50,6 +50,7 @@ import type {
   SaleRow,
   SubcategoryRow,
   SupplierRow,
+  SupplierProductCodeRow,
   UnitRow,
 } from '@/types/database';
 import type {
@@ -113,18 +114,26 @@ const DEFAULT_DENOMINATIONS: CurrencyDenominationRow[] = [
   { value: 100, kind: 'bill', label: 'C$ 100', low_threshold: 0, active: true },
   { value: 50, kind: 'bill', label: 'C$ 50', low_threshold: 0, active: true },
   { value: 20, kind: 'bill', label: 'C$ 20', low_threshold: 5, active: true },
+  { value: 10, kind: 'bill', label: 'C$ 10', low_threshold: 5, active: true },
   { value: 5, kind: 'coin', label: 'C$ 5', low_threshold: 10, active: true },
   { value: 1, kind: 'coin', label: 'C$ 1', low_threshold: 15, active: true },
 ];
 
 export function isSupportedDenomination(d: Pick<CurrencyDenominationRow, 'value' | 'kind'>): boolean {
   if (Math.abs(d.value - 0.5) < 0.001) return false;
-  if (Math.abs(d.value - 10) < 0.001 && d.kind === 'coin') return false;
   return true;
 }
 
+/** C$ 10 circula como billete: si la base lo tiene registrado como moneda, se trata como billete. */
+function normalizeDenomination(d: CurrencyDenominationRow): CurrencyDenominationRow {
+  if (Math.abs(d.value - 10) < 0.001 && d.kind !== 'bill') {
+    return { ...d, kind: 'bill', label: 'C$ 10' };
+  }
+  return d;
+}
+
 export function filterSupportedDenominations(list: CurrencyDenominationRow[]): CurrencyDenominationRow[] {
-  return list.filter(isSupportedDenomination);
+  return list.filter(isSupportedDenomination).map(normalizeDenomination);
 }
 
 export function amountToBreakdown(amount: number, denominations: CurrencyDenominationRow[]): Breakdown {
@@ -314,7 +323,14 @@ export async function getLocalState(): Promise<LocalStoreState> {
   if (existing) {
     let dirty = false;
     const filtered = filterSupportedDenominations(existing.denominations ?? []);
-    if (filtered.length !== (existing.denominations ?? []).length) {
+    if (!filtered.some((d) => Math.abs(d.value - 10) < 0.001)) {
+      filtered.push({ value: 10, kind: 'bill', label: 'C$ 10', low_threshold: 5, active: true });
+      filtered.sort((a, b) => b.value - a.value);
+    }
+    if (
+      filtered.length !== (existing.denominations ?? []).length ||
+      filtered.some((d, i) => d !== existing.denominations[i])
+    ) {
       existing.denominations = filtered;
       dirty = true;
     }
@@ -1546,6 +1562,10 @@ export async function processPosSale(
   payload: PosSalePayload,
   registerId: string,
 ): Promise<{ doc: SaleDocument; queuedOffline: boolean }> {
+  // La ferretería no vende al crédito: se rechaza cualquier pago con método 'credit'.
+  if (payload.payments.some((p) => p.method === 'credit' && p.amount > 0)) {
+    throw new Error('Las ventas al crédito están deshabilitadas.');
+  }
   if (useLocalEngine()) {
     const state = await getLocalState();
     const copy = structuredClone(state);
@@ -2151,6 +2171,34 @@ export async function deleteTaxon(kind: TaxonKind, id: string): Promise<void> {
  * Elimina un producto. Si tiene historial (ventas, compras, kardex, conteos o kits) se desactiva
  * para conservar la trazabilidad. Devuelve el resultado aplicado.
  */
+/** Edita solo los precios de un producto (precio de venta y, con permiso, el costo de compra sin IVA). */
+export async function updateProductPricing(
+  productId: string,
+  input: { price: number; cost?: number },
+): Promise<void> {
+  const price = Math.max(0, Math.round((input.price || 0) * 100) / 100);
+  const cost = input.cost === undefined ? undefined : Math.max(0, Number((input.cost || 0).toFixed(4)));
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    assertLocalPerm(copy, 'catalog.edit');
+    if (cost !== undefined) assertLocalPerm(copy, 'catalog.edit_cost');
+    const prod = copy.catalog.products.find((p) => p.id === productId);
+    if (!prod) throw new Error('Producto no encontrado');
+    const before = { price: prod.price, cost: prod.cost };
+    prod.price = price;
+    if (cost !== undefined) prod.cost = cost;
+    prod.updated_at = new Date().toISOString();
+    pushLocalAudit(copy, 'products.price_update', 'products', prod.id, { before, after: { price: prod.price, cost: prod.cost } });
+    await saveLocalState(copy);
+    return;
+  }
+  const patch: { price: number; cost?: number } = { price };
+  if (cost !== undefined) patch.cost = cost;
+  const { error } = await supabase.from('products').update(patch).eq('id', productId);
+  if (error) throw error;
+}
+
 export async function deleteProduct(productId: string): Promise<'deleted' | 'deactivated'> {
   if (useLocalEngine()) {
     const state = await getLocalState();
@@ -2678,6 +2726,90 @@ export async function fetchPurchasesBundle(limit = 200): Promise<{ purchases: Pu
   const { data: itemsData, error: iErr } = await supabase.from('purchase_items').select('*').in('purchase_id', ids);
   if (iErr) throw iErr;
   return { purchases, items: itemsData ?? [] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Equivalencias de productos por proveedor (importación de facturas)  */
+/* ------------------------------------------------------------------ */
+
+/** Normaliza un código o descripción de proveedor para compararlo (sin tildes, minúsculas, espacios simples). */
+export function normalizeSupplierText(value: string | null | undefined): string {
+  return (value ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9./"-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Clave de equivalencia: el código del proveedor si existe; si no, su descripción. */
+export function supplierMatchKey(code: string | null | undefined, description: string | null | undefined): string {
+  const c = normalizeSupplierText(code);
+  if (c) return `c:${c}`;
+  const d = normalizeSupplierText(description);
+  return d ? `d:${d}` : '';
+}
+
+export async function fetchSupplierProductCodes(supplierId: string): Promise<SupplierProductCodeRow[]> {
+  if (!supplierId) return [];
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return structuredClone((state.supplierCodes ?? []).filter((r) => r.supplier_id === supplierId));
+  }
+  const { data, error } = await supabase.from('supplier_product_codes').select('*').eq('supplier_id', supplierId);
+  if (error) throw error;
+  return data ?? [];
+}
+
+export interface SupplierProductCodeInput {
+  supplier_id: string;
+  product_id: string;
+  supplier_code: string | null;
+  supplier_description: string | null;
+  unit_name: string | null;
+  factor: number;
+  last_cost: number | null;
+}
+
+/** Guarda (o actualiza) las equivalencias proveedor → producto. Una por proveedor y clave. */
+export async function saveSupplierProductCodes(entries: SupplierProductCodeInput[]): Promise<void> {
+  const now = new Date().toISOString();
+  const rows = new Map<string, SupplierProductCodeInput & { match_key: string }>();
+  for (const e of entries) {
+    const match_key = supplierMatchKey(e.supplier_code, e.supplier_description);
+    if (!e.supplier_id || !e.product_id || !match_key) continue;
+    rows.set(`${e.supplier_id}|${match_key}`, { ...e, match_key, factor: e.factor > 0 ? e.factor : 1 });
+  }
+  if (rows.size === 0) return;
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    if (!localHasPerm(copy, 'purchases.manage') && !localHasPerm(copy, 'catalog.edit')) {
+      throw new Error('Permiso requerido para compras');
+    }
+    const list = copy.supplierCodes ?? [];
+    for (const r of rows.values()) {
+      const existing = list.find((x) => x.supplier_id === r.supplier_id && x.match_key === r.match_key);
+      if (existing) {
+        Object.assign(existing, { ...r, updated_at: now });
+      } else {
+        list.push({ id: uid(), ...r, created_at: now, updated_at: now });
+      }
+    }
+    copy.supplierCodes = list;
+    await saveLocalState(copy);
+    return;
+  }
+
+  const { error } = await supabase
+    .from('supplier_product_codes')
+    .upsert(
+      [...rows.values()].map((r) => ({ ...r, updated_at: now })),
+      { onConflict: 'supplier_id,match_key' },
+    );
+  if (error) throw error;
 }
 
 export async function saveSupplier(input: Partial<SupplierRow> & { name: string }): Promise<SupplierRow> {
@@ -4148,7 +4280,7 @@ export async function seedDemoOperationsHistory(): Promise<void> {
     -680, -760, -840, // Período previo de comparación
   ];
 
-  const methods: PaymentMethod[] = ['cash', 'cash', 'card', 'transfer', 'credit'];
+  const methods: PaymentMethod[] = ['cash', 'cash', 'card', 'transfer', 'cash'];
 
   offsetsHours.forEach((h, idx) => {
     const ts = new Date(now.getTime() + h * 3_600_000);
@@ -4169,7 +4301,7 @@ export async function seedDemoOperationsHistory(): Promise<void> {
     for (const prod of chosen) {
       const qty = prod.allow_fraction && idx % 3 === 0 ? 2.5 : (idx % 4) + 1;
       const lineSub = round2(qty * prod.price);
-      const lineTax = prod.is_taxable ? round2((lineSub * prod.tax_rate) / 100) : 0;
+      const lineTax = 0; // Ventas sin IVA
       const lineCost = round2(qty * prod.cost);
       sub = round2(sub + lineSub);
       tax = round2(tax + lineTax);
@@ -4187,7 +4319,7 @@ export async function seedDemoOperationsHistory(): Promise<void> {
         base_quantity: qty,
         unit_price: prod.price,
         discount: 0,
-        tax_rate: prod.is_taxable ? prod.tax_rate : 0,
+        tax_rate: 0,
         tax_amount: lineTax,
         subtotal: lineSub,
         total: round2(lineSub + lineTax),
@@ -4283,4 +4415,54 @@ export async function seedDemoOperationsHistory(): Promise<void> {
   }
 
   await saveLocalState(state);
+}
+
+/** Historial de cierres / turnos de caja (más recientes primero) con nombres de usuario. */
+export async function fetchCashSessionsHistory(
+  limit = 60,
+): Promise<{ sessions: CashSessionRow[]; names: Record<string, string> }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const sessions = structuredClone(
+      [...state.sessions].sort((a, b) => (a.opened_at < b.opened_at ? 1 : -1)).slice(0, limit),
+    );
+    const names: Record<string, string> = {};
+    for (const pr of state.profiles) names[pr.id] = pr.full_name;
+    return { sessions, names };
+  }
+  const [sessRes, profRes] = await Promise.all([
+    supabase.from('cash_sessions').select('*').order('opened_at', { ascending: false }).limit(limit),
+    supabase.from('profiles').select('id, full_name'),
+  ]);
+  if (sessRes.error) throw sessRes.error;
+  if (profRes.error) throw profRes.error;
+  const names: Record<string, string> = {};
+  for (const pr of profRes.data ?? []) names[pr.id] = pr.full_name;
+  return { sessions: sessRes.data ?? [], names };
+}
+
+/** Montos cobrados en efectivo (por pago) dentro de un turno, para estimar billetes vs. monedas. */
+export async function fetchSessionCashPayments(sessionId: string): Promise<number[]> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const saleIds = new Set(
+      state.sales.filter((s) => s.session_id === sessionId && s.status !== 'voided').map((s) => s.id),
+    );
+    return state.salePayments.filter((p) => p.method === 'cash' && saleIds.has(p.sale_id)).map((p) => Number(p.amount));
+  }
+  const { data: sales, error } = await supabase
+    .from('sales')
+    .select('id')
+    .eq('session_id', sessionId)
+    .neq('status', 'voided');
+  if (error) throw error;
+  const ids = (sales ?? []).map((s) => s.id);
+  if (ids.length === 0) return [];
+  const { data: pays, error: pErr } = await supabase
+    .from('sale_payments')
+    .select('amount')
+    .eq('method', 'cash')
+    .in('sale_id', ids);
+  if (pErr) throw pErr;
+  return (pays ?? []).map((p) => Number(p.amount));
 }

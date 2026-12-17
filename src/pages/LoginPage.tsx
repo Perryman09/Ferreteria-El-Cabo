@@ -1,30 +1,146 @@
-import { useState } from 'react';
-import { Coins, Database, Hammer, LogIn, Printer, ScanBarcode, ShieldCheck, UserPlus, Vault } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, CheckCircle2, Circle, Database, Eye, EyeOff, KeyRound, Loader2, LogIn, Mail, ShieldCheck, UserPlus,  } from 'lucide-react';
+import { logoMain as logo } from '@/assets/logos';
+import {
+  checkPassword,
+  clearFailedAttempts,
+  formatLockout,
+  friendlyAuthError,
+  lockoutSecondsLeft,
+  registerFailedAttempt,
+  validateEmail,
+} from '@/lib/authSecurity';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 
+const REMEMBER_KEY = 'pos.login-email';
+
+type LoginMode = 'signin' | 'signup' | 'reset';
+
 export function LoginPage() {
   const { enterLocalMode, refreshAll, authError } = useApp();
   const [mode, setMode] = useState<'signin' | 'signup'>('signin');
-  const [email, setEmail] = useState('');
+  const [resetMode, setResetMode] = useState(false);
+  const [email, setEmail] = useState(() => localStorage.getItem(REMEMBER_KEY) ?? '');
+  const [remember, setRemember] = useState(() => Boolean(localStorage.getItem(REMEMBER_KEY)));
   const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
   const [fullName, setFullName] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [capsOn, setCapsOn] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [lockLeft, setLockLeft] = useState(() => lockoutSecondsLeft());
+
+  // El modo local (sin contraseña) solo se ofrece para evaluar o cuando no hay Supabase configurado
+  const localModeAllowed = !isSupabaseConfigured || import.meta.env.DEV;
+  const effectiveMode: LoginMode = resetMode ? 'reset' : mode;
+
+  // Cuenta regresiva del bloqueo por intentos fallidos
+  useEffect(() => {
+    if (lockLeft <= 0) return undefined;
+    const id = window.setInterval(() => setLockLeft(lockoutSecondsLeft()), 1000);
+    return () => window.clearInterval(id);
+  }, [lockLeft]);
+
+  const pwCheck = useMemo(() => checkPassword(password, email), [password, email]);
+  const emailError = touched.email ? validateEmail(email) : null;
+  const nameError = touched.name && mode === 'signup' && fullName.trim().length < 3 ? 'Ingrese su nombre y apellido.' : null;
+  const passwordError =
+    touched.password && effectiveMode === 'signin' && password.length === 0
+      ? 'Ingrese su contraseña.'
+      : touched.password && effectiveMode === 'signup' && !pwCheck.ok
+        ? 'La contraseña no cumple los requisitos.'
+        : null;
+  const confirmError = touched.confirm && effectiveMode === 'signup' && confirm !== password ? 'Las contraseñas no coinciden.' : null;
+
+  const switchMode = (next: 'signin' | 'signup') => {
+    setMode(next);
+    setResetMode(false);
+    setError(null);
+    setMessage(null);
+    setTouched({});
+    setPassword('');
+    setConfirm('');
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isSupabaseConfigured) return;
-    setBusy(true);
+    if (!isSupabaseConfigured || busy) return;
     setError(null);
     setMessage(null);
+    setTouched({ email: true, password: true, name: true, confirm: true });
+
+    const emailMsg = validateEmail(email);
+    if (emailMsg) {
+      setError(emailMsg);
+      return;
+    }
+
+    if (effectiveMode === 'reset') {
+      setBusy(true);
+      try {
+        await supabase.auth.resetPasswordForEmail(email.trim(), { redirectTo: window.location.origin });
+      } catch {
+        /* se responde igual para no revelar si el correo existe */
+      } finally {
+        setBusy(false);
+      }
+      setMessage('Si el correo está registrado, recibirá un enlace para restablecer su contraseña.');
+      return;
+    }
+
+    if (effectiveMode === 'signin') {
+      const left = lockoutSecondsLeft();
+      if (left > 0) {
+        setLockLeft(left);
+        setError(`Demasiados intentos fallidos. Espere ${formatLockout(left)} para volver a intentar.`);
+        return;
+      }
+      if (!password) {
+        setError('Ingrese su contraseña.');
+        return;
+      }
+    } else {
+      if (fullName.trim().length < 3) {
+        setError('Ingrese su nombre y apellido.');
+        return;
+      }
+      if (!pwCheck.ok) {
+        setError('La contraseña no cumple los requisitos de seguridad.');
+        return;
+      }
+      if (confirm !== password) {
+        setError('Las contraseñas no coinciden.');
+        return;
+      }
+    }
+
+    setBusy(true);
     try {
-      if (mode === 'signin') {
+      if (effectiveMode === 'signin') {
         const { error: err } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
-        if (err) throw err;
+        if (err) {
+          const res = registerFailedAttempt();
+          setLockLeft(lockoutSecondsLeft());
+          const base = friendlyAuthError(err);
+          setError(
+            res.lockSeconds > 0
+              ? `${base} Acceso bloqueado por ${formatLockout(res.lockSeconds)}.`
+              : res.attemptsLeft > 0 && res.attemptsLeft <= 2
+                ? `${base} Le quedan ${res.attemptsLeft} intento(s) antes del bloqueo temporal.`
+                : base,
+          );
+          setPassword('');
+          return;
+        }
+        clearFailedAttempts();
+        if (remember) localStorage.setItem(REMEMBER_KEY, email.trim());
+        else localStorage.removeItem(REMEMBER_KEY);
         await refreshAll();
       } else {
         const { error: err } = await supabase.auth.signUp({
@@ -34,111 +150,36 @@ export function LoginPage() {
         });
         if (err) throw err;
         setMessage(
-          'Cuenta creada. El primer usuario queda activo como Administrador; los siguientes requieren activación.',
+          'Cuenta creada. Si se solicita, confirme su correo. El primer usuario queda como Administrador; los siguientes requieren activación por un administrador.',
         );
+        setPassword('');
+        setConfirm('');
         await refreshAll();
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
     }
   };
 
+  const passwordInputProps = {
+    type: showPassword ? 'text' : 'password',
+    onKeyUp: (ev: React.KeyboardEvent) => setCapsOn(ev.getModifierState('CapsLock')),
+    onKeyDown: (ev: React.KeyboardEvent) => setCapsOn(ev.getModifierState('CapsLock')),
+    onBlur: () => setCapsOn(false),
+  };
+
   return (
     <main className="flex min-h-screen items-center justify-center p-4 lg:p-6">
-      <BentoGrid className="grid w-full max-w-[920px] gap-4 lg:grid-cols-12">
-        {/* Panel lateral Fintech Hero con arquitectura y hardware */}
-        <BentoCard hero className="flex flex-col justify-between p-7 lg:col-span-6">
-          <div>
-            <div className="flex items-center gap-3">
-              <div
-                className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border"
-                style={{
-                  borderColor: 'rgba(255,255,255,0.16)',
-                  backgroundColor: 'rgba(255,255,255,0.1)',
-                }}
-              >
-                <Hammer size={20} strokeWidth={2.2} />
-              </div>
-              <div>
-                <div className="text-lg font-bold tracking-tight">Ferretería El Cabo</div>
-                <div className="text-xs" style={{ color: 'var(--hero-muted)' }}>
-                  Plataforma POS, Control de Caja e Inventario
-                </div>
-              </div>
-            </div>
-
-            <h1 className="mt-6 text-2xl font-bold leading-snug tracking-tight">
-              Operación ferretera de precisión con control exacto de sencillo y trazabilidad Kardex.
-            </h1>
-
-            <div className="mt-6 grid gap-3 sm:grid-cols-2 text-xs">
-              <div
-                className="rounded-2xl border p-3"
-                style={{ borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <ScanBarcode size={14} style={{ color: '#34d399' }} /> Lector 3nStar HID
-                </div>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
-                  Escaneo global sub-150 ms y búsqueda por medidas o fracciones.
-                </p>
-              </div>
-
-              <div
-                className="rounded-2xl border p-3"
-                style={{ borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <Printer size={14} style={{ color: '#60a5fa' }} /> Térmica 80 mm
-                </div>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
-                  3nStar RPT004 con aislamiento de impresión de 74 mm en negro puro.
-                </p>
-              </div>
-
-              <div
-                className="rounded-2xl border p-3"
-                style={{ borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <Vault size={14} style={{ color: '#fbbf24' }} /> Gaveta CAJA 3
-                </div>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
-                  Pulso RJ11 ESC/POS en cobros en efectivo y arqueo ciego Z.
-                </p>
-              </div>
-
-              <div
-                className="rounded-2xl border p-3"
-                style={{ borderColor: 'rgba(255,255,255,0.1)', backgroundColor: 'rgba(255,255,255,0.04)' }}
-              >
-                <div className="flex items-center gap-1.5 font-semibold">
-                  <Coins size={14} style={{ color: '#818cf8' }} /> Vuelto Óptimo DP
-                </div>
-                <p className="mt-1 text-[11px]" style={{ color: 'var(--hero-muted)' }}>
-                  Algoritmo acotado por denominaciones reales disponibles en caja.
-                </p>
-              </div>
-            </div>
-          </div>
-
-          <div
-            className="mt-6 flex items-center gap-2 border-t pt-4 text-[11px]"
-            style={{ borderColor: 'rgba(255,255,255,0.1)', color: 'var(--hero-muted)' }}
-          >
-            <ShieldCheck size={14} />
-            <span>Arquitectura Serverless Supabase + Cola Offline Resiliente IndexedDB</span>
-          </div>
-        </BentoCard>
-
+      <BentoGrid className="grid w-full max-w-[440px] gap-4">
         {/* Tarjeta de autenticación */}
-        <BentoCard largeRadius className="flex flex-col justify-center p-7 lg:col-span-6">
-          <div className="mb-5">
-            <h2 className="text-lg font-semibold tracking-tight">Acceso de Operadores</h2>
-            <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
-              Inicie sesión con su cuenta autorizada o evalúe localmente en este equipo
+        <BentoCard largeRadius className="flex flex-col justify-center p-7">
+          <div className="mb-5 text-center">
+            <img src={logo} alt="Ferretería El Cabo" className="mx-auto h-28 w-28 rounded-2xl object-cover" />
+            <h2 className="mt-3 text-xl font-bold tracking-tight">Ferretería El Cabo</h2>
+            <p className="mt-0.5 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Acceso de operadores
             </p>
           </div>
 
@@ -162,86 +203,241 @@ export function LoginPage() {
           )}
 
           {isSupabaseConfigured ? (
-            <form onSubmit={handleSubmit} className="space-y-3.5">
-              <PillTabs
-                layoutId="login-auth-tabs"
-                className="grid w-full grid-cols-2"
-                value={mode}
-                onChange={setMode}
-                options={[
-                  { value: 'signin', label: 'Iniciar sesión' },
-                  { value: 'signup', label: 'Crear cuenta' },
-                ]}
-              />
-
-              {mode === 'signup' && (
+            <form onSubmit={handleSubmit} className="space-y-3.5" noValidate autoComplete="on">
+              {!resetMode && (
+                <PillTabs
+                  layoutId="login-auth-tabs"
+                  className="grid w-full grid-cols-2"
+                  value={mode}
+                  onChange={switchMode}
+                  options={[
+                    { value: 'signin', label: 'Iniciar sesión' },
+                    { value: 'signup', label: 'Crear cuenta' },
+                  ]}
+                />
+              )}
+              {resetMode && (
                 <div>
-                  <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  <div className="text-sm font-bold">Restablecer contraseña</div>
+                  <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                    Escriba su correo y le enviaremos un enlace para crear una nueva contraseña.
+                  </p>
+                </div>
+              )}
+
+              {effectiveMode === 'signup' && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold" style={{ color: 'var(--ink-muted)' }} htmlFor="login-name">
                     Nombre del operador
                   </label>
                   <input
-                    required
+                    id="login-name"
                     className="field-input"
+                    autoComplete="name"
+                    maxLength={80}
                     value={fullName}
                     onChange={(e) => setFullName(e.target.value)}
+                    onBlur={() => setTouched((t) => ({ ...t, name: true }))}
                     placeholder="Nombre y apellido"
+                    aria-invalid={Boolean(nameError)}
                   />
+                  {nameError && <p className="mt-1 text-xs font-semibold" style={{ color: 'var(--danger-ink)' }}>{nameError}</p>}
                 </div>
               )}
 
               <div>
-                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                <label className="mb-1.5 block text-xs font-semibold" style={{ color: 'var(--ink-muted)' }} htmlFor="login-email">
                   Correo electrónico
                 </label>
-                <input
-                  required
-                  type="email"
-                  className="field-input"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="operador@ferreteriaelcabo.com"
-                />
+                <div className="relative">
+                  <Mail size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2" style={{ color: 'var(--ink-muted)' }} />
+                  <input
+                    id="login-email"
+                    type="email"
+                    inputMode="email"
+                    autoComplete="username"
+                    maxLength={254}
+                    className="field-input pl-9"
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    onBlur={() => setTouched((t) => ({ ...t, email: true }))}
+                    placeholder="operador@ferreteriaelcabo.com"
+                    aria-invalid={Boolean(emailError)}
+                  />
+                </div>
+                {emailError && <p className="mt-1 text-xs font-semibold" style={{ color: 'var(--danger-ink)' }}>{emailError}</p>}
               </div>
 
-              <div>
-                <label className="mb-1.5 block text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                  Contraseña
-                </label>
-                <input
-                  required
-                  minLength={6}
-                  type="password"
-                  className="field-input"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  placeholder="Mínimo 6 caracteres"
-                />
-              </div>
+              {effectiveMode !== 'reset' && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold" style={{ color: 'var(--ink-muted)' }} htmlFor="login-password">
+                    Contraseña
+                  </label>
+                  <div className="relative">
+                    <KeyRound size={15} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2" style={{ color: 'var(--ink-muted)' }} />
+                    <input
+                      id="login-password"
+                      {...passwordInputProps}
+                      autoComplete={effectiveMode === 'signin' ? 'current-password' : 'new-password'}
+                      maxLength={72}
+                      className="field-input pr-10 pl-9"
+                      value={password}
+                      onChange={(e) => setPassword(e.target.value)}
+                      onBlur={() => {
+                        setCapsOn(false);
+                        setTouched((t) => ({ ...t, password: true }));
+                      }}
+                      placeholder={effectiveMode === 'signup' ? 'Cree una contraseña segura' : 'Su contraseña'}
+                      aria-invalid={Boolean(passwordError)}
+                    />
+                    <button
+                      type="button"
+                      className="absolute top-1/2 right-2 -translate-y-1/2 rounded-md p-1 opacity-70 hover:opacity-100"
+                      onClick={() => setShowPassword((v) => !v)}
+                      aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                      tabIndex={-1}
+                    >
+                      {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+                    </button>
+                  </div>
+                  {capsOn && (
+                    <p className="mt-1 flex items-center gap-1 text-xs font-semibold" style={{ color: 'var(--warn-ink)' }}>
+                      <AlertTriangle size={13} /> Bloq Mayús está activado
+                    </p>
+                  )}
+                  {passwordError && <p className="mt-1 text-xs font-semibold" style={{ color: 'var(--danger-ink)' }}>{passwordError}</p>}
 
-              <button type="submit" disabled={busy} className="btn btn-primary mt-1 w-full py-2.5">
-                {mode === 'signin' ? <LogIn size={15} /> : <UserPlus size={15} />}
-                {busy ? 'Accediendo...' : mode === 'signin' ? 'Entrar al sistema' : 'Registrar cuenta'}
+                  {effectiveMode === 'signup' && password.length > 0 && (
+                    <div className="mt-2 space-y-1.5">
+                      <div className="flex gap-1" aria-hidden="true">
+                        {[0, 1, 2, 3].map((i) => (
+                          <span
+                            key={i}
+                            className="h-1.5 flex-1 rounded-full"
+                            style={{
+                              backgroundColor:
+                                i < pwCheck.score
+                                  ? pwCheck.score <= 1
+                                    ? 'var(--danger-ink)'
+                                    : pwCheck.score === 2
+                                      ? 'var(--warn-ink)'
+                                      : 'var(--ok-ink)'
+                                  : 'var(--border)',
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div className="text-xs font-bold">Seguridad: {pwCheck.label}</div>
+                      <ul className="grid gap-0.5 text-[11px] font-medium sm:grid-cols-2">
+                        {pwCheck.rules.map((r) => (
+                          <li key={r.text} className="flex items-center gap-1" style={{ color: r.ok ? 'var(--ok-ink)' : 'var(--ink-muted)' }}>
+                            {r.ok ? <CheckCircle2 size={12} /> : <Circle size={12} />} {r.text}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {effectiveMode === 'signup' && (
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold" style={{ color: 'var(--ink-muted)' }} htmlFor="login-confirm">
+                    Confirmar contraseña
+                  </label>
+                  <input
+                    id="login-confirm"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="new-password"
+                    maxLength={72}
+                    className="field-input"
+                    value={confirm}
+                    onChange={(e) => setConfirm(e.target.value)}
+                    onBlur={() => setTouched((t) => ({ ...t, confirm: true }))}
+                    placeholder="Repita la contraseña"
+                    aria-invalid={Boolean(confirmError)}
+                  />
+                  {confirmError && <p className="mt-1 text-xs font-semibold" style={{ color: 'var(--danger-ink)' }}>{confirmError}</p>}
+                </div>
+              )}
+
+              {effectiveMode === 'signin' && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                  <label className="flex items-center gap-1.5">
+                    <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+                    Recordar mi correo
+                  </label>
+                  <button
+                    type="button"
+                    className="cursor-pointer border-0 bg-transparent p-0 font-semibold underline"
+                    onClick={() => {
+                      setResetMode(true);
+                      setError(null);
+                      setMessage(null);
+                    }}
+                  >
+                    ¿Olvidó su contraseña?
+                  </button>
+                </div>
+              )}
+
+              {lockLeft > 0 && effectiveMode === 'signin' && (
+                <div
+                  className="flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold"
+                  style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-ink)' }}
+                  role="alert"
+                >
+                  <ShieldCheck size={15} /> Acceso bloqueado temporalmente. Intente de nuevo en {formatLockout(lockLeft)}.
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={busy || (effectiveMode === 'signin' && lockLeft > 0)}
+                className="btn btn-primary mt-1 w-full py-2.5"
+              >
+                {busy ? (
+                  <Loader2 size={15} className="animate-spin" />
+                ) : effectiveMode === 'signin' ? (
+                  <LogIn size={15} />
+                ) : effectiveMode === 'signup' ? (
+                  <UserPlus size={15} />
+                ) : (
+                  <Mail size={15} />
+                )}
+                {busy
+                  ? 'Procesando...'
+                  : effectiveMode === 'signin'
+                    ? 'Entrar al sistema'
+                    : effectiveMode === 'signup'
+                      ? 'Registrar cuenta'
+                      : 'Enviar enlace'}
               </button>
+
+              {resetMode && (
+                <button
+                  type="button"
+                  className="w-full cursor-pointer border-0 bg-transparent p-0 text-xs font-semibold underline"
+                  onClick={() => {
+                    setResetMode(false);
+                    setError(null);
+                    setMessage(null);
+                  }}
+                >
+                  Volver a iniciar sesión
+                </button>
+              )}
             </form>
-          ) : (
-            <div
-              className="mb-5 space-y-2 rounded-2xl border p-4 text-xs"
-              style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--divider)' }}
-            >
-              <div className="font-semibold">Conexión a Supabase pendiente</div>
-              <p className="leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
-                Ejecute <code>supabase/schema.sql</code> en su proyecto Supabase y configure{' '}
-                <code>VITE_SUPABASE_URL</code> y <code>VITE_SUPABASE_ANON_KEY</code> para sincronización multi-caja en la nube.
-              </p>
+          ) : null}
+
+          {localModeAllowed && (
+            <div className="mt-5 border-t pt-4" style={{ borderColor: 'var(--divider)' }}>
+              <button type="button" className="btn btn-primary w-full py-2.5" onClick={() => void enterLocalMode()}>
+                <Database size={15} />
+                Entrar en modo local (IndexedDB)
+              </button>
             </div>
           )}
-
-          <div className="mt-5 border-t pt-4" style={{ borderColor: 'var(--divider)' }}>
-            <button type="button" className="btn btn-primary w-full py-2.5" onClick={() => void enterLocalMode()}>
-              <Database size={15} />
-              Entrar en modo local (IndexedDB)
-            </button>
-          </div>
         </BentoCard>
       </BentoGrid>
     </main>

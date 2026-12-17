@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Banknote,
-  CreditCard,
   Download,
   Edit3,
-  FileText,
+  Eye,
   Mail,
   MapPin,
   Phone,
@@ -14,7 +13,6 @@ import {
   Search,
   Trash2,
   Users,
-  Wallet,
   X,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
@@ -35,6 +33,11 @@ import {
   saveCustomer,
 } from '@/services/posBackend';
 import type { CustomerCreditPaymentRow, CustomerRow, QuoteRow, SaleRow } from '@/types/database';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
+import { LargeModal } from '@/components/ui/LargeModal';
+import { SaleDetailModal } from '@/components/SaleDetailModal';
+import type { SaleDocument } from '@/types/domain';
 
 type CustomerFilterTab = 'all' | 'debtors' | 'active' | 'inactive';
 type HistoryTab = 'sales' | 'credit' | 'quotes';
@@ -71,6 +74,7 @@ export function CustomersPage() {
   const [form, setForm] = useState<Partial<CustomerRow> & { name: string }>(EMPTY_CUSTOMER_FORM);
 
   const [selectedCustomer, setSelectedCustomer] = useState<CustomerRow | null>(null);
+  const [saleDetail, setSaleDetail] = useState<SaleDocument | null>(null);
   const [historyTab, setHistoryTab] = useState<HistoryTab>('sales');
   const [statementSales, setStatementSales] = useState<SaleRow[]>([]);
   const [statementPayments, setStatementPayments] = useState<CustomerCreditPaymentRow[]>([]);
@@ -86,7 +90,6 @@ export function CustomersPage() {
   const [busy, setBusy] = useState(false);
 
   const denominations = useMemo(() => ctx?.denominations ?? [], [ctx]);
-  const canAssignCredit = hasPermission('customers.credit');
   const canManageCustomers = hasPermission('customers.manage');
 
   const portfolioStats = useMemo(() => {
@@ -227,6 +230,14 @@ export function CustomersPage() {
     }
   };
 
+  const handleViewCustomerSale = async (saleId: string) => {
+    try {
+      setSaleDetail(await fetchSaleDocument(saleId));
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger');
+    }
+  };
+
   const handleReprintCustomerSale = async (saleId: string) => {
     try {
       const doc = await fetchSaleDocument(saleId);
@@ -306,10 +317,7 @@ export function CustomersPage() {
   const statementCols: ExportColumn<SaleRow>[] = [
     { header: 'Folio', value: (r) => `#${String(r.folio).padStart(6, '0')}` },
     { header: 'Fecha', value: (r) => new Date(r.created_at).toLocaleDateString('es-NI') },
-    { header: 'Tipo', value: (r) => (r.is_credit ? 'Crédito' : 'Contado') },
-    { header: 'Vencimiento', value: (r) => r.due_date ?? '-' },
     { header: 'Total factura', value: (r) => r.total },
-    { header: 'Saldo pendiente', value: (r) => r.balance_due },
   ];
 
   const today = new Date().toISOString().slice(0, 10);
@@ -318,9 +326,9 @@ export function CustomersPage() {
     <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">Directorio de Clientes, Crédito e Historial</h1>
+          <h1 className="text-2xl font-bold tracking-tight">Directorio de Clientes e Historial</h1>
           <p className="mt-0.5 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
-            Gestión integral de clientes (RUC/cédula, teléfono, dirección, cupo de crédito, abonos e historial completo de compras)
+            Gestión de clientes (RUC/cédula, teléfono, dirección e historial completo de compras)
           </p>
         </div>
 
@@ -338,47 +346,8 @@ export function CustomersPage() {
         )}
       </div>
 
-      {/* KPIs de Cartera y Directorio */}
-      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
-        <BentoCard hero className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-sm">
-            <span className="font-semibold" style={{ color: 'var(--hero-muted)' }}>
-              Cartera total por cobrar
-            </span>
-            <Wallet size={16} style={{ color: 'var(--hero-muted)' }} />
-          </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            <AnimatedCounter value={portfolioStats.totalReceivable} format="currency" />
-          </div>
-          <div className="mt-2 text-xs font-medium" style={{ color: 'var(--hero-muted)' }}>
-            {portfolioStats.activeDebtors} cliente(s) con saldo pendiente
-          </div>
-        </BentoCard>
-
-        <BentoCard className="flex flex-col justify-between p-4">
-          <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-            <span>Cupo total disponible</span>
-            <CreditCard size={16} />
-          </div>
-          <div className="mt-2 text-2xl font-bold tracking-tight">
-            <AnimatedCounter value={portfolioStats.totalAvailable} format="currency" />
-          </div>
-          <div className="mt-2.5 space-y-1">
-            <div className="h-2 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--surface-muted)' }}>
-              <div
-                className="h-full rounded-full transition-all"
-                style={{
-                  width: `${portfolioStats.utilizationPct}%`,
-                  backgroundColor: portfolioStats.utilizationPct > 80 ? 'var(--brand-amber)' : 'var(--brand-blue)',
-                }}
-              />
-            </div>
-            <div className="text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-              Uso de línea: {portfolioStats.utilizationPct}% de {formatMoney(portfolioStats.totalLimit)}
-            </div>
-          </div>
-        </BentoCard>
-
+      {/* KPIs del directorio */}
+      <div className="grid gap-3.5 sm:grid-cols-2">
         <BentoCard className="flex flex-col justify-between p-4">
           <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
             <span>Notas de crédito a favor</span>
@@ -430,7 +399,6 @@ export function CustomersPage() {
             onChange={setFilterTab}
             options={[
               { value: 'all', label: 'Todos', count: customers.length },
-              { value: 'debtors', label: 'Con deuda', count: portfolioStats.activeDebtors },
               { value: 'active', label: 'Activos', count: portfolioStats.activeCount },
               { value: 'inactive', label: 'Inactivos', count: customers.length - portfolioStats.activeCount },
             ]}
@@ -439,7 +407,7 @@ export function CustomersPage() {
       </BentoCard>
 
       <div className="grid gap-4 lg:grid-cols-12">
-        <BentoCard largeRadius className="overflow-hidden lg:col-span-7">
+        <BentoCard largeRadius className="overflow-hidden lg:col-span-12">
           {filtered.length === 0 ? (
             <div className="space-y-3 p-8 text-center">
               <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
@@ -465,8 +433,7 @@ export function CustomersPage() {
                   <tr className="text-left">
                     <th>Cliente / Identificación</th>
                     <th>Dirección</th>
-                    <th className="text-right">Cupo / Plazo</th>
-                    <th className="text-right">Deuda actual</th>
+                    <th className="text-right">Saldo a favor</th>
                     <th>Estado</th>
                     <th className="text-right">Acciones</th>
                   </tr>
@@ -496,22 +463,11 @@ export function CustomersPage() {
                       <td className="max-w-[160px] truncate text-xs font-medium" title={c.address ?? ''}>
                         {c.address ?? '-'}
                       </td>
-                      <td className="text-right tabular-nums">
-                        <div className="font-semibold">{formatMoney(c.credit_limit)}</div>
-                        <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                          {c.credit_days} días
-                        </div>
-                      </td>
                       <td
                         className="text-right font-bold tabular-nums"
-                        style={{ color: c.balance > 0 ? 'var(--warn-ink)' : 'var(--ink)' }}
+                        style={{ color: c.store_credit > 0 ? 'var(--ok-ink)' : 'var(--ink-muted)' }}
                       >
-                        <div>{formatMoney(c.balance)}</div>
-                        {c.store_credit > 0 && (
-                          <div className="text-xs font-semibold" style={{ color: 'var(--ok-ink)' }}>
-                            A favor: {formatMoney(c.store_credit)}
-                          </div>
-                        )}
+                        {c.store_credit > 0 ? formatMoney(c.store_credit) : '-'}
                       </td>
                       <td>
                         <span
@@ -526,47 +482,33 @@ export function CustomersPage() {
                         </span>
                       </td>
                       <td className="text-right">
-                        <div className="inline-flex gap-1">
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => void loadStatement(c)}
-                            title="Ver historial y estado de cuenta"
-                          >
-                            <FileText size={14} /> Historial
-                          </button>
-                          {canManageCustomers && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2 py-1.5 text-xs"
-                                onClick={() => {
-                                  setForm(c);
-                                  setFormOpen(true);
-                                }}
-                                title="Editar cliente"
-                              >
-                                <Edit3 size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn min-h-0 px-2 py-1.5 text-xs"
-                                onClick={() => void handleToggleActive(c)}
-                                title={c.active ? 'Desactivar cliente' : 'Activar cliente'}
-                              >
-                                <Power size={14} />
-                              </button>
-                              <button
-                                type="button"
-                                className="btn btn-danger min-h-0 px-2 py-1.5 text-xs"
-                                onClick={() => void handleDeleteCustomer(c)}
-                                title="Eliminar cliente"
-                              >
-                                <Trash2 size={14} />
-                              </button>
-                            </>
-                          )}
-                        </div>
+                        <ActionsMenu
+                          items={[
+                            { label: 'Ver', icon: <Eye size={15} />, onClick: () => void loadStatement(c) },
+                            {
+                              label: 'Editar',
+                              icon: <Edit3 size={15} />,
+                              onClick: () => {
+                                setForm(c);
+                                setFormOpen(true);
+                              },
+                              hidden: !canManageCustomers,
+                            },
+                            {
+                              label: c.active ? 'Desactivar' : 'Activar',
+                              icon: <Power size={15} />,
+                              onClick: () => void handleToggleActive(c),
+                              hidden: !canManageCustomers,
+                            },
+                            {
+                              label: 'Eliminar',
+                              icon: <Trash2 size={15} />,
+                              onClick: () => void handleDeleteCustomer(c),
+                              hidden: !canManageCustomers,
+                              danger: true,
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -576,59 +518,66 @@ export function CustomersPage() {
           )}
         </BentoCard>
 
-        {/* Panel derecho: Ficha e Historial completo del cliente */}
-        <div className="lg:col-span-5">
-          {!selectedCustomer ? (
-            <BentoCard largeRadius className="flex h-full min-h-64 items-center justify-center p-6 text-center text-sm font-medium">
-              <span style={{ color: 'var(--ink-muted)' }}>
-                Seleccione un cliente en la tabla para consultar sus datos completos, historial de compras, cotizaciones y estado de cuenta.
-              </span>
-            </BentoCard>
-          ) : (
-            <BentoCard largeRadius className="space-y-4 p-5">
-              <div
-                className="flex flex-wrap items-start justify-between gap-2 border-b pb-3"
-                style={{ borderColor: 'var(--divider)' }}
-              >
-                <div>
-                  <h2 className="text-lg font-bold">{selectedCustomer.name}</h2>
-                  <p className="text-xs font-semibold tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                    Total histórico comprado: <strong style={{ color: 'var(--ink)' }}>{formatMoney(customerTotalBought)}</strong> · Cupo disponible:{' '}
-                    <strong style={{ color: 'var(--ok-ink)' }}>
-                      {formatMoney(Math.max(0, selectedCustomer.credit_limit - selectedCustomer.balance))}
-                    </strong>
-                  </p>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  <button
-                    type="button"
-                    className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                    disabled={statementSales.length === 0}
-                    onClick={() =>
-                      exportToXlsx(`historial-${selectedCustomer.name}`, 'HistorialCliente', statementCols, statementSales)
-                    }
-                  >
-                    <Download size={14} /> Excel
-                  </button>
-                  {selectedCustomer.balance > 0 && canManageCustomers && (
-                    <button
-                      type="button"
-                      className="btn btn-charge min-h-0 px-3 py-1.5 text-xs font-bold"
-                      onClick={() => {
-                        setPaySaleId('');
-                        setPayAmount(selectedCustomer.balance);
-                        setPayMethod('cash');
-                        setPayRef('');
-                        setPayCounts(emptyDenominationCounts(denominations));
-                        setPayModalOpen(true);
-                      }}
-                    >
-                      <Banknote size={14} /> Registrar Abono
-                    </button>
-                  )}
-                </div>
-              </div>
+      </div>
 
+      {/* Modal grande: ficha completa del cliente con historial de ventas */}
+      {selectedCustomer && (
+        <LargeModal
+          open
+          onClose={() => {
+            if (!saleDetail) setSelectedCustomer(null);
+          }}
+          title={selectedCustomer.name}
+          subtitle={
+            <>
+              Total histórico comprado: <strong style={{ color: 'var(--ink)' }}>{formatMoney(customerTotalBought)}</strong>
+              {' · '}
+              {selectedCustomer.active ? 'Activo' : 'Inactivo'}
+            </>
+          }
+          actions={
+            <>
+              {canManageCustomers && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => {
+                    setForm(selectedCustomer);
+                    setFormOpen(true);
+                  }}
+                >
+                  <Edit3 size={16} /> Editar
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn"
+                disabled={statementSales.length === 0}
+                onClick={() =>
+                  exportToXlsx(`historial-${selectedCustomer.name}`, 'HistorialCliente', statementCols, statementSales)
+                }
+              >
+                <Download size={16} /> Excel
+              </button>
+              {selectedCustomer.balance > 0 && canManageCustomers && (
+                <button
+                  type="button"
+                  className="btn btn-charge font-bold"
+                  onClick={() => {
+                    setPaySaleId('');
+                    setPayAmount(selectedCustomer.balance);
+                    setPayMethod('cash');
+                    setPayRef('');
+                    setPayCounts(emptyDenominationCounts(denominations));
+                    setPayModalOpen(true);
+                  }}
+                >
+                  <Banknote size={16} /> Registrar Abono
+                </button>
+              )}
+            </>
+          }
+        >
               {/* Resumen de ficha de contacto */}
               <div
                 className="grid gap-2 rounded-xl border p-3 text-xs sm:grid-cols-2"
@@ -665,7 +614,10 @@ export function CustomersPage() {
                 onChange={setHistoryTab}
                 options={[
                   { value: 'sales', label: 'Compras', count: statementSales.length },
-                  { value: 'credit', label: 'Crédito y Abonos', count: creditSales.length },
+                  // Solo para saldos pendientes de ventas a crédito anteriores
+                  ...(creditSales.length > 0
+                    ? [{ value: 'credit' as const, label: 'Saldos anteriores', count: creditSales.length }]
+                    : []),
                   { value: 'quotes', label: 'Cotizaciones', count: statementQuotes.length },
                 ]}
               />
@@ -689,7 +641,7 @@ export function CustomersPage() {
                             <th>Fecha</th>
                             <th>Condición</th>
                             <th className="text-right">Total</th>
-                            <th className="text-right">Ticket</th>
+                            <th className="text-right">Acciones</th>
                           </tr>
                         </thead>
                         <tbody>
@@ -702,14 +654,24 @@ export function CustomersPage() {
                               </td>
                               <td className="text-right font-bold tabular-nums">{formatMoney(s.total)}</td>
                               <td className="text-right">
-                                <button
-                                  type="button"
-                                  className="btn min-h-0 px-2 py-1 text-xs"
-                                  onClick={() => void handleReprintCustomerSale(s.id)}
-                                  title="Ver o reimprimir ticket"
-                                >
-                                  <Printer size={13} />
-                                </button>
+                                <div className="inline-flex gap-1.5">
+                                  <button
+                                    type="button"
+                                    className="btn min-h-0 px-2.5 py-1 text-xs"
+                                    onClick={() => void handleViewCustomerSale(s.id)}
+                                    title="Ver detalle completo de la venta y su factura"
+                                  >
+                                    <Eye size={14} /> Ver
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn min-h-0 px-2 py-1 text-xs"
+                                    onClick={() => void handleReprintCustomerSale(s.id)}
+                                    title="Reimprimir ticket"
+                                  >
+                                    <Printer size={13} />
+                                  </button>
+                                </div>
                               </td>
                             </tr>
                           ))}
@@ -821,10 +783,17 @@ export function CustomersPage() {
                   )}
                 </div>
               )}
-            </BentoCard>
-          )}
-        </div>
-      </div>
+        </LargeModal>
+      )}
+
+      <SaleDetailModal
+        doc={saleDetail}
+        onClose={() => setSaleDetail(null)}
+        onReprint={(doc) => {
+          void logClientAuditEvent('sales.reprint', 'sales', doc.sale.id, { folio: doc.sale.folio }, selectedRegister?.id);
+          openReceipt({ ...doc, isReprint: true }, false);
+        }}
+      />
 
       {/* Modal crear/editar cliente */}
       {formOpen && (
@@ -866,9 +835,13 @@ export function CustomersPage() {
                 <label className="mb-1 block text-xs font-bold">Teléfono / WhatsApp</label>
                 <input
                   className="field-input text-sm"
-                  placeholder="Ej. 8888-0000"
+                  placeholder="Ej. 88880000"
                   value={form.phone ?? ''}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value })}
+                  inputMode="numeric"
+                  maxLength={8}
+                  pattern="\d{8}"
+                  title="Número de teléfono de 8 dígitos"
+                  onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/\D/g, '').slice(0, 8) })}
                 />
               </div>
               <div className="sm:col-span-2">
@@ -888,30 +861,6 @@ export function CustomersPage() {
                   placeholder="Domicilio, barrio o dirección de entrega"
                   value={form.address ?? ''}
                   onChange={(e) => setForm({ ...form, address: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold">Límite de crédito (C$)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  disabled={!canAssignCredit}
-                  className="field-input text-sm tabular-nums"
-                  value={form.credit_limit ?? 0}
-                  onChange={(e) => setForm({ ...form, credit_limit: Number(e.target.value) })}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-bold">Plazo de crédito (días)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step={1}
-                  disabled={!canAssignCredit}
-                  className="field-input text-sm tabular-nums"
-                  value={form.credit_days ?? 0}
-                  onChange={(e) => setForm({ ...form, credit_days: Number(e.target.value) })}
                 />
               </div>
               <div className="sm:col-span-2">
@@ -975,7 +924,7 @@ export function CustomersPage() {
               <div className="grid gap-3 sm:grid-cols-3">
                 <div>
                   <label className="mb-1 block text-xs font-bold">Aplicar a</label>
-                  <select className="field-input text-sm" value={paySaleId} onChange={(e) => setPaySaleId(e.target.value)}>
+                  <SearchableSelect className="field-input text-sm" value={paySaleId} onChange={(e) => setPaySaleId(e.target.value)}>
                     <option value="">Facturas más antiguas (FIFO)</option>
                     {creditSales
                       .filter((s) => s.balance_due > 0)
@@ -984,7 +933,7 @@ export function CustomersPage() {
                           #{String(s.folio).padStart(6, '0')} ({formatMoney(s.balance_due)})
                         </option>
                       ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold">Monto a abonar (C$) *</label>

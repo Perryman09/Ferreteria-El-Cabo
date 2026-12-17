@@ -5,45 +5,39 @@ import {
   ArrowUpCircle,
   ArrowUpDown,
   BarChart3,
+  Banknote,
   CheckCircle2,
   Coins,
+  History,
+  TrendingUp,
   FileSpreadsheet,
   Lock,
   RefreshCw,
   ShieldCheck,
   Vault,
   Wallet,
-  X,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
+import { CloseCashModal, ORDERED_METHODS, PAYMENT_METHOD_LABELS, computeCloseMetrics } from '@/components/CloseCashModal';
 import { useApp } from '@/context/AppContext';
-import { breakdownTotal } from '@/lib/coinChange';
+import { breakdownTotal, greedyCashBreakdown, planChange, type Breakdown } from '@/lib/coinChange';
 import { exportToPdf } from '@/lib/exportUtils';
 import { formatMoney, round2 } from '@/lib/money';
 import {
-  closeCashSessionBlind,
+  fetchCashSessionsHistory,
+  fetchSessionCashPayments,
   filterSupportedDenominations,
   getCashSessionSummary,
   openCashSession,
   registerCashMovement,
 } from '@/services/posBackend';
-import type { PaymentMethod } from '@/types/database';
+import type { CashSessionRow, PaymentMethod } from '@/types/database';
 import type { CashSessionSummary } from '@/types/domain';
 
 type CashTab = 'drawer' | 'movement' | 'x_cut' | 'z_close';
-
-const PAYMENT_METHOD_LABELS: Record<PaymentMethod, string> = {
-  cash: 'Efectivo',
-  card: 'Tarjeta (POS)',
-  transfer: 'Transferencia bancaria',
-  credit: 'Crédito',
-  store_credit: 'Saldo a favor / Nota de crédito',
-};
-
-const ORDERED_METHODS: PaymentMethod[] = ['cash', 'card', 'transfer', 'credit', 'store_credit'];
 
 export function CashPage() {
   const {
@@ -77,6 +71,17 @@ export function CashPage() {
   const [movCounts, setMovCounts] = useState<Record<string, number>>(() =>
     emptyDenominationCounts(denominations),
   );
+  // Monto total directo (sin obligar a llenar el desglose por denominaciones)
+  const [movDirectAmount, setMovDirectAmount] = useState('');
+
+  // Efectivo del turno: pagos en efectivo por venta y resumen (para tarjetas estimadas)
+  const [sessionCashPayments, setSessionCashPayments] = useState<number[]>([]);
+  const [liveSummary, setLiveSummary] = useState<CashSessionSummary | null>(null);
+
+  // Historial de cierres / turnos de caja
+  const [sessionHistory, setSessionHistory] = useState<CashSessionRow[]>([]);
+  const [historyNames, setHistoryNames] = useState<Record<string, string>>({});
+  const [loadingHistory, setLoadingHistory] = useState(false);
 
   const [xSummary, setXSummary] = useState<CashSessionSummary | null>(null);
   const [closeSummary, setCloseSummary] = useState<CashSessionSummary | null>(null);
@@ -129,6 +134,104 @@ export function CashPage() {
 
   const currentDrawerTotal = useMemo(() => breakdownTotal(drawer), [drawer]);
 
+  const loadSessionHistory = useCallback(async () => {
+    setLoadingHistory(true);
+    try {
+      const res = await fetchCashSessionsHistory(60);
+      setSessionHistory(res.sessions);
+      setHistoryNames(res.names);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    void loadSessionHistory();
+  }, [loadSessionHistory, activeSession?.id]);
+
+  // Recalcula el efectivo del turno cada vez que cambia la gaveta (ventas, entradas, retiros)
+  useEffect(() => {
+    if (!activeSession) {
+      setSessionCashPayments([]);
+      setLiveSummary(null);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([fetchSessionCashPayments(activeSession.id), getCashSessionSummary(activeSession.id)])
+      .then(([pays, sum]) => {
+        if (cancelled) return;
+        setSessionCashPayments(pays);
+        setLiveSummary(sum);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession, drawer]);
+
+  /**
+   * Efectivo estimado en caja dividido en billetes y monedas. En cada pago en efectivo, las
+   * decenas van a billetes (el billete más pequeño es C$ 10) y las unidades/fracciones a monedas.
+   * Ej.: un pago de C$ 34 → C$ 30 en billetes y C$ 4 en monedas.
+   */
+  const cashEstimate = useMemo(() => {
+    const splitAmount = (amount: number) => {
+      const safe = Math.max(0, round2(amount));
+      const bills = Math.floor(safe / 10) * 10;
+      return { bills, coins: round2(safe - bills) };
+    };
+    const kindOf = (value: number) => denominations.find((d) => Math.abs(d.value - value) < 0.001)?.kind ?? (value >= 10 ? 'bill' : 'coin');
+    const splitBreakdown = (bd: Breakdown) => {
+      let bills = 0;
+      let coins = 0;
+      for (const e of bd) {
+        if (kindOf(e.value) === 'bill') bills += e.value * e.qty;
+        else coins += e.value * e.qty;
+      }
+      return { bills: round2(bills), coins: round2(coins) };
+    };
+
+    let bills = 0;
+    let coins = 0;
+    // Fondo inicial
+    const openingBd = Array.isArray(activeSession?.opening_breakdown)
+      ? (activeSession?.opening_breakdown as unknown as Breakdown)
+      : [];
+    const opening = openingBd.length > 0 ? splitBreakdown(openingBd) : splitAmount(activeSession?.opening_amount ?? 0);
+    bills += opening.bills;
+    coins += opening.coins;
+    // Ventas en efectivo
+    let salesCash = 0;
+    for (const amount of sessionCashPayments) {
+      const s = splitAmount(amount);
+      bills += s.bills;
+      coins += s.coins;
+      salesCash += amount;
+    }
+    // Entradas y retiros manuales
+    let deposits = 0;
+    for (const m of liveSummary?.movements ?? []) {
+      const s = splitAmount(Math.abs(m.amount));
+      if (m.type === 'deposit') {
+        bills += s.bills;
+        coins += s.coins;
+        deposits += Math.abs(m.amount);
+      } else {
+        bills -= s.bills;
+        coins -= s.coins;
+      }
+    }
+    return {
+      bills: round2(Math.max(0, bills)),
+      coins: round2(Math.max(0, coins)),
+      cashIn: round2(salesCash + deposits),
+      salesCash: round2(salesCash),
+      deposits: round2(deposits),
+    };
+  }, [activeSession, sessionCashPayments, liveSummary, denominations]);
+
   const drawerStats = useMemo(() => {
     let billsTotal = 0;
     let coinsTotal = 0;
@@ -157,35 +260,10 @@ export function CashPage() {
     [denominations, zCounts],
   );
 
-  const closeMetrics = useMemo(() => {
-    const openingAmount = closeSummary?.session.opening_amount ?? activeSession?.opening_amount ?? 0;
-    const salesTotal = closeSummary?.sales_total ?? 0;
-    const salesCount = closeSummary?.sales_count ?? 0;
-    const byMethod = closeSummary?.by_method ?? {};
-    const cashSales = byMethod.cash ?? 0;
-    const movements = closeSummary?.movements ?? [];
-    const deposits = movements.filter((m) => m.type === 'deposit');
-    const withdrawals = movements.filter((m) => m.type === 'withdrawal');
-    const depositsTotal = round2(deposits.reduce((acc, m) => acc + Math.abs(m.amount), 0));
-    const withdrawalsTotal = round2(withdrawals.reduce((acc, m) => acc + Math.abs(m.amount), 0));
-    const expectedCash = round2(closeSummary?.expected_cash ?? currentDrawerTotal);
-    const difference = round2(countedCloseCash - expectedCash);
-
-    return {
-      openingAmount,
-      salesTotal,
-      salesCount,
-      byMethod,
-      cashSales,
-      movements,
-      deposits,
-      withdrawals,
-      depositsTotal,
-      withdrawalsTotal,
-      expectedCash,
-      difference,
-    };
-  }, [closeSummary, activeSession, currentDrawerTotal, countedCloseCash]);
+  const closeMetrics = useMemo(
+    () => computeCloseMetrics(closeSummary, activeSession?.opening_amount ?? 0, currentDrawerTotal, countedCloseCash),
+    [closeSummary, activeSession, currentDrawerTotal, countedCloseCash],
+  );
 
   if (!ctx || !selectedRegister) return null;
 
@@ -241,10 +319,24 @@ export function CashPage() {
     if (!activeSession) return;
     setBusy(true);
     try {
-      const bd = countsToBreakdown(denominations, movCounts);
+      let bd = countsToBreakdown(denominations, movCounts);
+      const direct = round2(Math.max(0, Number(movDirectAmount) || 0));
+      if (direct > 0) {
+        // Monto directo: se arma el desglose automáticamente
+        if (movType === 'deposit') {
+          bd = greedyCashBreakdown(direct, denominations);
+        } else {
+          const plan = planChange(direct, drawer);
+          if (!plan.exact) {
+            throw new Error(`No hay piezas en la gaveta para retirar exactamente ${formatMoney(direct)}. Indique el desglose manualmente.`);
+          }
+          bd = plan.exact.breakdown;
+        }
+      }
       await registerCashMovement(activeSession.id, selectedRegister.id, movType, bd, movReason);
       await refreshSession();
       setMovCounts(emptyDenominationCounts(denominations));
+      setMovDirectAmount('');
       setMovReason('');
       setTab('drawer');
       notify('Movimiento de efectivo registrado.', 'ok');
@@ -296,25 +388,6 @@ export function CashPage() {
     }
   };
 
-  const handleConfirmDefinitiveClose = async () => {
-    if (!activeSession) return;
-    setBusy(true);
-    try {
-      const bd = countsToBreakdown(denominations, zCounts);
-      const result = await closeCashSessionBlind(activeSession.id, bd, zNotes);
-      setConfirmCloseOpen(false);
-      setZResult(result);
-      setZCounts(emptyDenominationCounts(denominations));
-      setZNotes('');
-      await refreshSession();
-      notify('Cierre de caja confirmado correctamente.', 'ok');
-    } catch (err) {
-      notify(err instanceof Error ? err.message : String(err), 'danger');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const exportZReportPdf = (sum: CashSessionSummary) => {
     const depositsSum = round2(
       sum.movements.filter((m) => m.type === 'deposit').reduce((acc, m) => acc + Math.abs(m.amount), 0),
@@ -337,22 +410,26 @@ export function CashPage() {
         { label: '  · Ventas en Efectivo', value: formatMoney(sum.by_method.cash ?? 0) },
         { label: '  · Ventas con Tarjeta', value: formatMoney(sum.by_method.card ?? 0) },
         { label: '  · Ventas por Transferencia', value: formatMoney(sum.by_method.transfer ?? 0) },
-        { label: '  · Ventas al Crédito', value: formatMoney(sum.by_method.credit ?? 0) },
-        { label: 'IVA recaudado', value: formatMoney(sum.tax_total) },
         { label: 'Abonos de clientes en turno', value: formatMoney(sum.credit_payments_total) },
         { label: 'Devoluciones en turno', value: formatMoney(sum.returns_total) },
         { label: 'Entradas manuales de efectivo', value: formatMoney(depositsSum) },
         { label: 'Salidas / Retiros manuales de efectivo', value: formatMoney(withdrawalsSum) },
         { label: 'Total esperado en gaveta', value: formatMoney(sum.expected_cash ?? 0) },
         { label: 'Efectivo físico contado', value: formatMoney(sum.counted_cash ?? 0) },
-        { label: 'Diferencia (Sobrante / Faltante)', value: formatMoney(sum.difference ?? 0) },
+        {
+          label:
+            Math.abs(sum.difference ?? 0) < 0.005
+              ? 'Diferencia (Caja cuadrada)'
+              : (sum.difference ?? 0) > 0
+                ? 'Sobrante de caja'
+                : 'Faltante de caja',
+          value: formatMoney(Math.abs(sum.difference ?? 0)),
+        },
       ],
       footerNote: sum.session.closing_notes ? `Observaciones: ${sum.session.closing_notes}` : undefined,
     });
   };
 
-  const billsRatioPct =
-    currentDrawerTotal > 0 ? Math.round((drawerStats.billsTotal / currentDrawerTotal) * 100) : 0;
   const healthyDenomPct =
     denominations.length > 0 ? Math.round((drawerStats.optimalDenoms / denominations.length) * 100) : 100;
 
@@ -405,8 +482,8 @@ export function CashPage() {
         </div>
       </div>
 
-      {/* Franja ejecutiva Bento de 4 tarjetas */}
-      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+      {/* Franja ejecutiva Bento de tarjetas */}
+      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-3">
         <BentoCard hero className="flex flex-col justify-between p-4">
           <div className="flex items-center justify-between gap-2 text-sm">
             <span className="font-semibold" style={{ color: 'var(--hero-muted)' }}>
@@ -451,35 +528,40 @@ export function CashPage() {
 
         <BentoCard className="flex flex-col justify-between p-4">
           <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-            <span>Composición Billetes / Monedas</span>
+            <span>Ingresos de efectivo a caja</span>
+            <TrendingUp size={16} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums" style={{ color: 'var(--ok-ink)' }}>
+            <AnimatedCounter value={cashEstimate.cashIn} format="currency" />
+          </div>
+          <div className="mt-2 text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+            Ventas {formatMoney(cashEstimate.salesCash)} · Entradas {formatMoney(cashEstimate.deposits)}
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            <span>Billetes estimado en caja</span>
+            <Banknote size={16} />
+          </div>
+          <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums" style={{ color: 'var(--ink)' }}>
+            <AnimatedCounter value={cashEstimate.bills} format="currency" />
+          </div>
+          <div className="mt-2 text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+            Conteo físico en gaveta: {formatMoney(drawerStats.billsTotal)}
+          </div>
+        </BentoCard>
+
+        <BentoCard className="flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            <span>Monedas estimado en caja</span>
             <Coins size={16} />
           </div>
-          <div className="mt-2 flex items-baseline justify-between gap-2 tabular-nums">
-            <span className="text-xl font-bold" style={{ color: 'var(--ink)' }}>
-              {formatMoney(drawerStats.billsTotal)}
-            </span>
-            <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-              {formatMoney(drawerStats.coinsTotal)} mon.
-            </span>
+          <div className="mt-2 text-2xl font-bold tracking-tight tabular-nums" style={{ color: 'var(--ink)' }}>
+            <AnimatedCounter value={cashEstimate.coins} format="currency" />
           </div>
-          <div className="mt-2.5 space-y-1">
-            <div
-              className="flex h-2 w-full overflow-hidden rounded-full"
-              style={{ backgroundColor: 'var(--surface-muted)' }}
-            >
-              <div
-                className="h-full transition-all"
-                style={{ width: `${billsRatioPct}%`, backgroundColor: 'var(--brand-blue)' }}
-              />
-              <div
-                className="h-full transition-all"
-                style={{ width: `${100 - billsRatioPct}%`, backgroundColor: 'var(--brand-indigo)' }}
-              />
-            </div>
-            <div className="flex justify-between text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-              <span>{billsRatioPct}% billetes</span>
-              <span>{drawerStats.totalPieces} piezas totales</span>
-            </div>
+          <div className="mt-2 text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+            Conteo físico en gaveta: {formatMoney(drawerStats.coinsTotal)}
           </div>
         </BentoCard>
 
@@ -602,7 +684,7 @@ export function CashPage() {
                     : 'Faltante de caja'}
               </div>
               <div className="mt-1 text-xl font-bold">
-                <AnimatedCounter value={zResult.difference ?? 0} format="currency" />
+                <AnimatedCounter value={Math.abs(zResult.difference ?? 0)} format="currency" />
               </div>
             </div>
           </div>
@@ -901,12 +983,39 @@ export function CashPage() {
                   </div>
                 </div>
 
-                <DenominationGrid
-                  denominations={denominations}
-                  counts={movCounts}
-                  onChange={setMovCounts}
-                  availableInDrawer={drawer}
-                />
+                <div
+                  className="grid gap-3 rounded-xl border p-4 sm:grid-cols-12 sm:items-end"
+                  style={{ borderColor: 'var(--border-strong)', backgroundColor: 'var(--surface-muted)' }}
+                >
+                  <div className="sm:col-span-5">
+                    <label className="mb-1.5 block text-sm font-bold" style={{ color: 'var(--ink)' }}>
+                      {movType === 'deposit' ? 'Monto a reponer (C$)' : 'Monto a retirar (C$)'}
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.5"
+                      inputMode="decimal"
+                      className="field-input text-lg font-bold tabular-nums"
+                      placeholder="0.00"
+                      value={movDirectAmount}
+                      onChange={(e) => setMovDirectAmount(e.target.value)}
+                    />
+                  </div>
+                  <p className="text-sm font-medium sm:col-span-7" style={{ color: 'var(--ink-muted)' }}>
+                    Escriba el monto total directamente; el desglose por denominaciones es opcional y se calcula solo.
+                    Si prefiere indicar las piezas, deje este campo vacío y use la tabla de abajo.
+                  </p>
+                </div>
+
+                {!movDirectAmount.trim() && (
+                  <DenominationGrid
+                    denominations={denominations}
+                    counts={movCounts}
+                    onChange={setMovCounts}
+                    availableInDrawer={drawer}
+                  />
+                )}
 
                 <div className="flex justify-end">
                   <button type="submit" disabled={busy} className="btn btn-primary text-sm font-bold">
@@ -1139,7 +1248,8 @@ export function CashPage() {
 
                     <div className="space-y-1.5 text-sm">
                       {ORDERED_METHODS.filter(
-                        (method) => method !== 'store_credit' || (closeMetrics.byMethod[method] ?? 0) > 0,
+                        (method) =>
+                          (method !== 'store_credit' && method !== 'credit') || (closeMetrics.byMethod[method] ?? 0) > 0,
                       ).map((method) => {
                         const val = closeMetrics.byMethod[method] ?? 0;
                         const isCash = method === 'cash';
@@ -1357,9 +1467,9 @@ export function CashPage() {
                             : 'Diferencia: Faltante en caja'}
                       </div>
                       <div className="mt-1 text-2xl font-bold">
-                        {closeMetrics.difference > 0
-                          ? `+${formatMoney(closeMetrics.difference)}`
-                          : formatMoney(closeMetrics.difference)}
+                        {isBalanced
+                          ? formatMoney(0)
+                          : `${isSurplus ? '+' : '−'}${formatMoney(Math.abs(closeMetrics.difference))}`}
                       </div>
                       <div className="mt-1 text-xs font-semibold">
                         {isBalanced
@@ -1403,222 +1513,105 @@ export function CashPage() {
         </div>
       )}
 
-      {/* Modal de confirmación final con el resumen completo del día */}
-      {confirmCloseOpen && activeSession && (
-        <div
-          className="no-print modal-backdrop fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirmar cierre definitivo de caja"
-        >
-          <div className="modal-panel max-h-[90vh] w-full max-w-2xl overflow-y-auto p-6">
-            <div
-              className="mb-4 flex items-center justify-between border-b pb-3"
-              style={{ borderColor: 'var(--border)' }}
-            >
-              <div>
-                <h2 className="text-lg font-bold" style={{ color: 'var(--ink)' }}>
-                  Confirmar Cierre Definitivo · {selectedRegister.name}
-                </h2>
-                <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                  Verifique el resumen completo de las operaciones de hoy antes de cerrar el turno.
-                </p>
-              </div>
-              <button
-                type="button"
-                className="btn min-h-0 p-2"
-                onClick={() => setConfirmCloseOpen(false)}
-                aria-label="Cerrar ventana"
-              >
-                <X size={17} />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-sm">
-              {/* 1. Apertura y Ventas del Día */}
-              <div
-                className="rounded-2xl border p-4 space-y-2.5"
-                style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
-              >
-                <div className="flex items-center justify-between font-bold" style={{ color: 'var(--ink)' }}>
-                  <span>Monto de apertura / Saldo inicial</span>
-                  <span className="tabular-nums">{formatMoney(closeMetrics.openingAmount)}</span>
-                </div>
-                <div
-                  className="border-t pt-2.5 space-y-1.5"
-                  style={{ borderColor: 'var(--border)' }}
-                >
-                  <div className="flex items-center justify-between font-bold" style={{ color: 'var(--ink)' }}>
-                    <span>Total de ventas del día ({closeMetrics.salesCount})</span>
-                    <span className="tabular-nums">{formatMoney(closeMetrics.salesTotal)}</span>
-                  </div>
-                  {ORDERED_METHODS.filter(
-                    (m) => m === 'cash' || (closeMetrics.byMethod[m] ?? 0) > 0,
-                  ).map((method) => (
-                    <div
-                      key={method}
-                      className="flex items-center justify-between pl-3 text-xs font-semibold"
-                      style={{ color: method === 'cash' ? 'var(--ink)' : 'var(--ink-muted)' }}
-                    >
-                      <span>· {PAYMENT_METHOD_LABELS[method]}</span>
-                      <span className="tabular-nums">{formatMoney(closeMetrics.byMethod[method] ?? 0)}</span>
-                    </div>
-                  ))}
-                  {(closeSummary?.credit_payments_total ?? 0) > 0 && (
-                    <div
-                      className="flex items-center justify-between pl-3 text-xs font-semibold"
-                      style={{ color: 'var(--ink-muted)' }}
-                    >
-                      <span>· Abonos de crédito recibidos</span>
-                      <span className="tabular-nums">
-                        {formatMoney(closeSummary?.credit_payments_total ?? 0)}
-                      </span>
-                    </div>
-                  )}
-                  {(closeSummary?.returns_total ?? 0) > 0 && (
-                    <div
-                      className="flex items-center justify-between pl-3 text-xs font-semibold"
-                      style={{ color: 'var(--danger-ink)' }}
-                    >
-                      <span>· Devoluciones en turno</span>
-                      <span className="tabular-nums">-{formatMoney(closeSummary?.returns_total ?? 0)}</span>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 2. Entradas y Salidas Manuales */}
-              <div className="rounded-2xl border p-4 space-y-2" style={{ borderColor: 'var(--border)' }}>
-                <div className="font-bold" style={{ color: 'var(--ink)' }}>
-                  Entradas y salidas manuales de efectivo hoy
-                </div>
-                <div className="grid grid-cols-2 gap-3 text-xs font-bold tabular-nums">
-                  <div
-                    className="rounded-xl border px-3 py-2"
-                    style={{
-                      backgroundColor: 'var(--ok-bg)',
-                      borderColor: 'var(--ok-border)',
-                      color: 'var(--ok-ink)',
-                    }}
-                  >
-                    Entradas ({closeMetrics.deposits.length}): +{formatMoney(closeMetrics.depositsTotal)}
-                  </div>
-                  <div
-                    className="rounded-xl border px-3 py-2"
-                    style={{
-                      backgroundColor: 'var(--warn-bg)',
-                      borderColor: 'var(--warn-border)',
-                      color: 'var(--warn-ink)',
-                    }}
-                  >
-                    Salidas ({closeMetrics.withdrawals.length}): -{formatMoney(closeMetrics.withdrawalsTotal)}
-                  </div>
-                </div>
-                {closeMetrics.movements.length > 0 && (
-                  <div className="max-h-32 space-y-1 overflow-y-auto pt-1 text-xs">
-                    {closeMetrics.movements.map((m, i) => (
-                      <div key={i} className="flex justify-between font-medium">
-                        <span className="truncate pr-2" style={{ color: 'var(--ink)' }}>
-                          {m.type === 'deposit' ? 'Entrada' : 'Salida'}: {m.reason || 'Sin motivo'}
-                        </span>
-                        <span className="shrink-0 font-bold tabular-nums" style={{ color: 'var(--ink)' }}>
-                          {m.type === 'deposit'
-                            ? `+${formatMoney(Math.abs(m.amount))}`
-                            : `-${formatMoney(Math.abs(m.amount))}`}
-                        </span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              {/* 3. Esperado vs Contado y Diferencia */}
-              <div className="grid gap-2.5 sm:grid-cols-3">
-                <div
-                  className="rounded-xl border p-3.5 tabular-nums"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
-                >
-                  <div className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                    Total esperado en gaveta
-                  </div>
-                  <div className="mt-1 text-lg font-bold" style={{ color: 'var(--ink)' }}>
-                    {formatMoney(closeMetrics.expectedCash)}
-                  </div>
-                </div>
-                <div
-                  className="rounded-xl border p-3.5 tabular-nums"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
-                >
-                  <div className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                    Efectivo contado
-                  </div>
-                  <div className="mt-1 text-lg font-bold" style={{ color: 'var(--ink)' }}>
-                    {formatMoney(countedCloseCash)}
-                  </div>
-                </div>
-                <div
-                  className="rounded-xl border p-3.5 tabular-nums"
-                  style={{
-                    backgroundColor: isBalanced
-                      ? 'var(--ok-bg)'
-                      : isSurplus
-                        ? 'var(--warn-bg)'
-                        : 'var(--danger-bg)',
-                    borderColor: isBalanced
-                      ? 'var(--ok-border)'
-                      : isSurplus
-                        ? 'var(--warn-border)'
-                        : 'var(--danger-border)',
-                    color: isBalanced
-                      ? 'var(--ok-ink)'
-                      : isSurplus
-                        ? 'var(--warn-ink)'
-                        : 'var(--danger-ink)',
-                  }}
-                >
-                  <div className="text-xs font-bold">
-                    {isBalanced ? 'Caja cuadrada' : isSurplus ? 'Sobrante' : 'Faltante'}
-                  </div>
-                  <div className="mt-1 text-lg font-bold">
-                    {closeMetrics.difference > 0
-                      ? `+${formatMoney(closeMetrics.difference)}`
-                      : formatMoney(closeMetrics.difference)}
-                  </div>
-                </div>
-              </div>
-
-              {zNotes.trim() && (
-                <div
-                  className="rounded-xl border px-3.5 py-2.5 text-xs font-medium"
-                  style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
-                >
-                  <strong style={{ color: 'var(--ink)' }}>Observaciones:</strong> {zNotes}
-                </div>
-              )}
-            </div>
-
-            <div className="mt-6 flex flex-wrap justify-end gap-2.5">
-              <button
-                type="button"
-                disabled={busy}
-                className="btn text-sm font-semibold"
-                onClick={() => setConfirmCloseOpen(false)}
-              >
-                Volver al conteo
-              </button>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleConfirmDefinitiveClose()}
-                className="btn btn-primary text-sm font-bold"
-              >
-                <CheckCircle2 size={16} />
-                {busy ? 'Cerrando caja...' : 'Confirmar cierre definitivo'}
-              </button>
-            </div>
-          </div>
+      {/* Historial de cierres / turnos de caja */}
+      <BentoCard largeRadius className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-4" style={{ borderColor: 'var(--border)' }}>
+          <h2 className="form-section-title">
+            <History size={16} /> Historial de Cierres / Turnos de Caja
+          </h2>
+          <button type="button" className="btn text-sm" onClick={() => void loadSessionHistory()} disabled={loadingHistory}>
+            <RefreshCw size={15} /> Actualizar
+          </button>
         </div>
-      )}
+        {sessionHistory.length === 0 ? (
+          <p className="p-6 text-center text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+            {loadingHistory ? 'Cargando historial...' : 'Aún no hay turnos de caja registrados.'}
+          </p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="data-table w-full text-sm">
+              <thead>
+                <tr className="text-left">
+                  <th>Caja</th>
+                  <th>Apertura</th>
+                  <th>Cierre</th>
+                  <th>Abrió / Cerró</th>
+                  <th className="text-right">Fondo inicial</th>
+                  <th className="text-right">Esperado</th>
+                  <th className="text-right">Contado</th>
+                  <th className="text-right">Diferencia</th>
+                  <th>Estado</th>
+                </tr>
+              </thead>
+              <tbody>
+                {sessionHistory.map((s) => {
+                  const reg = ctx.registers.find((r) => r.id === s.register_id);
+                  const diff = s.difference ?? 0;
+                  return (
+                    <tr key={s.id}>
+                      <td className="font-semibold">{reg ? `${reg.name} (${reg.code})` : '—'}</td>
+                      <td className="tabular-nums">{new Date(s.opened_at).toLocaleString('es-NI')}</td>
+                      <td className="tabular-nums">{s.closed_at ? new Date(s.closed_at).toLocaleString('es-NI') : '—'}</td>
+                      <td>
+                        {historyNames[s.opened_by] ?? '—'}
+                        {s.closed_by ? ` / ${historyNames[s.closed_by] ?? '—'}` : ''}
+                      </td>
+                      <td className="text-right tabular-nums">{formatMoney(s.opening_amount)}</td>
+                      <td className="text-right tabular-nums">{s.expected_cash !== null ? formatMoney(s.expected_cash) : '—'}</td>
+                      <td className="text-right tabular-nums">{s.counted_cash !== null ? formatMoney(s.counted_cash) : '—'}</td>
+                      <td
+                        className="text-right font-bold tabular-nums"
+                        style={{
+                          color:
+                            s.difference === null
+                              ? undefined
+                              : Math.abs(diff) < 0.005
+                                ? 'var(--ok-ink)'
+                                : diff > 0
+                                  ? 'var(--warn-ink)'
+                                  : 'var(--danger-ink)',
+                        }}
+                      >
+                        {s.difference === null
+                          ? '—'
+                          : Math.abs(diff) < 0.005
+                            ? 'Cuadrada'
+                            : `${diff > 0 ? 'Sobrante' : 'Faltante'} ${formatMoney(Math.abs(diff))}`}
+                      </td>
+                      <td>
+                        <span
+                          className="inline-flex rounded-full border px-2.5 py-0.5 text-xs font-bold"
+                          style={{
+                            backgroundColor: s.status === 'open' ? 'var(--ok-bg)' : 'var(--surface-muted)',
+                            borderColor: s.status === 'open' ? 'var(--ok-border)' : 'var(--border-strong)',
+                            color: s.status === 'open' ? 'var(--ok-ink)' : 'var(--ink-muted)',
+                          }}
+                        >
+                          {s.status === 'open' ? 'Abierto' : 'Cerrado'}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </BentoCard>
+
+      {/* Modal compartido de cierre definitivo (también se abre desde la barra superior) */}
+      <CloseCashModal
+        open={confirmCloseOpen}
+        onClose={() => setConfirmCloseOpen(false)}
+        counts={zCounts}
+        notes={zNotes}
+        summary={closeSummary}
+        onClosed={(result) => {
+          setZResult(result);
+          setZCounts(emptyDenominationCounts(denominations));
+          setZNotes('');
+        }}
+      />
     </BentoGrid>
   );
 }

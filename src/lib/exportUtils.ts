@@ -50,14 +50,32 @@ export function exportToXlsx<T>(filename: string, sheetName: string, columns: Ex
   XLSX.writeFile(wb, filename.endsWith('.xlsx') ? filename : `${filename}.xlsx`);
 }
 
-export function exportToPdf<T>(params: {
+export interface PdfExportParams<T> {
   filename: string;
   title: string;
   subtitle?: string;
   columns: ExportColumn<T>[];
   rows: T[];
   footerNote?: string;
-}): void {
+  /** Bloque de totales fijado al final de la hoja (pie de página). */
+  bottomTotals?: Array<{ label: string; value: string; bold?: boolean }>;
+}
+
+export function pdfFileName(filename: string): string {
+  return filename.endsWith('.pdf') ? filename : `${filename}.pdf`;
+}
+
+export function exportToPdf<T>(params: PdfExportParams<T>): void {
+  buildPdfDoc(params).save(pdfFileName(params.filename));
+}
+
+/** Genera el mismo PDF que exportToPdf pero lo devuelve como archivo (para compartir). */
+export function exportToPdfFile<T>(params: PdfExportParams<T>): File {
+  const blob = buildPdfDoc(params).output('blob');
+  return new File([blob], pdfFileName(params.filename), { type: 'application/pdf' });
+}
+
+function buildPdfDoc<T>(params: PdfExportParams<T>): jsPDF {
   const doc = new jsPDF({ orientation: params.columns.length > 6 ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
@@ -82,6 +100,36 @@ export function exportToPdf<T>(params: {
     alternateRowStyles: { fillColor: [247, 247, 248] },
   });
 
+  if (params.bottomTotals && params.bottomTotals.length > 0) {
+    const pageW = doc.internal.pageSize.getWidth();
+    const pageH = doc.internal.pageSize.getHeight();
+    const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? startY + 20;
+    const noteLines = params.footerNote ? (doc.splitTextToSize(params.footerNote, pageW - 28) as string[]) : [];
+    const noteH = noteLines.length * 4;
+    const rowH = 7;
+    const blockH = params.bottomTotals.length * rowH + 4;
+    const blockTop = pageH - 12 - noteH - 4 - blockH;
+    if (finalY + 6 > blockTop) doc.addPage();
+    const x1 = pageW - 90;
+    const x2 = pageW - 14;
+    doc.setDrawColor(24, 24, 27);
+    doc.setLineWidth(0.4);
+    doc.line(x1, blockTop, x2, blockTop);
+    params.bottomTotals.forEach((t, i) => {
+      const y = blockTop + 6 + i * rowH;
+      doc.setFont('helvetica', t.bold ? 'bold' : 'normal');
+      doc.setFontSize(t.bold ? 13 : 10.5);
+      doc.text(t.label, x1, y);
+      doc.text(t.value, x2, y, { align: 'right' });
+    });
+    if (noteLines.length > 0) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(8.5);
+      doc.text(noteLines, 14, pageH - 12 - noteH + 3);
+    }
+    return doc;
+  }
+
   if (params.footerNote) {
     const finalY = (doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? startY + 20;
     doc.setFont('helvetica', 'normal');
@@ -89,5 +137,5 @@ export function exportToPdf<T>(params: {
     doc.text(params.footerNote, 14, Math.min(finalY + 8, doc.internal.pageSize.getHeight() - 12));
   }
 
-  doc.save(params.filename.endsWith('.pdf') ? params.filename : `${params.filename}.pdf`);
+  return doc;
 }

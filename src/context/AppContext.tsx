@@ -9,8 +9,9 @@ import {
 } from 'react';
 import { lowCoinAlerts, type Breakdown, type LowCoinAlert } from '@/lib/coinChange';
 import { listOutbox } from '@/lib/offlineDb';
-import { round2, round3 } from '@/lib/money';
+import { formatMoney as formatCordobas, round2, round3 } from '@/lib/money';
 import { ProductSearchIndex } from '@/lib/search';
+import { playNoticeSound } from '@/lib/sounds';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import {
   fetchActiveCashSession,
@@ -115,7 +116,12 @@ interface AppStateValue {
   setGlobalDiscountPct: (pct: number) => void;
   addProductToCart: (productId: string, presentationId?: string | null, qty?: number) => boolean;
   loadQuoteIntoCart: (quote: QuoteRow, items: QuoteItemRow[]) => void;
-  updateCartLine: (lineId: string, patch: Partial<Pick<CartLine, 'quantity' | 'presentationId' | 'unitPrice' | 'discountPct'>>) => void;
+  updateCartLine: (
+    lineId: string,
+    patch: Partial<Pick<CartLine, 'quantity' | 'presentationId' | 'unitPrice' | 'discountPct' | 'discountAmount'>>,
+  ) => void;
+  /** Descuento global en córdobas: se reparte entre las líneas en proporción a su importe. */
+  applyGlobalDiscountAmount: (amount: number) => void;
   removeCartLine: (lineId: string) => void;
   clearCart: (recordAudit?: boolean) => void;
   heldCarts: HeldCart[];
@@ -198,9 +204,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const notify = useCallback((text: string, tone: ToastNotice['tone'] = 'info') => {
     const id = crypto.randomUUID();
     setNotices((prev) => [...prev.slice(-3), { id, text, tone }]);
+    playNoticeSound(tone);
+    // Los errores quedan más tiempo en pantalla
     window.setTimeout(() => {
       setNotices((prev) => prev.filter((n) => n.id !== id));
-    }, 5500);
+    }, tone === 'danger' ? 9000 : tone === 'warn' ? 7000 : 5500);
   }, []);
 
   const dismissNotice = useCallback((id: string) => {
@@ -399,9 +407,25 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const listPrice = pres ? pres.price : product.price;
       const allowFrac = product.allow_fraction || catItem.unitAllowsDecimal;
 
+      if (!(listPrice > 0)) {
+        notify(`"${product.name}" no tiene precio de venta. Asígnelo en Productos antes de venderlo.`, 'warn');
+        return false;
+      }
+
       if (!product.is_kit && product.stock <= 0 && !ctx?.branch.allow_negative_stock) {
         notify(`"${product.name}" no tiene stock disponible.`, 'warn');
         return false;
+      }
+
+      // Bloquea que el carrito supere el stock disponible (en unidades base, sumando presentaciones)
+      if (!product.is_kit && !ctx?.branch.allow_negative_stock) {
+        const usedBase = cartLines
+          .filter((l) => l.productId === product.id)
+          .reduce((acc, l) => acc + l.quantity * l.factor, 0);
+        if (round3(usedBase + qty * factor) > product.stock + 0.0005) {
+          notify(`Stock insuficiente de "${product.name}": disponible ${round3(product.stock)}.`, 'warn');
+          return false;
+        }
       }
 
       setCartLines((prev) => {
@@ -412,9 +436,15 @@ export function AppProvider({ children }: { children: ReactNode }) {
           const cur = prev[existingIdx];
           const nextQty = round3(cur.quantity + qty);
           const gross = round2(nextQty * cur.unitPrice);
-          const discAmt = round2((gross * cur.discountPct) / 100);
+          const discAmt = Math.min(gross, cur.discountAmount);
           const copy = [...prev];
-          copy[existingIdx] = { ...cur, quantity: nextQty, discountAmount: discAmt, stockAvailable: product.stock };
+          copy[existingIdx] = {
+            ...cur,
+            quantity: nextQty,
+            discountAmount: discAmt,
+            discountPct: gross > 0 ? Math.round((discAmt / gross) * 1000000) / 10000 : 0,
+            stockAvailable: product.stock,
+          };
           return copy;
         }
         const gross = round2(qty * listPrice);
@@ -447,7 +477,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       });
       return true;
     },
-    [searchIndex, ctx, globalDiscountPct, calcUnitCostBase, notify],
+    [searchIndex, ctx, globalDiscountPct, calcUnitCostBase, notify, cartLines],
   );
 
   const loadQuoteIntoCart = useCallback(
@@ -499,7 +529,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const updateCartLine = useCallback(
     (
       lineId: string,
-      patch: Partial<Pick<CartLine, 'quantity' | 'presentationId' | 'unitPrice' | 'discountPct'>>,
+      patch: Partial<Pick<CartLine, 'quantity' | 'presentationId' | 'unitPrice' | 'discountPct' | 'discountAmount'>>,
     ) => {
       const maxCap = ctx?.profile.max_discount_pct ?? 5;
       const canOverCap = hasPermission('pos.discount_over_cap');
@@ -541,19 +571,43 @@ export function AppProvider({ children }: { children: ReactNode }) {
             quantity = line.allowFraction ? round3(patch.quantity) : Math.max(1, Math.round(patch.quantity));
           }
 
-          let discountPct = line.discountPct;
-          if (patch.discountPct !== undefined && Number.isFinite(patch.discountPct)) {
-            const requested = Math.max(0, Math.min(100, round2(patch.discountPct)));
-            if (requested > maxCap && !canOverCap) {
-              notify(`Tope máximo de descuento autorizado: ${maxCap}%`, 'warn');
-              discountPct = maxCap;
-            } else {
-              discountPct = requested;
+          // Tope por stock disponible: no se permite superar la existencia del producto
+          const stockProduct = catItem?.product;
+          if (stockProduct && !stockProduct.is_kit && !ctx?.branch.allow_negative_stock) {
+            const usedByOthers = prev
+              .filter((l) => l.productId === line.productId && l.lineId !== line.lineId)
+              .reduce((acc, l) => acc + l.quantity * l.factor, 0);
+            const availableBase = Math.max(0, stockProduct.stock - usedByOthers);
+            const maxQty = line.allowFraction
+              ? Math.floor((availableBase / factor) * 1000) / 1000
+              : Math.floor(availableBase / factor + 1e-9);
+            if (quantity > maxQty) {
+              notify(`Stock insuficiente de "${line.name}": máximo ${maxQty}.`, 'warn');
+              quantity = maxQty > 0 ? maxQty : Math.min(line.quantity, quantity);
             }
           }
 
+          // El descuento se maneja en córdobas: el monto manda y el % se deriva de él
           const gross = round2(quantity * unitPrice);
-          const discountAmount = round2((gross * discountPct) / 100);
+          let discountAmount = line.discountAmount;
+          const discountTouched = patch.discountAmount !== undefined || patch.discountPct !== undefined;
+          if (patch.discountAmount !== undefined && Number.isFinite(patch.discountAmount)) {
+            discountAmount = round2(Math.max(0, patch.discountAmount));
+          } else if (patch.discountPct !== undefined && Number.isFinite(patch.discountPct)) {
+            discountAmount = round2((gross * Math.max(0, Math.min(100, patch.discountPct))) / 100);
+          }
+          if (discountAmount > gross) {
+            if (discountTouched) notify('El descuento no puede ser mayor que el importe de la línea.', 'warn');
+            discountAmount = gross;
+          }
+          let discountPct = gross > 0 ? Math.round((discountAmount / gross) * 1000000) / 10000 : 0;
+          if (discountPct > maxCap + 0.0001 && !canOverCap) {
+            if (discountTouched) {
+              notify(`Tope máximo de descuento autorizado: ${maxCap}% (${formatCordobas(round2((gross * maxCap) / 100))})`, 'warn');
+            }
+            discountAmount = round2((gross * maxCap) / 100);
+            discountPct = maxCap;
+          }
 
           return {
             ...line,
@@ -590,6 +644,34 @@ export function AppProvider({ children }: { children: ReactNode }) {
       );
     },
     [ctx, hasPermission, notify],
+  );
+
+  const applyGlobalDiscountAmount = useCallback(
+    (amount: number) => {
+      const maxCap = ctx?.profile.max_discount_pct ?? 5;
+      const canOverCap = hasPermission('pos.discount_over_cap');
+      const grossTotal = round2(cartLines.reduce((acc, l) => acc + round2(l.quantity * l.unitPrice), 0));
+      if (grossTotal <= 0) return;
+      let target = Math.max(0, Math.min(grossTotal, round2(amount || 0)));
+      if (amount > grossTotal) notify('El descuento no puede ser mayor que el total.', 'warn');
+      const maxAllowed = round2((grossTotal * maxCap) / 100);
+      if (target > maxAllowed && !canOverCap) {
+        notify(`Descuento ajustado a su tope autorizado (${maxCap}% = ${formatCordobas(maxAllowed)}).`, 'warn');
+        target = maxAllowed;
+      }
+      setGlobalDiscountPct(0);
+      setCartLines((prev) => {
+        let remaining = target;
+        return prev.map((l, idx) => {
+          const g = round2(l.quantity * l.unitPrice);
+          const share = idx === prev.length - 1 ? remaining : round2((target * g) / grossTotal);
+          const amt = Math.max(0, Math.min(g, share));
+          remaining = round2(remaining - amt);
+          return { ...l, discountAmount: amt, discountPct: g > 0 ? Math.round((amt / g) * 1000000) / 10000 : 0 };
+        });
+      });
+    },
+    [ctx, hasPermission, notify, cartLines],
   );
 
   const removeCartLine = useCallback(
@@ -745,6 +827,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     setCartNotes,
     globalDiscountPct,
     setGlobalDiscountPct: applyGlobalDiscount,
+    applyGlobalDiscountAmount,
     addProductToCart,
     loadQuoteIntoCart,
     updateCartLine,

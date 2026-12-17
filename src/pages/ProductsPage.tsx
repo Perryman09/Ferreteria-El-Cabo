@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
   Database,
+  DollarSign,
   Download,
   Edit3,
   Eye,
@@ -14,10 +15,12 @@ import {
   List,
   Package,
   Plus,
+  Receipt,
   Search,
   Settings2,
   ShoppingCart,
   Trash2,
+  Truck,
   TrendingUp,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
@@ -27,6 +30,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { ProductDetailModal } from '@/components/ProductDetailModal';
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { ProductImportModal } from '@/components/ProductImportModal';
+import { PriceEditModal } from '@/components/PriceEditModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty } from '@/lib/money';
@@ -34,14 +38,29 @@ import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
 import { deleteProduct, seedDemoHardwareCatalog } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
 
-type SortKey = 'code' | 'name' | 'category' | 'brand' | 'unit' | 'price1' | 'price2' | 'price3' | 'stock';
+type SortKey = 'code' | 'name' | 'category' | 'brand' | 'unit' | 'price1' | 'costTax' | 'margin' | 'stock';
 type SortDir = 'asc' | 'desc';
 
 const BARCODE_LIKE = /^\d{6,18}$/;
 
-function finalPriceOf(p: ProductRow, exTax: number): number {
-  return computeMarginFromPrice(p.cost, exTax, p.is_taxable, p.tax_rate).finalPrice;
+/** IVA del precio de compra (Nicaragua 15 %). Las ventas no llevan IVA. */
+const PURCHASE_TAX_RATE = 15;
+
+function purchaseCostWithTax(p: ProductRow): number {
+  return Math.round(p.cost * (1 + PURCHASE_TAX_RATE / 100) * 100) / 100;
+}
+
+/** Producto dado de alta en los últimos 7 días. */
+function isRecent(p: ProductRow): boolean {
+  return Date.now() - new Date(p.created_at).getTime() < 7 * 24 * 60 * 60 * 1000;
+}
+
+function marginPctOf(p: ProductRow): number {
+  // Margen de ganancia sobre el precio de compra con IVA
+  return computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate).marginPct;
 }
 
 function sortValue(item: CatalogItem, key: SortKey): string | number {
@@ -59,10 +78,10 @@ function sortValue(item: CatalogItem, key: SortKey): string | number {
       return (item.unitAbbr ?? '').toLowerCase();
     case 'price1':
       return p.price;
-    case 'price2':
-      return p.price2 ?? 0;
-    case 'price3':
-      return p.price3 ?? 0;
+    case 'costTax':
+      return purchaseCostWithTax(p);
+    case 'margin':
+      return marginPctOf(p);
     case 'stock':
       return p.stock;
   }
@@ -84,7 +103,9 @@ export function ProductsPage() {
   const [brandFilter, setBrandFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [subcategoryFilter, setSubcategoryFilter] = useState('');
-  const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits'>('all');
+  const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits' | 'no_price'>('all');
+  // Recién agregados: por fecha de alta del producto
+  const [recentFilter, setRecentFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
   const [viewMode, setViewMode] = useState<'table' | 'grid'>('table');
   const [sort, setSort] = useState<{ key: SortKey; dir: SortDir } | null>(null);
 
@@ -94,8 +115,18 @@ export function ProductsPage() {
   const [prefillBarcode, setPrefillBarcode] = useState('');
 
   const [detail, setDetail] = useState<{ id: string; adjust: boolean } | null>(null);
+
+  // «Ver producto» desde el Dashboard: abre la ficha del producto al llegar
+  const routeLocation = useLocation();
+  const viewProductId = (routeLocation.state as { viewProductId?: string } | null)?.viewProductId ?? null;
+  useEffect(() => {
+    if (!viewProductId) return;
+    setDetail({ id: viewProductId, adjust: false });
+    window.history.replaceState({ ...window.history.state, usr: null }, '');
+  }, [viewProductId]);
   const [importOpen, setImportOpen] = useState(false);
   const [toDelete, setToDelete] = useState<ProductRow | null>(null);
+  const [priceEditing, setPriceEditing] = useState<ProductRow | null>(null);
   const [deleting, setDeleting] = useState(false);
 
   const canEdit = hasPermission('catalog.edit');
@@ -103,11 +134,21 @@ export function ProductsPage() {
   const canAdjust = hasPermission('inventory.adjust');
   const canViewCost = hasPermission('catalog.edit_cost') || hasPermission('reports.view');
   const canSell = hasPermission('pos.sell');
+  const canPurchase = hasPermission('purchases.manage');
 
   const subcatsForCat = useMemo(
     () => catalog.subcategories.filter((s) => !categoryFilter || s.category_id === categoryFilter),
     [catalog.subcategories, categoryFilter],
   );
+
+  const recentSince = useMemo(() => {
+    if (recentFilter === 'all') return 0;
+    const d = new Date();
+    d.setHours(0, 0, 0, 0);
+    if (recentFilter === '7d') d.setDate(d.getDate() - 6);
+    if (recentFilter === '30d') d.setDate(d.getDate() - 29);
+    return d.getTime();
+  }, [recentFilter]);
 
   const filteredItems = useMemo(() => {
     const base = query.trim()
@@ -123,12 +164,21 @@ export function ProductsPage() {
       if (stockFilter === 'low' && (p.is_kit || p.min_stock <= 0 || p.stock > p.min_stock)) return false;
       if (stockFilter === 'out' && (p.is_kit || p.stock > 0)) return false;
       if (stockFilter === 'kits' && !p.is_kit) return false;
+      if (stockFilter === 'no_price' && p.price > 0) return false;
+      if (recentFilter !== 'all' && new Date(p.created_at).getTime() < recentSince) return false;
       return true;
     });
-  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter]);
+  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince]);
 
   const sortedItems = useMemo(() => {
-    if (!sort) return filteredItems;
+    if (!sort) {
+      // Con «Recién agregados» se muestran primero los más nuevos
+      return recentFilter === 'all'
+        ? filteredItems
+        : [...filteredItems].sort(
+            (a, b) => new Date(b.product.created_at).getTime() - new Date(a.product.created_at).getTime(),
+          );
+    }
     const factor = sort.dir === 'asc' ? 1 : -1;
     return [...filteredItems].sort((a, b) => {
       const va = sortValue(a, sort.key);
@@ -136,7 +186,7 @@ export function ProductsPage() {
       if (typeof va === 'number' && typeof vb === 'number') return (va - vb) * factor;
       return String(va).localeCompare(String(vb), 'es') * factor;
     });
-  }, [filteredItems, sort]);
+  }, [filteredItems, sort, recentFilter]);
 
   const metrics = useMemo(() => {
     let retailValue = 0;
@@ -150,7 +200,7 @@ export function ProductsPage() {
 
     for (const item of filteredItems) {
       const p = item.product;
-      const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
+      const snap = computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate);
       if (p.is_kit) {
         kitCount += 1;
       } else {
@@ -280,17 +330,14 @@ export function ProductsPage() {
     { header: 'Categoría', value: (r) => r.categoryName ?? '' },
     { header: 'Unidad', value: (r) => r.unitAbbr ?? '' },
     { header: 'Stock', value: (r) => (r.product.is_kit ? 'KIT' : r.product.stock) },
-    ...(canViewCost ? [{ header: 'Costo (C$)', value: (r: CatalogItem) => r.product.cost }] : []),
-    { header: 'Precio 1 s/IVA (C$)', value: (r) => r.product.price },
-    { header: 'Precio 2 s/IVA (C$)', value: (r) => r.product.price2 ?? 0 },
-    { header: 'Precio 3 s/IVA (C$)', value: (r) => r.product.price3 ?? 0 },
-    { header: 'Precio 1 con IVA (C$)', value: (r) => finalPriceOf(r.product, r.product.price) },
-    { header: 'Precio 2 con IVA (C$)', value: (r) => finalPriceOf(r.product, r.product.price2 ?? 0) },
-    { header: 'Precio 3 con IVA (C$)', value: (r) => finalPriceOf(r.product, r.product.price3 ?? 0) },
-    {
-      header: 'Ubicación',
-      value: (r) => [r.product.aisle, r.product.shelf, r.product.bin].filter(Boolean).join('-'),
-    },
+    ...(canViewCost
+      ? [
+          { header: 'Precio de compra (C$)', value: (r: CatalogItem) => r.product.cost },
+          { header: 'Precio de compra con IVA (C$)', value: (r: CatalogItem) => purchaseCostWithTax(r.product) },
+        ]
+      : []),
+    { header: 'Precio de venta (C$)', value: (r) => r.product.price },
+    ...(canViewCost ? [{ header: 'Margen %', value: (r: CatalogItem) => marginPctOf(r.product) }] : []),
   ];
 
   // RF-03: Venta directa desde catálogo hacia el carrito activo del POS
@@ -357,63 +404,40 @@ export function ProductsPage() {
   const rowActions = (item: CatalogItem, compact = false) => {
     const p = item.product;
     const canSellThis = canSell && p.active && (p.is_kit || p.stock > 0 || ctx.branch.allow_negative_stock);
-    const btn = 'btn min-h-0 px-2.5 py-1.5 text-sm';
     return (
-      <div className={`inline-flex flex-wrap gap-1.5 ${compact ? '' : 'justify-end'}`}>
-        <button
-          type="button"
-          className={btn}
-          onClick={() => setDetail({ id: p.id, adjust: false })}
-          title="Ver detalle"
-          aria-label={`Ver detalle de ${p.name}`}
-        >
-          <Eye size={15} />
-        </button>
-        {canEdit && (
-          <button
-            type="button"
-            className={btn}
-            onClick={() => openEditForm(p)}
-            title="Editar producto"
-            aria-label={`Editar ${p.name}`}
-          >
-            <Edit3 size={15} />
-          </button>
-        )}
-        {canAdjust && !p.is_kit && (
-          <button
-            type="button"
-            className={btn}
-            onClick={() => setDetail({ id: p.id, adjust: true })}
-            title="Ajustar existencias (entrada / salida con motivo)"
-            aria-label={`Ajustar existencias de ${p.name}`}
-          >
-            <Settings2 size={15} />
-          </button>
-        )}
-        {canSellThis && (
-          <button
-            type="button"
-            className="btn btn-primary min-h-0 px-2.5 py-1.5 text-sm"
-            onClick={() => handleSellDirect(item)}
-            title="Vender producto"
-            aria-label={`Vender ${p.name}`}
-          >
-            <ShoppingCart size={15} />
-          </button>
-        )}
-        {canEdit && (
-          <button
-            type="button"
-            className="btn btn-danger min-h-0 px-2.5 py-1.5 text-sm"
-            onClick={() => setToDelete(p)}
-            title="Eliminar producto"
-            aria-label={`Eliminar ${p.name}`}
-          >
-            <Trash2 size={15} />
-          </button>
-        )}
-      </div>
+      <ActionsMenu
+        size={compact ? 'sm' : 'md'}
+        items={[
+          { label: 'Ver', icon: <Eye size={15} />, onClick: () => setDetail({ id: p.id, adjust: false }) },
+          { label: 'Editar', icon: <Edit3 size={15} />, onClick: () => openEditForm(p), hidden: !canEdit },
+          {
+            label: 'Editar precio',
+            icon: <DollarSign size={15} />,
+            onClick: () => setPriceEditing(p),
+            hidden: !canEdit || p.is_kit,
+          },
+          {
+            label: 'Ajustar existencias',
+            icon: <Settings2 size={15} />,
+            onClick: () => setDetail({ id: p.id, adjust: true }),
+            hidden: !canAdjust || p.is_kit,
+          },
+          { label: 'Vender', icon: <ShoppingCart size={15} />, onClick: () => handleSellDirect(item), hidden: !canSellThis },
+          {
+            label: 'Ventas asociadas',
+            icon: <Receipt size={15} />,
+            onClick: () => navigate('/sales', { state: { productId: p.id, productName: p.name } }),
+            hidden: !hasPermission('sales.reprint'),
+          },
+          {
+            label: 'Comprar',
+            icon: <Truck size={15} />,
+            onClick: () => navigate('/purchases/new', { state: { prefillProductId: p.id } }),
+            hidden: !canPurchase || p.is_kit,
+          },
+          { label: 'Eliminar', icon: <Trash2 size={15} />, onClick: () => setToDelete(p), hidden: !canEdit, danger: true },
+        ]}
+      />
     );
   };
 
@@ -593,7 +617,7 @@ export function ProductsPage() {
 
       {/* Barra de filtros Bento */}
       <BentoCard className="p-3.5">
-        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-6">
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-7">
           <div className="relative sm:col-span-2">
             <Search
               size={16}
@@ -614,15 +638,15 @@ export function ProductsPage() {
               }}
             />
           </div>
-          <select className="field-input text-sm" value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}>
+          <SearchableSelect className="field-input text-sm" value={brandFilter} onChange={(e) => setBrandFilter(e.target.value)}>
             <option value="">Todas las marcas</option>
             {catalog.brands.map((b) => (
               <option key={b.id} value={b.id}>
                 {b.name}
               </option>
             ))}
-          </select>
-          <select
+          </SearchableSelect>
+          <SearchableSelect
             className="field-input text-sm"
             value={categoryFilter}
             onChange={(e) => {
@@ -636,8 +660,8 @@ export function ProductsPage() {
                 {c.name}
               </option>
             ))}
-          </select>
-          <select
+          </SearchableSelect>
+          <SearchableSelect
             className="field-input text-sm"
             value={subcategoryFilter}
             disabled={!categoryFilter}
@@ -649,7 +673,7 @@ export function ProductsPage() {
                 {s.name}
               </option>
             ))}
-          </select>
+          </SearchableSelect>
           <select
             className="field-input text-sm"
             value={stockFilter}
@@ -660,6 +684,18 @@ export function ProductsPage() {
             <option value="low">En punto de reorden</option>
             <option value="out">Agotados</option>
             <option value="kits">Kits / Combos</option>
+            <option value="no_price">Sin precio de venta</option>
+          </select>
+          <select
+            className="field-input text-sm"
+            value={recentFilter}
+            onChange={(e) => setRecentFilter(e.target.value as typeof recentFilter)}
+            aria-label="Recién agregados"
+          >
+            <option value="all">Todos (cualquier fecha)</option>
+            <option value="today">Recién agregados: hoy</option>
+            <option value="7d">Recién agregados: últimos 7 días</option>
+            <option value="30d">Recién agregados: últimos 30 días</option>
           </select>
         </div>
       </BentoCard>
@@ -697,8 +733,21 @@ export function ProductsPage() {
         </BentoCard>
       ) : viewMode === 'table' ? (
         <BentoCard largeRadius className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="data-table w-full text-sm">
+          {/* Tabla ajustada al ancho disponible: sin desplazamiento horizontal */}
+          <div className="overflow-x-hidden">
+            <table className="data-table w-full table-fixed text-sm [&_td]:px-2 [&_th]:px-2 [&_td]:break-words">
+              <colgroup>
+                <col style={{ width: canViewCost ? '11%' : '13%' }} />
+                <col style={{ width: canViewCost ? '19%' : '26%' }} />
+                <col style={{ width: canViewCost ? '10%' : '13%' }} />
+                <col style={{ width: canViewCost ? '9%' : '11%' }} />
+                <col style={{ width: '6%' }} />
+                {canViewCost && <col style={{ width: '11%' }} />}
+                <col style={{ width: canViewCost ? '9%' : '11%' }} />
+                {canViewCost && <col style={{ width: '8%' }} />}
+                <col style={{ width: canViewCost ? '9%' : '11%' }} />
+                <col style={{ width: canViewCost ? '8%' : '9%' }} />
+              </colgroup>
               <thead>
                 <tr className="text-left">
                   {renderSortHeader('code', 'Código', false)}
@@ -706,9 +755,9 @@ export function ProductsPage() {
                   {renderSortHeader('category', 'Categoría', false)}
                   {renderSortHeader('brand', 'Marca', false)}
                   {renderSortHeader('unit', 'Unidad', false)}
-                  {renderSortHeader('price1', 'Precio 1', true)}
-                  {renderSortHeader('price2', 'Precio 2', true)}
-                  {renderSortHeader('price3', 'Precio 3', true)}
+                  {canViewCost && renderSortHeader('costTax', 'Precio de Compra (con IVA)', true)}
+                  {renderSortHeader('price1', 'Precio de Venta', true)}
+                  {canViewCost && renderSortHeader('margin', 'Margen %', true)}
                   {renderSortHeader('stock', 'Stock', true)}
                   <th className="text-right">Acciones</th>
                 </tr>
@@ -737,8 +786,16 @@ export function ProductsPage() {
                           {p.name}
                           {!p.active ? ' (Inactivo)' : ''}
                         </button>
-                        {(p.is_kit || p.allow_fraction || item.presentations.length > 0) && (
+                        {(p.is_kit || p.allow_fraction || item.presentations.length > 0 || isRecent(p)) && (
                           <div className="mt-1 flex flex-wrap gap-1">
+                            {isRecent(p) && (
+                              <span
+                                className="status-pill"
+                                style={{ backgroundColor: 'var(--ok-bg)', borderColor: 'var(--ok-border)', color: 'var(--ok-ink)' }}
+                              >
+                                Nuevo
+                              </span>
+                            )}
                             {p.is_kit && <span className="status-pill">Kit comercial</span>}
                             {p.allow_fraction && <span className="status-pill">Fraccionable</span>}
                             {item.presentations.map((pr) => (
@@ -752,15 +809,42 @@ export function ProductsPage() {
                       <td className="align-top font-semibold">{item.categoryName ?? '—'}</td>
                       <td className="align-top font-semibold">{item.brandName ?? '—'}</td>
                       <td className="align-top font-semibold">{item.unitAbbr ?? '—'}</td>
+                      {canViewCost && (
+                        <td className="text-right align-top tabular-nums">
+                          <div className="text-base font-semibold">{formatMoney(purchaseCostWithTax(p))}</div>
+                          <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                            Sin IVA: {formatMoney(p.cost)}
+                          </div>
+                        </td>
+                      )}
                       <td className="text-right align-top text-base font-bold tabular-nums">
-                        {formatMoney(finalPriceOf(p, p.price))}
+                        {p.price > 0 ? (
+                          formatMoney(p.price)
+                        ) : (
+                          <span className="text-sm" style={{ color: 'var(--warn-ink)' }}>
+                            Sin precio
+                          </span>
+                        )}
                       </td>
-                      <td className="text-right align-top text-base font-semibold tabular-nums">
-                        {(p.price2 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price2)) : '—'}
-                      </td>
-                      <td className="text-right align-top text-base font-semibold tabular-nums">
-                        {(p.price3 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price3)) : '—'}
-                      </td>
+                      {canViewCost && (
+                        <td className="text-right align-top tabular-nums">
+                          {(() => {
+                            const m = marginPctOf(p);
+                            return (
+                              <span
+                                className="inline-flex rounded-full border px-2 py-0.5 text-sm font-bold"
+                                style={{
+                                  backgroundColor: m >= 0 ? 'var(--ok-bg)' : 'var(--danger-bg)',
+                                  borderColor: m >= 0 ? 'var(--ok-border)' : 'var(--danger-border)',
+                                  color: m >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)',
+                                }}
+                              >
+                                {m.toFixed(1)}%
+                              </span>
+                            );
+                          })()}
+                        </td>
+                      )}
                       <td className="text-right align-top tabular-nums">
                         {p.is_kit ? (
                           <span className="status-pill font-semibold">Combo</span>
@@ -790,14 +874,14 @@ export function ProductsPage() {
             </table>
           </div>
           <p className="border-t px-4 py-2 text-xs font-medium" style={{ borderColor: 'var(--divider)', color: 'var(--ink-muted)' }}>
-            Precios mostrados con IVA incluido (si aplica). Haga clic en un encabezado para ordenar de mayor a menor o viceversa.
+            El precio de venta es final (sin IVA). El IVA solo aplica al precio de compra. Haga clic en un encabezado para ordenar de mayor a menor o viceversa.
           </p>
         </BentoCard>
       ) : (
         <div className="grid gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {sortedItems.map((item) => {
             const p = item.product;
-            const snap = computeMarginFromPrice(p.cost, p.price, p.is_taxable, p.tax_rate);
+            const snap = computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate);
             const isOut = !p.is_kit && p.stock <= 0;
             const isLow = !p.is_kit && p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
             const loc = [p.aisle, p.shelf, p.bin].filter(Boolean).join('-');
@@ -855,10 +939,9 @@ export function ProductsPage() {
                 <div className="mt-4 border-t pt-3" style={{ borderColor: 'var(--border)' }}>
                   <div className="flex items-baseline justify-between gap-2 tabular-nums">
                     <div>
-                      <div className="text-lg font-bold">{formatMoney(snap.finalPrice)}</div>
+                      <div className="text-lg font-bold">{formatMoney(p.price)}</div>
                       <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                        P2 {(p.price2 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price2)) : '—'} · P3{' '}
-                        {(p.price3 ?? 0) > 0 ? formatMoney(finalPriceOf(p, p.price3)) : '—'}
+                        Precio de venta
                       </div>
                     </div>
                     {canViewCost && (
@@ -891,6 +974,19 @@ export function ProductsPage() {
           await refreshCatalog();
           notify(message, 'ok');
         }}
+      />
+
+      <PriceEditModal
+        product={priceEditing}
+        purchaseTaxRate={PURCHASE_TAX_RATE}
+        canEditCost={hasPermission('catalog.edit_cost')}
+        onClose={() => setPriceEditing(null)}
+        onSaved={async (msg) => {
+          setPriceEditing(null);
+          await refreshCatalog();
+          notify(msg, 'ok');
+        }}
+        onError={(msg) => notify(msg, 'danger')}
       />
 
       <ProductImportModal

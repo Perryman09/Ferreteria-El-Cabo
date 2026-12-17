@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
-import { computeMarginFromPrice, extractPriceExTaxFromFinal, suggestPriceFromMargin } from '@/lib/pricing';
-import { formatMoney } from '@/lib/money';
+import { computeMarginFromPrice, suggestPriceFromMargin } from '@/lib/pricing';
+import { formatMoney, round2 } from '@/lib/money';
 import { createQuickTaxon, saveProductComplete, type UpsertProductInput } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
 import type { CatalogBundle } from '@/types/domain';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 
 interface ProductFormModalProps {
   open: boolean;
@@ -22,6 +23,25 @@ interface ProductFormModalProps {
 }
 
 type InlineTaxonKind = 'brand' | 'category' | 'subcategory' | 'unit' | null;
+
+/** IVA aplicado al precio de compra (Nicaragua 15 %). */
+const PURCHASE_TAX_RATE = 15;
+/** El margen de ganancia se calcula sobre el precio de compra con IVA. */
+const withPurchaseTax = (cost: number) => round4((cost || 0) * (1 + PURCHASE_TAX_RATE / 100));
+
+function round4(n: number): number {
+  return Math.round((Number.isFinite(n) ? n : 0) * 10000) / 10000;
+}
+
+/** Prefijo de 3 letras sin tildes a partir del nombre de la categoría (GEN si no hay). */
+function skuPrefixFrom(text: string | undefined): string {
+  const clean = (text ?? '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-zA-Z]/g, '')
+    .toUpperCase();
+  return clean.slice(0, 3) || 'GEN';
+}
 
 export function ProductFormModal({
   open,
@@ -62,7 +82,6 @@ export function ProductFormModal({
   const [minStock, setMinStock] = useState<number>(0);
   const [reorderQty, setReorderQty] = useState<number>(0);
   const [allowFraction, setAllowFraction] = useState(false);
-  const [priceLocked, setPriceLocked] = useState(true);
   const [isKit, setIsKit] = useState(false);
   const [active, setActive] = useState(true);
 
@@ -104,7 +123,7 @@ export function ProductFormModal({
       setPrice(editProduct.price);
       setPrice2(editProduct.price2 ?? 0);
       setPrice3(editProduct.price3 ?? 0);
-      const snap = computeMarginFromPrice(editProduct.cost, editProduct.price, editProduct.is_taxable, editProduct.tax_rate);
+      const snap = computeMarginFromPrice(withPurchaseTax(editProduct.cost), editProduct.price, editProduct.is_taxable, editProduct.tax_rate);
       setMarginInput(String(snap.marginPct));
       setIsTaxable(editProduct.is_taxable);
       setTaxRate(editProduct.tax_rate);
@@ -113,7 +132,6 @@ export function ProductFormModal({
       setMinStock(editProduct.min_stock);
       setReorderQty(editProduct.reorder_qty);
       setAllowFraction(editProduct.allow_fraction);
-      setPriceLocked(editProduct.price_locked);
       setIsKit(editProduct.is_kit);
       setActive(editProduct.active);
       setAisle(editProduct.aisle ?? '');
@@ -167,7 +185,6 @@ export function ProductFormModal({
       setMinStock(0);
       setReorderQty(0);
       setAllowFraction(false);
-      setPriceLocked(true);
       setIsKit(false);
       setActive(true);
       setAisle('');
@@ -203,21 +220,63 @@ export function ProductFormModal({
   }, [isKit, cost, kitComponents, catalog.products]);
 
   const marginSnap = useMemo(
-    () => computeMarginFromPrice(effectiveCost, price, isTaxable, taxRate),
+    () => computeMarginFromPrice(withPurchaseTax(effectiveCost), price, isTaxable, taxRate),
     [effectiveCost, price, isTaxable, taxRate],
   );
 
+  const selectedUnit = useMemo(
+    () => catalog.units.find((u) => u.id === baseUnitId) ?? null,
+    [catalog.units, baseUnitId],
+  );
+  const stockAllowsDecimal = Boolean(selectedUnit?.allows_decimal) || allowFraction;
+
+  // SKU automático: prefijo de la categoría + consecutivo libre (ej. HER-0007)
+  const suggestedSku = useMemo(() => {
+    const prefix = skuPrefixFrom(catalog.categories.find((c) => c.id === categoryId)?.name);
+    const used = new Set(catalog.products.map((p) => (p.sku ?? '').toUpperCase()));
+    let n = catalog.products.filter((p) => (p.sku ?? '').toUpperCase().startsWith(`${prefix}-`)).length + 1;
+    let candidate = `${prefix}-${String(n).padStart(4, '0')}`;
+    while (used.has(candidate)) {
+      n += 1;
+      candidate = `${prefix}-${String(n).padStart(4, '0')}`;
+    }
+    return candidate;
+  }, [catalog.categories, catalog.products, categoryId]);
+
   if (!open) return null;
+
+  const normalizeStockQty = (n: number) => {
+    const safe = Number.isFinite(n) ? Math.max(0, n) : 0;
+    return stockAllowsDecimal ? Math.round(safe * 1000) / 1000 : Math.round(safe);
+  };
+
+  const renderAddTaxonButton = (kind: Exclude<InlineTaxonKind, null>, label: string, disabled = false) => (
+    <button
+      type="button"
+      className="btn btn-primary h-10 w-10 shrink-0 justify-center p-0"
+      disabled={disabled}
+      title={label}
+      aria-label={label}
+      onClick={() => {
+        setInlineKind(kind);
+        setInlineName('');
+        setInlineAbbr('');
+        setInlineDecimal(false);
+      }}
+    >
+      <Plus size={18} strokeWidth={2.5} />
+    </button>
+  );
 
   const handleCostChange = (nextCost: number) => {
     setCost(nextCost);
-    const snap = computeMarginFromPrice(nextCost, price, isTaxable, taxRate);
+    const snap = computeMarginFromPrice(withPurchaseTax(nextCost), price, isTaxable, taxRate);
     setMarginInput(String(snap.marginPct));
   };
 
   const handlePriceChange = (nextPrice: number) => {
     setPrice(nextPrice);
-    const snap = computeMarginFromPrice(effectiveCost, nextPrice, isTaxable, taxRate);
+    const snap = computeMarginFromPrice(withPurchaseTax(effectiveCost), nextPrice, isTaxable, taxRate);
     setMarginInput(String(snap.marginPct));
   };
 
@@ -225,13 +284,8 @@ export function ProductFormModal({
     setMarginInput(raw);
     const parsed = Number(raw);
     if (Number.isFinite(parsed) && effectiveCost > 0 && parsed < 99.5) {
-      setPrice(suggestPriceFromMargin(effectiveCost, parsed));
+      setPrice(suggestPriceFromMargin(withPurchaseTax(effectiveCost), parsed));
     }
-  };
-
-  const handleFinalPriceChange = (finalVal: number) => {
-    const exTax = extractPriceExTaxFromFinal(finalVal, isTaxable, taxRate);
-    handlePriceChange(exTax);
   };
 
   const handleCreateInlineTaxon = async () => {
@@ -269,7 +323,7 @@ export function ProductFormModal({
       const payload: UpsertProductInput = {
         id: editProduct?.id,
         branch_id: branchId,
-        sku: sku || null,
+        sku: sku.trim() || suggestedSku,
         barcode: barcode || null,
         name,
         specs: specs || null,
@@ -285,11 +339,11 @@ export function ProductFormModal({
         is_taxable: isTaxable,
         tax_rate: isTaxable ? taxRate : 0,
         min_margin_pct: minMarginPct,
-        initial_stock: editProduct ? undefined : initialStock,
-        min_stock: minStock,
+        initial_stock: editProduct ? undefined : normalizeStockQty(initialStock),
+        min_stock: normalizeStockQty(minStock),
         reorder_qty: reorderQty,
         allow_fraction: allowFraction,
-        price_locked: priceLocked,
+        price_locked: true,
         is_kit: isKit,
         aisle: aisle || null,
         shelf: shelf || null,
@@ -349,7 +403,7 @@ export function ProductFormModal({
               {editProduct ? `Editar: ${editProduct.name}` : isPage ? 'Agregar Nuevo Producto' : 'Nuevo producto ferretero'}
             </h2>
             <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-              Taxonomía en línea, margen reactivo, presentaciones, alias y combos
+              Datos generales, clasificación, precios, stock y presentaciones
             </p>
           </div>
           <button type="button" className="btn" onClick={onClose} aria-label="Cerrar formulario">
@@ -368,191 +422,147 @@ export function ProductFormModal({
             </div>
           )}
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-sm font-semibold">Nombre comercial *</label>
-              <input
-                required
-                className="field-input"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder='Ej. Clavo de acero con cabeza 2 1/2"'
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-semibold">Especificación técnica</label>
-              <input
-                className="field-input"
-                value={specs}
-                onChange={(e) => setSpecs(e.target.value)}
-                placeholder="Calibre, presión, acabado"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-semibold">Código de barras (EAN/UPC/128)</label>
-              <input
-                className="field-input"
-                data-barcode-passthrough="true"
-                value={barcode}
-                onChange={(e) => setBarcode(e.target.value)}
-                placeholder="Dejar vacío para granel"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-semibold">SKU interno</label>
-              <input
-                className="field-input"
-                value={sku}
-                onChange={(e) => setSku(e.target.value)}
-                placeholder="Ej. TOR-CLV-25"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-semibold">Sinónimos / jerga (separados por coma)</label>
-              <input
-                className="field-input"
-                value={aliasesText}
-                onChange={(e) => setAliasesText(e.target.value)}
-                placeholder="teflón, cinta sellarosca, playo"
-              />
-            </div>
-            <div className="sm:col-span-3">
-              <label className="mb-1 block text-sm font-semibold">Descripción del producto</label>
-              <textarea
-                className="field-input min-h-[72px]"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Detalle, usos, características adicionales"
-              />
-            </div>
-          </div>
-
-          <div
-            className="rounded border p-3"
-            style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
-          >
-            <div className="mb-2 text-xs font-bold">Clasificación y unidad base (+ Agregar sin salir)</div>
-            <div className="grid gap-3 sm:grid-cols-4">
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-                  <span>Marca</span>
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() => {
-                      setInlineKind('brand');
-                      setInlineName('');
-                    }}
-                  >
-                    + Agregar
-                  </button>
-                </div>
-                <select className="field-input" value={brandId} onChange={(e) => setBrandId(e.target.value)}>
-                  <option value="">Sin marca</option>
-                  {catalog.brands.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              <div>
-                <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-                  <span>Categoría</span>
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() => {
-                      setInlineKind('category');
-                      setInlineName('');
-                    }}
-                  >
-                    + Agregar
-                  </button>
-                </div>
-                <select
+          {/* ─── Datos generales ─── */}
+          <section className="space-y-3">
+            <h3 className="form-section-title">Datos generales</h3>
+            <div className="grid gap-3 sm:grid-cols-3">
+              <div className="sm:col-span-2">
+                <label className="mb-1 block text-sm font-semibold">Nombre comercial *</label>
+                <input
+                  required
                   className="field-input"
-                  value={categoryId}
-                  onChange={(e) => {
-                    setCategoryId(e.target.value);
-                    setSubcategoryId('');
-                  }}
-                >
-                  <option value="">Sin categoría</option>
-                  {catalog.categories.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder='Ej. Clavo de acero con cabeza 2 1/2"'
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-semibold">Especificación técnica</label>
+                <input
+                  className="field-input"
+                  value={specs}
+                  onChange={(e) => setSpecs(e.target.value)}
+                  placeholder="Calibre, presión, acabado"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-semibold">Código de barras (EAN/UPC/128)</label>
+                <input
+                  className="field-input"
+                  data-barcode-passthrough="true"
+                  value={barcode}
+                  onChange={(e) => setBarcode(e.target.value)}
+                  placeholder="Dejar vacío para granel"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-semibold">SKU interno</label>
+                <input
+                  className="field-input"
+                  value={sku}
+                  onChange={(e) => setSku(e.target.value)}
+                  placeholder={`Automático: ${suggestedSku}`}
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-sm font-semibold">Descripción del producto</label>
+                <textarea
+                  className="field-input min-h-[72px]"
+                  value={description}
+                  onChange={(e) => setDescription(e.target.value)}
+                  placeholder="Detalle, usos, características adicionales"
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* ─── Clasificación del producto ─── */}
+          <section className="space-y-3">
+            <h3 className="form-section-title">Clasificación del producto</h3>
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              <div>
+                <label className="mb-1 block text-sm font-semibold">Marca</label>
+                <div className="flex gap-1.5">
+                  <SearchableSelect className="field-input min-w-0 flex-1" value={brandId} onChange={(e) => setBrandId(e.target.value)}>
+                    <option value="">Sin marca</option>
+                    {catalog.brands.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </SearchableSelect>
+                  {renderAddTaxonButton('brand', 'Agregar marca')}
+                </div>
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-                  <span>Subcategoría</span>
-                  <button
-                    type="button"
-                    className="underline disabled:opacity-40"
+                <label className="mb-1 block text-sm font-semibold">Categoría</label>
+                <div className="flex gap-1.5">
+                  <SearchableSelect
+                    className="field-input min-w-0 flex-1"
+                    value={categoryId}
+                    onChange={(e) => {
+                      setCategoryId(e.target.value);
+                      setSubcategoryId('');
+                    }}
+                  >
+                    <option value="">Sin categoría</option>
+                    {catalog.categories.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </SearchableSelect>
+                  {renderAddTaxonButton('category', 'Agregar categoría')}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-sm font-semibold">Subcategoría</label>
+                <div className="flex gap-1.5">
+                  <SearchableSelect
+                    className="field-input min-w-0 flex-1"
+                    value={subcategoryId}
                     disabled={!categoryId}
-                    onClick={() => {
-                      setInlineKind('subcategory');
-                      setInlineName('');
-                    }}
+                    onChange={(e) => setSubcategoryId(e.target.value)}
                   >
-                    + Agregar
-                  </button>
+                    <option value="">{categoryId ? 'Sin subcategoría' : 'Elija categoría'}</option>
+                    {filteredSubcategories.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </SearchableSelect>
+                  {renderAddTaxonButton('subcategory', 'Agregar subcategoría', !categoryId)}
                 </div>
-                <select
-                  className="field-input"
-                  value={subcategoryId}
-                  disabled={!categoryId}
-                  onChange={(e) => setSubcategoryId(e.target.value)}
-                >
-                  <option value="">{categoryId ? 'Sin subcategoría' : 'Elija categoría'}</option>
-                  {filteredSubcategories.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               <div>
-                <div className="mb-1 flex items-center justify-between text-xs font-semibold">
-                  <span>Unidad base inventario</span>
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() => {
-                      setInlineKind('unit');
-                      setInlineName('');
-                      setInlineAbbr('');
-                    }}
-                  >
-                    + Agregar
-                  </button>
+                <label className="mb-1 block text-sm font-semibold">Unidad de medida</label>
+                <div className="flex gap-1.5">
+                  <SearchableSelect className="field-input min-w-0 flex-1" value={baseUnitId} onChange={(e) => setBaseUnitId(e.target.value)}>
+                    {catalog.units.map((u) => (
+                      <option key={u.id} value={u.id}>
+                        {u.name} ({u.abbreviation})
+                      </option>
+                    ))}
+                  </SearchableSelect>
+                  {renderAddTaxonButton('unit', 'Agregar unidad')}
                 </div>
-                <select className="field-input" value={baseUnitId} onChange={(e) => setBaseUnitId(e.target.value)}>
-                  {catalog.units.map((u) => (
-                    <option key={u.id} value={u.id}>
-                      {u.name} ({u.abbreviation})
-                    </option>
-                  ))}
-                </select>
               </div>
             </div>
 
             {inlineKind && (
               <div
-                className="mt-3 flex flex-wrap items-end gap-2 rounded border p-2.5"
-                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                className="flex flex-wrap items-end gap-2 rounded-xl border p-3"
+                style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--border)' }}
               >
                 <div className="min-w-[180px] flex-1">
                   <label className="mb-1 block text-sm font-semibold">
-                    Nuevo registro ({inlineKind === 'brand' ? 'Marca' : inlineKind === 'category' ? 'Categoría' : inlineKind === 'subcategory' ? 'Subcategoría' : 'Unidad'})
+                    Nueva {inlineKind === 'brand' ? 'marca' : inlineKind === 'category' ? 'categoría' : inlineKind === 'subcategory' ? 'subcategoría' : 'unidad'}
                   </label>
                   <input
+                    autoFocus
                     className="field-input"
                     value={inlineName}
                     onChange={(e) => setInlineName(e.target.value)}
@@ -570,7 +580,7 @@ export function ProductFormModal({
                         placeholder="lb, m"
                       />
                     </div>
-                    <label className="flex h-10 items-center gap-1.5 text-xs font-semibold">
+                    <label className="flex h-10 items-center gap-1.5 text-sm font-semibold">
                       <input
                         type="checkbox"
                         checked={inlineDecimal}
@@ -581,189 +591,152 @@ export function ProductFormModal({
                   </>
                 )}
                 <button type="button" className="btn btn-primary" onClick={handleCreateInlineTaxon}>
-                  Guardar en línea
+                  Guardar
                 </button>
                 <button type="button" className="btn" onClick={() => setInlineKind(null)}>
                   Cancelar
                 </button>
               </div>
             )}
-          </div>
+          </section>
 
-          <div className="rounded border p-3" style={{ borderColor: 'var(--divider)' }}>
-            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs font-bold">Precios, impuestos (IVA) y margen bidireccional</span>
-              <div className="flex flex-wrap items-center gap-4 text-xs font-semibold">
-                <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={isTaxable} onChange={(e) => setIsTaxable(e.target.checked)} />
-                  Grava IVA ({taxRate}%)
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={allowFraction} onChange={(e) => setAllowFraction(e.target.checked)} />
-                  Venta fraccionada (1/4, 1/2, 3/4)
-                </label>
-                <label className="flex items-center gap-1.5">
-                  <input type="checkbox" checked={priceLocked} onChange={(e) => setPriceLocked(e.target.checked)} />
-                  Bloquear precio unitario al cajero
+          {/* ─── Precios ─── */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="form-section-title">Precios</h3>
+              <div className="flex flex-wrap items-center gap-4 text-sm font-semibold">
+                <label className="flex items-center gap-1.5" title="Siempre activo: el cajero no puede cambiar el precio">
+                  <input type="checkbox" checked readOnly disabled />
+                  Bloquear precio al cajero
                 </label>
                 <label className="flex items-center gap-1.5">
                   <input type="checkbox" checked={isKit} onChange={(e) => setIsKit(e.target.checked)} />
-                  Es kit / combo ferretero
+                  Es kit / combo
                 </label>
               </div>
             </div>
 
-            <div className="grid gap-3 sm:grid-cols-5">
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <div>
-                <label className="mb-1 block text-sm font-semibold">Costo base (C$)</label>
+                <label className="mb-1 block text-sm font-semibold">Precio de Compra (C$)</label>
                 <input
                   type="number"
                   min={0}
-                  step="0.0001"
+                  step="0.01"
                   disabled={!canEditCost || isKit}
                   className="field-input"
-                  value={effectiveCost}
+                  value={round2(effectiveCost)}
                   onChange={(e) => handleCostChange(Number(e.target.value))}
                 />
               </div>
               <div>
-                <label className="mb-1 block text-sm font-semibold">Margen s/venta (%)</label>
+                <label className="mb-1 block text-sm font-semibold">Precio de Compra con IVA (C$)</label>
+                <input
+                  type="number"
+                  min={0}
+                  step="0.01"
+                  disabled={!canEditCost || isKit}
+                  className="field-input"
+                  value={round2(effectiveCost * (1 + PURCHASE_TAX_RATE / 100))}
+                  onChange={(e) => handleCostChange(round4(Number(e.target.value) / (1 + PURCHASE_TAX_RATE / 100)))}
+                />
+                <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  IVA {PURCHASE_TAX_RATE}% calculado automáticamente
+                </p>
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-semibold">Margen (%)</label>
                 <input
                   type="number"
                   step="0.01"
-                  className="field-input"
+                  className="field-input font-bold"
+                  style={{
+                    color: marginSnap.marginPct >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)',
+                    backgroundColor: marginSnap.marginPct >= 0 ? 'var(--ok-bg)' : 'var(--danger-bg)',
+                    borderColor: marginSnap.marginPct >= 0 ? 'var(--ok-border)' : 'var(--danger-border)',
+                  }}
                   value={marginInput}
                   onChange={(e) => handleMarginChange(e.target.value)}
                 />
+                <p
+                  className="mt-1 text-xs font-semibold"
+                  style={{ color: marginSnap.netProfit >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+                >
+                  Ganancia: {formatMoney(marginSnap.netProfit)}
+                </p>
               </div>
               <div>
-                <label className="mb-1 block text-sm font-semibold">Precio 1 sin IVA (C$) *</label>
+                <label className="mb-1 block text-sm font-semibold">Precio de Venta (C$) *</label>
                 <input
                   required
                   type="number"
                   min={0}
                   step="0.01"
-                  className="field-input"
+                  className="field-input font-bold"
                   value={price}
                   onChange={(e) => handlePriceChange(Number(e.target.value))}
                 />
               </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Precio 1 final con IVA (C$)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.01"
-                  className="field-input"
-                  value={marginSnap.finalPrice}
-                  onChange={(e) => handleFinalPriceChange(Number(e.target.value))}
-                />
-              </div>
-              <div
-                className="flex flex-col justify-center rounded border px-2.5 py-1.5 text-xs"
-                style={{
-                  backgroundColor: marginSnap.marginPct < minMarginPct && price > 0 ? 'var(--warn-bg)' : 'var(--surface-muted)',
-                  borderColor: marginSnap.marginPct < minMarginPct && price > 0 ? 'var(--warn-border)' : 'var(--divider)',
-                }}
-              >
-                <span className="font-semibold">Utilidad neta: {formatMoney(marginSnap.netProfit)}</span>
-                <span>IVA: {formatMoney(marginSnap.taxAmount)}</span>
-                <span>Recargo s/costo: {marginSnap.markupPct}%</span>
-              </div>
             </div>
-          </div>
+          </section>
 
-          <div className="grid gap-3 sm:grid-cols-4">
-            <div>
-              <label className="mb-1 block text-sm font-semibold">Precio 2 sin IVA (C$)</label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                className="field-input"
-                value={price2}
-                onChange={(e) => setPrice2(Number(e.target.value))}
-              />
-              <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Con IVA: {formatMoney(computeMarginFromPrice(effectiveCost, price2, isTaxable, taxRate).finalPrice)}
-              </p>
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-semibold">Precio 3 sin IVA (C$)</label>
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                className="field-input"
-                value={price3}
-                onChange={(e) => setPrice3(Number(e.target.value))}
-              />
-              <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Con IVA: {formatMoney(computeMarginFromPrice(effectiveCost, price3, isTaxable, taxRate).finalPrice)}
-              </p>
-            </div>
-          </div>
-
+          {/* ─── Stock ─── */}
           {!isKit && (
-            <div className="grid gap-3 sm:grid-cols-7">
-              {!editProduct && (
+            <section className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="form-section-title">Stock</h3>
+                <label className="flex items-center gap-1.5 text-sm font-semibold">
+                  <input type="checkbox" checked={allowFraction} onChange={(e) => setAllowFraction(e.target.checked)} />
+                  Venta fraccionada (1/4, 1/2, 3/4)
+                </label>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {!editProduct && (
+                  <div>
+                    <label className="mb-1 block text-sm font-semibold">
+                      Stock inicial ({selectedUnit?.abbreviation ?? 'und'})
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step={stockAllowsDecimal ? '0.001' : '1'}
+                      className="field-input"
+                      value={initialStock}
+                      onChange={(e) => setInitialStock(normalizeStockQty(Number(e.target.value)))}
+                    />
+                  </div>
+                )}
                 <div>
-                  <label className="mb-1 block text-sm font-semibold">Stock inicial</label>
+                  <label className="mb-1 block text-sm font-semibold">
+                    Stock mínimo ({selectedUnit?.abbreviation ?? 'und'})
+                  </label>
                   <input
                     type="number"
-                    step="0.001"
+                    min={0}
+                    step={stockAllowsDecimal ? '0.001' : '1'}
                     className="field-input"
-                    value={initialStock}
-                    onChange={(e) => setInitialStock(Number(e.target.value))}
+                    value={minStock}
+                    onChange={(e) => setMinStock(normalizeStockQty(Number(e.target.value)))}
                   />
                 </div>
-              )}
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Stock mínimo</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.001"
-                  className="field-input"
-                  value={minStock}
-                  onChange={(e) => setMinStock(Number(e.target.value))}
-                />
+                <div>
+                  <label className="mb-1 block text-sm font-semibold">Proveedor habitual</label>
+                  <SearchableSelect className="field-input" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+                    <option value="">Ninguno</option>
+                    {catalog.suppliers.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </SearchableSelect>
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Cant. reorden</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="0.001"
-                  className="field-input"
-                  value={reorderQty}
-                  onChange={(e) => setReorderQty(Number(e.target.value))}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Pasillo</label>
-                <input className="field-input" value={aisle} onChange={(e) => setAisle(e.target.value)} placeholder="P1" />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Estante</label>
-                <input className="field-input" value={shelf} onChange={(e) => setShelf(e.target.value)} placeholder="E2" />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Gaveta</label>
-                <input className="field-input" value={bin} onChange={(e) => setBin(e.target.value)} placeholder="G4" />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm font-semibold">Proveedor habitual</label>
-                <select className="field-input" value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
-                  <option value="">Ninguno</option>
-                  {catalog.suppliers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+              <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                {stockAllowsDecimal
+                  ? 'Esta unidad admite decimales en el stock.'
+                  : 'Esta unidad solo admite cantidades enteras en el stock.'}
+              </p>
+            </section>
           )}
 
           {isKit && (
@@ -786,7 +759,7 @@ export function ProductFormModal({
                 <div className="space-y-2">
                   {kitComponents.map((kc, idx) => (
                     <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                      <select
+                      <SearchableSelect
                         className="field-input col-span-8"
                         value={kc.component_id}
                         onChange={(e) => {
@@ -803,7 +776,7 @@ export function ProductFormModal({
                               {p.name} (Stock: {p.stock})
                             </option>
                           ))}
-                      </select>
+                      </SearchableSelect>
                       <input
                         type="number"
                         min={0.001}
@@ -831,11 +804,10 @@ export function ProductFormModal({
             </div>
           )}
 
-          <div className="rounded border p-3" style={{ borderColor: 'var(--divider)' }}>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold">
-                Presentaciones adicionales de venta sobre el inventario base (RF-22)
-              </span>
+          {/* ─── Presentaciones ─── */}
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="form-section-title">Presentaciones de venta</h3>
               <button
                 type="button"
                 className="btn"
@@ -843,136 +815,102 @@ export function ProductFormModal({
                   setPresentations([...presentations, { name: '', barcode: '', factor: 1, price: price || 0 }])
                 }
               >
-                <Plus size={14} /> Nueva presentación
+                <Plus size={15} /> Nueva presentación
               </button>
             </div>
             {presentations.length === 0 ? (
-              <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+              <p className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
                 Opcional: agregue Media libra (factor 0.5), Bolsa, Caja o Lance con su propio precio y código de barras.
               </p>
             ) : (
-              <div className="space-y-2">
-                {presentations.map((pr, idx) => (
-                  <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                    <input
-                      className="field-input col-span-4"
-                      placeholder="Nombre (ej. Caja 25 lb)"
-                      value={pr.name}
-                      onChange={(e) => {
-                        const copy = [...presentations];
-                        copy[idx] = { ...pr, name: e.target.value };
-                        setPresentations(copy);
-                      }}
-                    />
-                    <input
-                      type="number"
-                      min={0.0001}
-                      step="0.0001"
-                      className="field-input col-span-2"
-                      placeholder="Factor"
-                      value={pr.factor}
-                      onChange={(e) => {
-                        const copy = [...presentations];
-                        copy[idx] = { ...pr, factor: Number(e.target.value) };
-                        setPresentations(copy);
-                      }}
-                    />
-                    <input
-                      type="number"
-                      min={0}
-                      step="0.01"
-                      className="field-input col-span-2"
-                      placeholder="Precio sin IVA"
-                      value={pr.price}
-                      onChange={(e) => {
-                        const copy = [...presentations];
-                        copy[idx] = { ...pr, price: Number(e.target.value) };
-                        setPresentations(copy);
-                      }}
-                    />
-                    <input
-                      className="field-input col-span-3"
-                      data-barcode-passthrough="true"
-                      placeholder="Código barras (opcional)"
-                      value={pr.barcode}
-                      onChange={(e) => {
-                        const copy = [...presentations];
-                        copy[idx] = { ...pr, barcode: e.target.value };
-                        setPresentations(copy);
-                      }}
-                    />
-                    <button
-                      type="button"
-                      className="btn btn-danger col-span-1"
-                      onClick={() => setPresentations(presentations.filter((_, i) => i !== idx))}
-                      aria-label="Eliminar presentación"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
+              <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+                <table className="data-table w-full text-sm">
+                  <thead>
+                    <tr className="text-left">
+                      <th>Nombre</th>
+                      <th className="text-right">Equivale a ({selectedUnit?.abbreviation ?? 'und'})</th>
+                      <th className="text-right">Precio de Venta</th>
+                      <th>Código de barras</th>
+                      <th className="w-12" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {presentations.map((pr, idx) => (
+                      <tr key={pr.id ?? idx}>
+                        <td>
+                          <input
+                            className="field-input min-w-[160px]"
+                            placeholder="Ej. Caja 25 lb"
+                            aria-label="Nombre de la presentación"
+                            value={pr.name}
+                            onChange={(e) => {
+                              const copy = [...presentations];
+                              copy[idx] = { ...pr, name: e.target.value };
+                              setPresentations(copy);
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min={0.0001}
+                            step="0.0001"
+                            className="field-input ml-auto w-28 text-right"
+                            aria-label="Factor de la presentación"
+                            value={pr.factor}
+                            onChange={(e) => {
+                              const copy = [...presentations];
+                              copy[idx] = { ...pr, factor: Number(e.target.value) };
+                              setPresentations(copy);
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            min={0}
+                            step="0.01"
+                            className="field-input ml-auto w-28 text-right font-semibold"
+                            aria-label="Precio de venta de la presentación"
+                            value={pr.price}
+                            onChange={(e) => {
+                              const copy = [...presentations];
+                              copy[idx] = { ...pr, price: Number(e.target.value) };
+                              setPresentations(copy);
+                            }}
+                          />
+                        </td>
+                        <td>
+                          <input
+                            className="field-input min-w-[150px]"
+                            data-barcode-passthrough="true"
+                            placeholder="Opcional"
+                            aria-label="Código de barras de la presentación"
+                            value={pr.barcode}
+                            onChange={(e) => {
+                              const copy = [...presentations];
+                              copy[idx] = { ...pr, barcode: e.target.value };
+                              setPresentations(copy);
+                            }}
+                          />
+                        </td>
+                        <td className="text-right">
+                          <button
+                            type="button"
+                            className="btn btn-danger min-h-0 px-2 py-1.5"
+                            onClick={() => setPresentations(presentations.filter((_, i) => i !== idx))}
+                            aria-label="Eliminar presentación"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
               </div>
             )}
-          </div>
-
-          <div className="rounded border p-3" style={{ borderColor: 'var(--divider)' }}>
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold">Artículos similares o complementarios sugeridos (RF-24)</span>
-              <button
-                type="button"
-                className="btn"
-                onClick={() => setRelations([...relations, { related_id: '', relation: 'complement' }])}
-              >
-                <Plus size={14} /> Vincular artículo
-              </button>
-            </div>
-            {relations.length > 0 && (
-              <div className="space-y-2">
-                {relations.map((rel, idx) => (
-                  <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                    <select
-                      className="field-input col-span-4"
-                      value={rel.relation}
-                      onChange={(e) => {
-                        const copy = [...relations];
-                        copy[idx] = { ...rel, relation: e.target.value as 'similar' | 'complement' };
-                        setRelations(copy);
-                      }}
-                    >
-                      <option value="complement">Complementario frecuente</option>
-                      <option value="similar">Equivalente / sustituto</option>
-                    </select>
-                    <select
-                      className="field-input col-span-7"
-                      value={rel.related_id}
-                      onChange={(e) => {
-                        const copy = [...relations];
-                        copy[idx] = { ...rel, related_id: e.target.value };
-                        setRelations(copy);
-                      }}
-                    >
-                      <option value="">Seleccione producto...</option>
-                      {catalog.products
-                        .filter((p) => p.id !== editProduct?.id)
-                        .map((p) => (
-                          <option key={p.id} value={p.id}>
-                            {p.name}
-                          </option>
-                        ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn-danger col-span-1"
-                      onClick={() => setRelations(relations.filter((_, i) => i !== idx))}
-                      aria-label="Quitar relación"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          </section>
         </div>
 
         <div

@@ -19,11 +19,13 @@ import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
-import { exportToPdf } from '@/lib/exportUtils';
+import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { priceCartLine } from '@/lib/pricing';
 import { cancelQuote, createQuote, fetchQuotes } from '@/services/posBackend';
 import type { QuoteItemRow, QuoteRow } from '@/types/database';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { ActionsMenu } from '@/components/ui/ActionsMenu';
 
 type QuoteFilterTab = 'all' | 'open' | 'converted' | 'inactive';
 
@@ -51,6 +53,10 @@ function escapeHtml(value: string): string {
 
 export function QuotesPage() {
   const { ctx, catalog, customers, searchIndex, hasPermission, loadQuoteIntoCart, notify } = useApp();
+  const qtyAllowsDecimal = (id: string | null | undefined) => {
+    const it = id ? searchIndex.getById(id) : null;
+    return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
+  };
   const navigate = useNavigate();
 
   const [quotes, setQuotes] = useState<QuoteRow[]>([]);
@@ -294,8 +300,7 @@ export function QuotesPage() {
           <td style="text-align:right">${escapeHtml(formatQty(it.quantity))}</td>
           <td style="text-align:right">${escapeHtml(formatMoney(it.unit_price))}</td>
           <td style="text-align:right">${escapeHtml(formatMoney(it.discount))}</td>
-          <td style="text-align:right">${escapeHtml(formatMoney(it.tax_amount))}</td>
-          <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.total))}</td>
+          <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.subtotal))}</td>
         </tr>`,
       )
       .join('');
@@ -343,19 +348,17 @@ export function QuotesPage() {
       <tr>
         <th>Producto / Descripción</th>
         <th style="text-align:right">Cant.</th>
-        <th style="text-align:right">P. Unit.</th>
+        <th style="text-align:right">Precio Unitario</th>
         <th style="text-align:right">Desc.</th>
-        <th style="text-align:right">IVA</th>
-        <th style="text-align:right">Total</th>
+        <th style="text-align:right">Importe</th>
       </tr>
     </thead>
     <tbody>${rowsHtml}</tbody>
   </table>
   <div class="totals">
-    <div><span>Subtotal neto:</span><strong>${escapeHtml(formatMoney(q.subtotal - q.discount_total))}</strong></div>
-    ${q.discount_total > 0 ? `<div><span>Descuento:</span><strong>-${escapeHtml(formatMoney(q.discount_total))}</strong></div>` : ''}
-    <div><span>IVA:</span><strong>${escapeHtml(formatMoney(q.tax_total))}</strong></div>
-    <div class="grand"><span>TOTAL:</span><span>${escapeHtml(formatMoney(q.total))}</span></div>
+    <div><span>Subtotal:</span><strong>${escapeHtml(formatMoney(q.subtotal))}</strong></div>
+    <div><span>Descuento:</span><strong>-${escapeHtml(formatMoney(q.discount_total))}</strong></div>
+    <div class="grand"><span>TOTAL:</span><span>${escapeHtml(formatMoney(q.subtotal - q.discount_total))}</span></div>
   </div>
   <div class="note">
     Documento informativo sujeto a disponibilidad de existencias al momento de facturar. Precios válidos hasta ${escapeHtml(q.valid_until)}.
@@ -366,41 +369,77 @@ export function QuotesPage() {
     win.document.close();
   };
 
-  const handleExportPdf = (q: QuoteRow) => {
+  const buildQuotePdfParams = (q: QuoteRow): PdfExportParams<QuoteItemRow> => {
     const items = itemsByQuoteId.get(q.id) ?? [];
-    exportToPdf({
+    return {
       filename: `cotizacion-${String(q.folio).padStart(5, '0')}`,
       title: `Cotización / Proforma #${String(q.folio).padStart(5, '0')}`,
       subtitle: `Cliente: ${q.customer_name ?? 'Consumidor final'} · Vigente hasta: ${q.valid_until}`,
       columns: [
         { header: 'Descripción', value: (r) => r.description },
         { header: 'Cantidad', value: (r) => formatQty(r.quantity) },
-        { header: 'Precio Unit.', value: (r) => formatMoney(r.unit_price) },
-        { header: 'IVA', value: (r) => formatMoney(r.tax_amount) },
-        { header: 'Total', value: (r) => formatMoney(r.total) },
+        { header: 'Precio Unitario', value: (r) => formatMoney(r.unit_price) },
+        { header: 'Importe', value: (r) => formatMoney(round2(r.quantity * r.unit_price)) },
       ],
       rows: items,
-      footerNote: `Subtotal: ${formatMoney(q.subtotal - q.discount_total)} | IVA: ${formatMoney(q.tax_total)} | TOTAL: ${formatMoney(q.total)}. Precios sujetos a vigencia (${q.valid_days} días). No reserva ni descuenta inventario.`,
-    });
+      bottomTotals: [
+        { label: 'Subtotal', value: formatMoney(q.subtotal) },
+        { label: 'Descuento', value: formatMoney(q.discount_total) },
+        { label: 'TOTAL', value: formatMoney(q.subtotal - q.discount_total), bold: true },
+      ],
+      footerNote: `Precios finales sujetos a vigencia (${q.valid_days} días, hasta ${q.valid_until}). No reserva ni descuenta inventario.`,
+    };
   };
 
-  const handleShareWhatsApp = (q: QuoteRow) => {
-    const items = itemsByQuoteId.get(q.id) ?? [];
+  const handleExportPdf = (q: QuoteRow) => {
+    exportToPdf(buildQuotePdfParams(q));
+  };
+
+  // WhatsApp: se envía la cotización como PDF. Si el equipo permite compartir archivos
+  // (menú Compartir del sistema), se adjunta directamente; si no, se descarga el PDF y se abre
+  // el chat del cliente para adjuntarlo.
+  const handleShareWhatsApp = async (q: QuoteRow) => {
     const cust = q.customer_id ? customers.find((c) => c.id === q.customer_id) : undefined;
-    const phone = (cust?.phone ?? '').replace(/\D/g, '');
-    const textLines = [
+    const digits = (cust?.phone ?? '').replace(/\D/g, '');
+    const phone = digits.length === 8 ? `505${digits}` : digits;
+    const folio = String(q.folio).padStart(5, '0');
+    const message = [
       `*${ctx.branch.name.toUpperCase()}*`,
-      `Cotización #${String(q.folio).padStart(5, '0')}`,
+      `Cotización #${folio}`,
       `Cliente: ${q.customer_name ?? 'Consumidor final'}`,
       `Vigente hasta: ${q.valid_until}`,
-      ``,
-      ...items.map((it) => `- ${formatQty(it.quantity)} x ${it.description}: ${formatMoney(it.total)}`),
-      ``,
-      `*TOTAL: ${formatMoney(q.total)}*`,
-    ];
-    const encoded = encodeURIComponent(textLines.join('\n'));
+      `*TOTAL: ${formatMoney(round2(q.subtotal - q.discount_total))}*`,
+    ].join('\n');
+
+    const params = buildQuotePdfParams(q);
+    const file = exportToPdfFile(params);
+
+    if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: `Cotización #${folio}`, text: message });
+      } catch (err) {
+        if (!(err instanceof DOMException && err.name === 'AbortError')) {
+          notify('No se pudo compartir el PDF. Intente con el botón PDF.', 'danger');
+        }
+      }
+      return;
+    }
+
+    // Respaldo: descargar el PDF y abrir el chat de WhatsApp para adjuntarlo
+    const blobUrl = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = blobUrl;
+    link.download = file.name;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+
+    const text = `${message}\n\nLe adjunto la cotización en PDF.`;
+    const encoded = encodeURIComponent(text);
     const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
     window.open(url, '_blank', 'noopener,noreferrer');
+    notify(`Se descargó ${file.name}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
   };
 
   const handleConvertToSale = (q: QuoteRow) => {
@@ -520,7 +559,7 @@ export function QuotesPage() {
             <div className="grid gap-3 sm:grid-cols-4">
               <div>
                 <label className="mb-1 block text-xs font-bold">Cliente registrado</label>
-                <select
+                <SearchableSelect
                   className="field-input text-sm"
                   value={customerId}
                   onChange={(e) => {
@@ -537,7 +576,7 @@ export function QuotesPage() {
                         {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
                       </option>
                     ))}
-                </select>
+                </SearchableSelect>
               </div>
               <div>
                 <label className="mb-1 block text-xs font-bold">Atención a (nombre en documento)</label>
@@ -615,9 +654,9 @@ export function QuotesPage() {
                       <th>Producto / Presentación</th>
                       <th>Nivel de precio</th>
                       <th className="text-right">Cantidad</th>
-                      <th className="text-right">Precio Unit. s/IVA</th>
+                      <th className="text-right">Precio Unitario</th>
                       <th className="text-right">Descuento (C$)</th>
-                      <th className="text-right">Total c/IVA</th>
+                      <th className="text-right">Importe</th>
                       <th className="w-10" />
                     </tr>
                   </thead>
@@ -732,13 +771,15 @@ export function QuotesPage() {
                           <td className="text-right">
                             <input
                               type="number"
-                              min={0.001}
-                              step="0.001"
+                              min={qtyAllowsDecimal(l.productId) ? 0.001 : 1}
+                              step={qtyAllowsDecimal(l.productId) ? '0.001' : '1'}
                               className="field-input ml-auto h-9 w-24 text-right text-sm font-semibold tabular-nums"
                               value={l.quantity}
                               onChange={(e) => {
                                 const copy = [...lines];
-                                copy[idx] = { ...l, quantity: Math.max(0.001, Number(e.target.value)) };
+                                const dec = qtyAllowsDecimal(l.productId);
+                                const n = Number(e.target.value);
+                                copy[idx] = { ...l, quantity: dec ? Math.max(0.001, n) : Math.max(1, Math.round(n)) };
                                 setLines(copy);
                               }}
                             />
@@ -806,9 +847,6 @@ export function QuotesPage() {
               <div className="flex flex-wrap items-center gap-4 text-sm tabular-nums">
                 <span>
                   Subtotal: <strong>{formatMoney(draftTotals.netSubtotal)}</strong>
-                </span>
-                <span>
-                  IVA: <strong>{formatMoney(draftTotals.taxTotal)}</strong>
                 </span>
                 <span className="text-base font-bold">Total: {formatMoney(draftTotals.total)}</span>
               </div>
@@ -985,59 +1023,27 @@ export function QuotesPage() {
                       </td>
                       <td className="text-right font-bold tabular-nums">{formatMoney(q.total)}</td>
                       <td className="text-right">
-                        <div className="inline-flex flex-wrap justify-end gap-1.5">
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => setViewingQuote(q)}
-                            title="Ver detalle"
-                          >
-                            <Eye size={14} />
-                          </button>
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => handlePrintQuote(q)}
-                            title="Imprimir cotización"
-                          >
-                            <Printer size={14} /> Imprimir
-                          </button>
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => handleExportPdf(q)}
-                          >
-                            <Download size={14} /> PDF
-                          </button>
-                          <button
-                            type="button"
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs"
-                            onClick={() => handleShareWhatsApp(q)}
-                          >
-                            <MessageCircle size={14} /> WhatsApp
-                          </button>
-                          {q.status === 'open' && (
-                            <>
-                              <button
-                                type="button"
-                                className="btn btn-primary min-h-0 px-3 py-1.5 text-xs"
-                                onClick={() => handleConvertToSale(q)}
-                              >
-                                <ShoppingCart size={14} /> Convertir a venta
-                              </button>
-                              {canManageQuotes && (
-                                <button
-                                  type="button"
-                                  className="btn btn-danger min-h-0 px-2.5 py-1.5 text-xs"
-                                  onClick={() => void handleCancelQuote(q)}
-                                  title="Cancelar cotización"
-                                >
-                                  <Ban size={14} />
-                                </button>
-                              )}
-                            </>
-                          )}
-                        </div>
+                        <ActionsMenu
+                          items={[
+                            { label: 'Ver', icon: <Eye size={15} />, onClick: () => setViewingQuote(q) },
+                            { label: 'Imprimir', icon: <Printer size={15} />, onClick: () => handlePrintQuote(q) },
+                            { label: 'PDF', icon: <Download size={15} />, onClick: () => handleExportPdf(q) },
+                            { label: 'WhatsApp', icon: <MessageCircle size={15} />, onClick: () => void handleShareWhatsApp(q) },
+                            {
+                              label: 'Convertir a venta',
+                              icon: <ShoppingCart size={15} />,
+                              onClick: () => handleConvertToSale(q),
+                              hidden: q.status !== 'open',
+                            },
+                            {
+                              label: 'Cancelar cotización',
+                              icon: <Ban size={15} />,
+                              onClick: () => void handleCancelQuote(q),
+                              hidden: q.status !== 'open' || !canManageQuotes,
+                              danger: true,
+                            },
+                          ]}
+                        />
                       </td>
                     </tr>
                   );
@@ -1084,9 +1090,8 @@ export function QuotesPage() {
                     <tr className="text-left">
                       <th>Descripción</th>
                       <th className="text-right">Cant.</th>
-                      <th className="text-right">P. Unit.</th>
-                      <th className="text-right">IVA</th>
-                      <th className="text-right">Total</th>
+                      <th className="text-right">Precio Unitario</th>
+                      <th className="text-right">Importe</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1095,8 +1100,7 @@ export function QuotesPage() {
                         <td className="font-semibold">{it.description}</td>
                         <td className="text-right tabular-nums">{formatQty(it.quantity)}</td>
                         <td className="text-right tabular-nums">{formatMoney(it.unit_price)}</td>
-                        <td className="text-right tabular-nums">{formatMoney(it.tax_amount)}</td>
-                        <td className="text-right font-bold tabular-nums">{formatMoney(it.total)}</td>
+                        <td className="text-right font-bold tabular-nums">{formatMoney(it.subtotal)}</td>
                       </tr>
                     ))}
                   </tbody>

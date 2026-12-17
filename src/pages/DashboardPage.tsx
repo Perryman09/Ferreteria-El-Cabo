@@ -11,6 +11,7 @@ import {
   Download,
   Eye,
   Layers,
+  Package,
   Receipt,
   RefreshCw,
   ShoppingCart,
@@ -37,6 +38,9 @@ import {
   type DatePreset,
 } from '@/components/dashboard/FilterBar';
 import { PillTabs } from '@/components/dashboard/PillTabs';
+import type { AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
+import { ProductDetailModal } from '@/components/ProductDetailModal';
+import { ProductFormModal } from '@/components/ProductFormModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
@@ -48,7 +52,7 @@ import {
   seedDemoOperationsHistory,
   type DashboardRawDataset,
 } from '@/services/posBackend';
-import type { PaymentMethod, SaleRow } from '@/types/database';
+import type { PaymentMethod, ProductRow, SaleRow } from '@/types/database';
 
 const GOAL_STORAGE_KEY = 'elcabo_dashboard_sales_goal_v1';
 
@@ -169,6 +173,7 @@ export function DashboardPage() {
     refreshCustomers,
     openReceipt,
     notify,
+    hasPermission,
   } = useApp();
 
   const navigate = useNavigate();
@@ -191,6 +196,9 @@ export function DashboardPage() {
   const [reorderSubFilter, setReorderSubFilter] = useState<'all' | 'out' | 'low'>('all');
   const [stagnantDays, setStagnantDays] = useState<'30' | '60' | '90'>('30');
   const [drawerSelection, setDrawerSelection] = useState<DrawerSelection>(null);
+  // Modal grande de producto (reemplaza la barra lateral para productos)
+  const [productModalId, setProductModalId] = useState<string | null>(null);
+  const [editingProduct, setEditingProduct] = useState<ProductRow | null>(null);
 
   const [customGoal, setCustomGoal] = useState<number>(() => {
     const saved = Number(localStorage.getItem(GOAL_STORAGE_KEY));
@@ -336,6 +344,7 @@ export function DashboardPage() {
           productId: string;
           units: number;
           revenue: number;
+          billed: number;
           cost: number;
           profit: number;
         }
@@ -392,11 +401,13 @@ export function DashboardPage() {
             productId: it.product_id,
             units: 0,
             revenue: 0,
+            billed: 0,
             cost: 0,
             profit: 0,
           };
           curProd.units = round3(curProd.units + effQty);
           curProd.revenue = round2(curProd.revenue + lineNet);
+          curProd.billed = round2(curProd.billed + lineTotal);
           curProd.cost = round2(curProd.cost + lineCost);
           curProd.profit = round2(curProd.profit + lineProfit);
           byProduct.set(it.product_id, curProd);
@@ -661,6 +672,7 @@ export function DashboardPage() {
           categoryName: prod?.category_id ? (categoryById.get(prod.category_id) ?? 'Sin categoría') : 'Sin categoría',
           units: row.units,
           revenue: row.revenue,
+          billed: row.billed,
           profit: row.profit,
           marginPct: row.revenue > 0 ? round2((row.profit / row.revenue) * 100) : 0,
           stock: prod?.is_kit ? -1 : (prod?.stock ?? 0),
@@ -672,7 +684,7 @@ export function DashboardPage() {
           ? b.profit - a.profit
           : topRankBy === 'units'
             ? b.units - a.units
-            : b.revenue - a.revenue,
+            : b.billed - a.billed,
       );
 
     // Productos estancados (sin ventas en 30/60/90 días)
@@ -762,6 +774,23 @@ export function DashboardPage() {
     return 25000;
   }, [customGoal, analytics.previous.billedTotal]);
 
+  // Desglose de ventas facturadas: efectivo vs. tarjeta / transferencia
+  const salesSplit = useMemo(() => {
+    const cash = round2(analytics.current.byPayment.get('cash') ?? 0);
+    return { cash, other: round2(Math.max(0, analytics.current.billedTotal - cash)) };
+  }, [analytics.current.byPayment, analytics.current.billedTotal]);
+
+  // Flujo neto del período: ingresos cobrados por ventas menos compras y egresos
+  const operatingBalance = round2(analytics.current.cashCollected - analytics.current.totalOutflows);
+
+  const stagnantTotals = useMemo(
+    () => ({
+      count: analytics.stagnantProducts.length,
+      capital: round2(analytics.stagnantProducts.reduce((acc, p) => acc + p.tiedCapital, 0)),
+    }),
+    [analytics.stagnantProducts],
+  );
+
   const handleUpdateGoal = (next: number) => {
     setCustomGoal(next);
     localStorage.setItem(GOAL_STORAGE_KEY, String(next));
@@ -770,23 +799,14 @@ export function DashboardPage() {
 
   const openProductDrawer = useCallback(
     (productId: string) => {
-      const item = searchIndex.getById(productId);
-      if (!item) return;
-      const perf = analytics.current.byProduct.get(productId);
-      const supName = item.product.preferred_supplier_id
-        ? (supplierById.get(item.product.preferred_supplier_id) ?? null)
-        : null;
-      setDrawerSelection({
-        kind: 'product',
-        item,
-        supplierName: supName,
-        soldUnitsInPeriod: perf?.units ?? 0,
-        revenueInPeriod: perf?.revenue ?? 0,
-        profitInPeriod: perf?.profit ?? 0,
-      });
+      if (!searchIndex.getById(productId)) return;
+      setProductModalId(productId);
     },
-    [searchIndex, analytics.current.byProduct, supplierById],
+    [searchIndex],
   );
+
+  const productModalItem = productModalId ? (searchIndex.getById(productModalId) ?? null) : null;
+  const productModalPerf = productModalId ? analytics.current.byProduct.get(productModalId) : undefined;
 
   const openSaleDrawer = useCallback(
     async (saleId: string) => {
@@ -810,6 +830,36 @@ export function DashboardPage() {
     [customerById, dataset.sales],
   );
 
+  // Sugerencias del buscador superior: productos (como el POS) y folios de venta
+  const dashboardSuggestions = useMemo<AutocompleteSuggestion[]>(() => {
+    const q = filters.searchQuery.trim();
+    if (!q) return [];
+    const out: AutocompleteSuggestion[] = [];
+    const folio = Number(q.replace('#', ''));
+    if (Number.isInteger(folio) && folio > 0) {
+      const sale = dataset.sales.find((s) => s.folio === folio);
+      if (sale) {
+        out.push({
+          key: `s:${sale.id}`,
+          label: `Venta #${String(sale.folio).padStart(5, '0')}`,
+          sublabel: new Date(sale.created_at).toLocaleString('es-NI'),
+          meta: formatMoney(sale.total),
+          icon: <Receipt size={15} />,
+        });
+      }
+    }
+    for (const item of searchIndex.search(q, 8).results) {
+      out.push({
+        key: `p:${item.product.id}`,
+        label: item.product.name,
+        sublabel: [item.product.sku, item.categoryName, item.brandName].filter(Boolean).join(' · '),
+        meta: formatMoney(item.product.price),
+        icon: <Package size={15} />,
+      });
+    }
+    return out.slice(0, 8);
+  }, [filters.searchQuery, dataset.sales, searchIndex]);
+
   const handleInstantSearchEnter = (q: string) => {
     const hit = searchIndex.findByBarcode(q);
     if (hit) {
@@ -832,7 +882,7 @@ export function DashboardPage() {
         { header: 'Producto', value: (r) => r.name },
         { header: 'Categoría', value: (r) => r.categoryName },
         { header: 'Unidades vendidas', value: (r) => r.units },
-        { header: 'Ingresos s/IVA (C$)', value: (r) => r.revenue },
+        { header: 'Ingresos (C$)', value: (r) => r.billed },
         { header: 'Utilidad (C$)', value: (r) => r.profit },
         { header: 'Margen %', value: (r) => r.marginPct },
         { header: 'Stock actual', value: (r) => (r.isKit ? 'KIT' : r.stock) },
@@ -895,6 +945,12 @@ export function DashboardPage() {
         sellers={dataset.profiles}
         branchName={ctx.branch.name}
         onSearchEnter={handleInstantSearchEnter}
+        searchSuggestions={dashboardSuggestions}
+        onSelectSuggestion={(s) => {
+          if (s.key.startsWith('p:')) openProductDrawer(s.key.slice(2));
+          else if (s.key.startsWith('s:')) void openSaleDrawer(s.key.slice(2));
+          updateFilters({ searchQuery: '' });
+        }}
       />
 
       <div className="mx-auto max-w-[1440px] space-y-6 px-4 pt-5 lg:px-6">
@@ -952,328 +1008,247 @@ export function DashboardPage() {
           </div>
         </div>
 
-        {/* BLOQUE A: KPIs Financieros y de Ventas (Hero Card + 3 tarjetas Bento con micro-indicadores) */}
+        {/* BLOQUE A: KPIs financieros principales (4 tarjetas) */}
         <BentoGrid className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {/* 1. Ventas Totales (Signature Hero Card) */}
+          {/* 1. Ventas Facturadas: total con desglose Efectivo vs. Tarjeta / Transf. */}
           <BentoCard hero className="relative flex flex-col justify-between overflow-hidden p-5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--hero-muted)' }}>
+              <span className="text-sm font-semibold" style={{ color: 'var(--hero-muted)' }}>
                 Ventas Facturadas
               </span>
               <div
-                className="flex h-7 w-7 items-center justify-center rounded-lg"
+                className="flex h-8 w-8 items-center justify-center rounded-lg"
                 style={{ backgroundColor: 'rgba(255,255,255,0.1)', color: '#34d399' }}
               >
-                <DollarSign size={15} />
+                <DollarSign size={16} />
               </div>
             </div>
 
-            <div className="my-2.5 flex items-end justify-between gap-2">
-              <div>
-                <div className="text-[26px] leading-none font-bold tracking-tight">
-                  <AnimatedCounter value={analytics.current.billedTotal} format="currency" />
-                </div>
-                <div className="mt-2 text-[11px] tabular-nums" style={{ color: 'var(--hero-muted)' }}>
-                  Netas <strong className="text-white">{formatMoney(analytics.current.netSalesExTax)}</strong> · IVA{' '}
-                  {formatMoney(analytics.current.taxTotal)}
-                </div>
+            <div className="my-3 flex items-end justify-between gap-2">
+              <div className="text-[30px] leading-none font-bold tracking-tight">
+                <AnimatedCounter value={analytics.current.billedTotal} format="currency" />
               </div>
               <MiniSparkline data={analytics.timeSeries} color="#34d399" />
             </div>
 
-            {filters.comparePrevious && (
-              <div
-                className="flex items-center justify-between border-t pt-2.5 text-[11px]"
-                style={{ borderColor: 'rgba(255,255,255,0.1)' }}
-              >
-                <DeltaBadge deltaPct={analytics.deltas.billed} />
-                <span className="tabular-nums" style={{ color: 'var(--hero-muted)' }}>
-                  Prev: {formatMoney(analytics.previous.billedTotal)}
-                </span>
+            <div
+              className="grid grid-cols-2 gap-2 border-t pt-3 text-sm font-semibold tabular-nums"
+              style={{ borderColor: 'rgba(255,255,255,0.1)' }}
+            >
+              <div>
+                <div style={{ color: 'var(--hero-muted)' }}>Efectivo</div>
+                <div className="text-white">{formatMoney(salesSplit.cash)}</div>
               </div>
-            )}
+              <div className="text-right">
+                <div style={{ color: 'var(--hero-muted)' }}>Tarjeta / Transf.</div>
+                <div className="text-white">{formatMoney(salesSplit.other)}</div>
+              </div>
+            </div>
           </BentoCard>
 
-          {/* 2. Utilidad Bruta y Margen % */}
+          {/* 2. Utilidad Bruta con margen % */}
           <BentoCard className="flex flex-col justify-between p-5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+              <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
                 Utilidad Bruta
               </span>
+              <TrendingUp size={17} style={{ color: 'var(--brand-emerald)' }} />
+            </div>
+
+            <div className="my-3 text-[30px] leading-none font-bold tracking-tight">
+              <AnimatedCounter value={analytics.current.profitTotal} format="currency" />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
               <span
-                className="rounded-full px-2.5 py-0.5 text-xs font-bold tabular-nums"
+                className="rounded-full px-3 py-1 text-sm font-bold tabular-nums"
                 style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
               >
                 <AnimatedCounter value={analytics.current.marginPct} format="percent" decimals={1} /> margen
               </span>
+              {filters.comparePrevious && <DeltaBadge deltaPct={analytics.deltas.profit} />}
             </div>
-
-            <div className="my-2.5">
-              <div className="text-[26px] leading-none font-bold tracking-tight">
-                <AnimatedCounter value={analytics.current.profitTotal} format="currency" />
-              </div>
-              <div className="mt-2.5 space-y-1">
-                <div
-                  className="flex h-1.5 w-full overflow-hidden rounded-full"
-                  style={{ backgroundColor: 'var(--surface-muted)' }}
-                >
-                  <div
-                    className="h-full transition-all duration-500"
-                    style={{
-                      width: `${Math.min(100, Math.max(0, analytics.current.marginPct))}%`,
-                      backgroundColor: 'var(--brand-emerald)',
-                    }}
-                  />
-                </div>
-                <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  <span>Costo vendido</span>
-                  <span className="font-medium" style={{ color: 'var(--ink)' }}>
-                    {formatMoney(analytics.current.costTotal)}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {filters.comparePrevious && (
-              <div className="flex items-center justify-between border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border)' }}>
-                <DeltaBadge deltaPct={analytics.deltas.profit} />
-                <span className="tabular-nums" style={{ color: 'var(--ink-subtle)' }}>
-                  Prev: {formatMoney(analytics.previous.profitTotal)}
-                </span>
-              </div>
-            )}
           </BentoCard>
 
-          {/* 3. Volumen de Operaciones y Ticket Promedio */}
-          <BentoCard className="flex flex-col justify-between p-5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Volumen y Ticket Prom.
-              </span>
-              <div
-                className="flex h-7 w-7 items-center justify-center rounded-lg"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-indigo)' }}
-              >
-                <Receipt size={15} />
-              </div>
-            </div>
-
-            <div className="my-2.5">
-              <div className="text-[26px] leading-none font-bold tracking-tight">
-                <AnimatedCounter value={analytics.current.avgTicket} format="currency" />
-              </div>
-              <div
-                className="mt-2.5 flex items-center justify-between rounded-xl px-2.5 py-1.5 text-[11px] tabular-nums"
-                style={{ backgroundColor: 'var(--surface-muted)' }}
-              >
-                <span style={{ color: 'var(--ink-muted)' }}>
-                  Emitidos: <strong style={{ color: 'var(--ink)' }}>{analytics.current.ticketsCount} tickets</strong>
-                </span>
-                <span style={{ color: 'var(--ink-muted)' }}>
-                  <strong style={{ color: 'var(--ink)' }}>{analytics.current.avgUnitsPerTicket}</strong> u./ticket
-                </span>
-              </div>
-            </div>
-
-            {filters.comparePrevious && (
-              <div className="flex items-center justify-between border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border)' }}>
-                <DeltaBadge deltaPct={analytics.deltas.tickets} />
-                <span className="tabular-nums" style={{ color: 'var(--ink-subtle)' }}>
-                  Prev: {analytics.previous.ticketsCount} tickets
-                </span>
-              </div>
-            )}
-          </BentoCard>
-
-          {/* 4. Flujo de Caja y Cuentas por Cobrar */}
+          {/* 3. Balance Operativo (Flujo Neto): cobrado por ventas − compras y egresos */}
           <BentoCard
             className="flex flex-col justify-between p-5"
-            onClick={() => navigate('/customers')}
+            style={{ borderColor: operatingBalance >= 0 ? 'var(--ok-border)' : 'var(--danger-border)' }}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Liquidez vs. Cartera
+              <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                Balance Operativo
               </span>
-              <div
-                className="flex h-7 w-7 items-center justify-center rounded-lg"
-                style={{ backgroundColor: 'var(--surface-muted)', color: 'var(--brand-amber)' }}
+              <Wallet size={17} style={{ color: operatingBalance >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }} />
+            </div>
+
+            <div
+              className="my-3 text-[30px] leading-none font-bold tracking-tight"
+              style={{ color: operatingBalance >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+            >
+              {operatingBalance > 0 ? '+' : ''}
+              <AnimatedCounter value={operatingBalance} format="currency" />
+            </div>
+
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="rounded-full px-3 py-1 text-sm font-bold"
+                style={{
+                  backgroundColor: operatingBalance >= 0 ? 'var(--ok-bg)' : 'var(--danger-bg)',
+                  color: operatingBalance >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)',
+                }}
               >
-                <Wallet size={15} />
-              </div>
-            </div>
-
-            <div className="my-2.5">
-              <div className="text-[26px] leading-none font-bold tracking-tight">
-                <AnimatedCounter value={analytics.current.cashCollected} format="currency" />
-              </div>
-              {(() => {
-                const denom = analytics.current.cashCollected + analytics.receivablesActive;
-                const cashPct = denom > 0 ? Math.round((analytics.current.cashCollected / denom) * 100) : 100;
-                return (
-                  <div className="mt-2.5 space-y-1">
-                    <div
-                      className="flex h-1.5 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: 'var(--surface-muted)' }}
-                    >
-                      <div
-                        className="h-full"
-                        style={{ width: `${cashPct}%`, backgroundColor: 'var(--brand-emerald)' }}
-                      />
-                      <div
-                        className="h-full"
-                        style={{ width: `${100 - cashPct}%`, backgroundColor: 'var(--brand-amber)' }}
-                      />
-                    </div>
-                    <div className="flex justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                      <span>Por cobrar: {formatMoney(analytics.receivablesActive)}</span>
-                      {analytics.receivablesOverdue > 0 && (
-                        <span className="font-semibold" style={{ color: 'var(--danger-ink)' }}>
-                          Mora: {formatMoney(analytics.receivablesOverdue)}
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
-            </div>
-
-            {filters.comparePrevious && (
-              <div className="flex items-center justify-between border-t pt-2.5 text-[11px]" style={{ borderColor: 'var(--border)' }}>
-                <DeltaBadge deltaPct={analytics.deltas.cashCollected} />
-                <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink-muted)' }}>
-                  Ver cartera <ArrowUpRight size={11} />
-                </span>
-              </div>
-            )}
-          </BentoCard>
-        </BentoGrid>
-
-        {/* BLOQUE B: KPIs de Salud de Inventario y Compras (4 tarjetas Bento compactas) */}
-        <BentoGrid className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-          {/* 5. Valorización Total del Inventario */}
-          <BentoCard className="flex flex-col justify-between p-4.5">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Capital en Inventario
+                {operatingBalance >= 0 ? 'Flujo positivo' : 'Flujo negativo'}
               </span>
-              <Boxes size={15} style={{ color: 'var(--ink-subtle)' }} />
             </div>
-
-            <div className="my-2">
-              <div className="text-xl font-bold tracking-tight">
-                <AnimatedCounter value={analytics.inventoryCostValue} format="currency" />
+            {/* Desglose: de dónde sale el balance (cobrado − compras − retiros de caja) */}
+            <div className="mt-3 space-y-0.5 text-xs font-semibold tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+              <div className="flex justify-between gap-2">
+                <span>Cobrado en ventas</span>
+                <span style={{ color: 'var(--ok-ink)' }}>+{formatMoney(analytics.current.cashCollected)}</span>
               </div>
-              <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                <span>PVP: {formatMoney(analytics.inventoryRetailValue)}</span>
-                <span className="font-semibold" style={{ color: 'var(--ok-ink)' }}>
-                  +{formatMoney(Math.max(0, analytics.inventoryRetailValue - analytics.inventoryCostValue))} est.
-                </span>
+              <div className="flex justify-between gap-2">
+                <span>Compras a proveedores</span>
+                <span style={{ color: 'var(--danger-ink)' }}>−{formatMoney(analytics.current.purchasesTotal)}</span>
               </div>
-            </div>
-          </BentoCard>
-
-          {/* 6. Catálogo Activo */}
-          <BentoCard
-            className="flex flex-col justify-between p-4.5"
-            onClick={() => navigate('/products')}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Catálogo y Unidades
-              </span>
-              <Layers size={15} style={{ color: 'var(--brand-indigo)' }} />
-            </div>
-
-            <div className="my-2">
-              <div className="flex items-baseline gap-2">
-                <div className="text-xl font-bold tracking-tight">
-                  <AnimatedCounter value={analytics.activeSkusCount} format="integer" suffix=" SKUs" />
-                </div>
-                <span className="text-xs tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  · {formatQty(analytics.totalPhysicalUnits)} u. físicas
-                </span>
-              </div>
-              <div className="mt-1 flex items-center justify-between text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                <span>{catalog.categories.length} categorías</span>
-                <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink)' }}>
-                  Catálogo <ArrowUpRight size={11} />
-                </span>
+              <div className="flex justify-between gap-2">
+                <span>Retiros de caja</span>
+                <span style={{ color: 'var(--danger-ink)' }}>−{formatMoney(analytics.current.cashOutflows)}</span>
               </div>
             </div>
           </BentoCard>
 
-          {/* 7. Alertas de Reposición (Stock Crítico) */}
+          {/* 4. Inventario Estancado: capital al costo sin movimiento reciente */}
           <BentoCard
-            className="flex flex-col justify-between p-4.5"
+            className="flex flex-col justify-between p-5"
             onClick={() => {
-              setOpsTab('reorder');
+              setOpsTab('stagnant');
               tablesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
             }}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Reposición Crítica
+              <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                Inventario Estancado
               </span>
-              <AlertTriangle
-                size={15}
-                style={{
-                  color:
-                    analytics.outOfStockSkus + analytics.lowStockSkus > 0
-                      ? 'var(--warn-ink)'
-                      : 'var(--brand-emerald)',
-                }}
-              />
+              <Clock size={17} style={{ color: 'var(--brand-amber)' }} />
             </div>
 
-            <div className="my-2">
-              <div className="flex items-baseline justify-between">
-                <div className="text-xl font-bold tracking-tight">
-                  <AnimatedCounter
-                    value={analytics.lowStockSkus + analytics.outOfStockSkus}
-                    format="integer"
-                    suffix=" alertas"
-                  />
-                </div>
-                <span className="text-[11px] tabular-nums">
-                  <strong style={{ color: 'var(--warn-ink)' }}>{analytics.lowStockSkus} bajo</strong> ·{' '}
-                  <strong style={{ color: 'var(--danger-ink)' }}>{analytics.outOfStockSkus} agot.</strong>
-                </span>
-              </div>
-              {(() => {
-                const tot = Math.max(1, analytics.healthySkus + analytics.lowStockSkus + analytics.outOfStockSkus);
-                return (
-                  <div className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full" style={{ backgroundColor: 'var(--surface-muted)' }}>
-                    <div style={{ width: `${(analytics.healthySkus / tot) * 100}%`, backgroundColor: 'var(--brand-emerald)' }} />
-                    <div style={{ width: `${(analytics.lowStockSkus / tot) * 100}%`, backgroundColor: 'var(--brand-amber)' }} />
-                    <div style={{ width: `${(analytics.outOfStockSkus / tot) * 100}%`, backgroundColor: 'var(--brand-rose)' }} />
-                  </div>
-                );
-              })()}
+            <div className="my-3 text-[30px] leading-none font-bold tracking-tight">
+              <AnimatedCounter value={stagnantTotals.capital} format="currency" />
+            </div>
+
+            <div className="flex items-center justify-between gap-2 text-sm font-semibold">
+              <span style={{ color: 'var(--ink)' }}>
+                {stagnantTotals.count} producto(s) · +{stagnantDays} días
+              </span>
+              <span className="inline-flex items-center gap-0.5" style={{ color: 'var(--ink-muted)' }}>
+                Ver <ArrowUpRight size={13} />
+              </span>
+            </div>
+          </BentoCard>
+        </BentoGrid>
+
+        {/* BLOQUE B: Inventario y compras (4 tarjetas) */}
+        <BentoGrid className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+          {/* 5. Capital en Inventario */}
+          <BentoCard className="flex flex-col justify-between p-5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                Capital en Inventario
+              </span>
+              <Boxes size={17} style={{ color: 'var(--ink-subtle)' }} />
+            </div>
+            <div className="mt-3 text-2xl font-bold tracking-tight">
+              <AnimatedCounter value={analytics.inventoryCostValue} format="currency" />
             </div>
           </BentoCard>
 
-          {/* 8. Compras y Egresos del Período */}
-          <BentoCard
-            className="flex flex-col justify-between p-4.5"
-            onClick={() => navigate('/purchases')}
-          >
+          {/* 6. Catálogo y Unidades */}
+          <BentoCard className="flex flex-col justify-between p-5" onClick={() => navigate('/products')}>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-semibold tracking-wider uppercase" style={{ color: 'var(--ink-muted)' }}>
+              <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                Catálogo y Unidades
+              </span>
+              <Layers size={17} style={{ color: 'var(--brand-indigo)' }} />
+            </div>
+            <div className="mt-3 flex items-end justify-between gap-2">
+              <div>
+                <div className="text-2xl font-bold tracking-tight">
+                  <AnimatedCounter value={analytics.activeSkusCount} format="integer" suffix=" SKUs" />
+                </div>
+                <div className="mt-1 text-sm font-semibold tabular-nums" style={{ color: 'var(--ink)' }}>
+                  {formatQty(analytics.totalPhysicalUnits)} unidades
+                </div>
+              </div>
+              <span className="inline-flex items-center gap-0.5 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                Catálogo <ArrowUpRight size={13} />
+              </span>
+            </div>
+          </BentoCard>
+
+          {/* 7. Reposición Crítica (destacada cuando hay alertas) */}
+          {(() => {
+            const alerts = analytics.lowStockSkus + analytics.outOfStockSkus;
+            const tone = analytics.outOfStockSkus > 0 ? 'danger' : alerts > 0 ? 'warn' : 'ok';
+            return (
+              <BentoCard
+                className="flex flex-col justify-between p-5"
+                style={
+                  tone === 'ok'
+                    ? undefined
+                    : { borderColor: `var(--${tone}-border)`, borderWidth: 2, backgroundColor: `var(--${tone}-bg)` }
+                }
+                onClick={() => {
+                  setOpsTab('reorder');
+                  tablesSectionRef.current?.scrollIntoView({ behavior: 'smooth' });
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className="text-sm font-semibold"
+                    style={{ color: tone === 'ok' ? 'var(--ink-muted)' : `var(--${tone}-ink)` }}
+                  >
+                    Reposición Crítica
+                  </span>
+                  <AlertTriangle
+                    size={17}
+                    style={{ color: tone === 'ok' ? 'var(--brand-emerald)' : `var(--${tone}-ink)` }}
+                  />
+                </div>
+                <div className="mt-3 flex items-end justify-between gap-2">
+                  <div
+                    className="text-2xl font-bold tracking-tight"
+                    style={{ color: tone === 'ok' ? 'var(--ink)' : `var(--${tone}-ink)` }}
+                  >
+                    <AnimatedCounter value={alerts} format="integer" suffix=" alertas" />
+                  </div>
+                  {alerts > 0 && (
+                    <span className="text-sm font-bold tabular-nums">
+                      <span style={{ color: 'var(--warn-ink)' }}>{analytics.lowStockSkus} bajo</span>
+                      {' · '}
+                      <span style={{ color: 'var(--danger-ink)' }}>{analytics.outOfStockSkus} agot.</span>
+                    </span>
+                  )}
+                </div>
+              </BentoCard>
+            );
+          })()}
+
+          {/* 8. Compras y Egresos del período */}
+          <BentoCard className="flex flex-col justify-between p-5" onClick={() => navigate('/purchases')}>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
                 Compras y Egresos
               </span>
-              <Truck size={15} style={{ color: 'var(--brand-rose)' }} />
+              <Truck size={17} style={{ color: 'var(--brand-rose)' }} />
             </div>
-
-            <div className="my-2">
-              <div className="text-xl font-bold tracking-tight">
+            <div className="mt-3 flex items-end justify-between gap-2">
+              <div className="text-2xl font-bold tracking-tight">
                 <AnimatedCounter value={analytics.current.totalOutflows} format="currency" />
               </div>
-              <div className="mt-1 flex items-center justify-between text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                <span>{analytics.current.purchasesCount} factura(s) proveedor</span>
-                <span className="inline-flex items-center gap-0.5 font-medium" style={{ color: 'var(--ink)' }}>
-                  Registrar <ArrowUpRight size={11} />
-                </span>
-              </div>
+              <span className="inline-flex items-center gap-0.5 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                Registrar <ArrowUpRight size={13} />
+              </span>
             </div>
           </BentoCard>
         </BentoGrid>
@@ -1314,6 +1289,7 @@ export function DashboardPage() {
               totalAmount={analytics.payTotal}
             />
           </BentoCard>
+
         </BentoGrid>
 
         {/* BLOQUE D: Tablas Operativas e Inteligencia de Negocio */}
@@ -1424,7 +1400,7 @@ export function DashboardPage() {
                         <th>Producto</th>
                         <th>Categoría</th>
                         <th className="text-right">Unidades</th>
-                        <th className="text-right">Ingresos s/IVA</th>
+                        <th className="text-right">Ingresos</th>
                         <th className="text-right">Utilidad</th>
                         <th className="text-right">Margen %</th>
                         <th className="text-right">Stock actual</th>
@@ -1444,7 +1420,7 @@ export function DashboardPage() {
                           <td className="font-semibold">{row.name}</td>
                           <td style={{ color: 'var(--ink-muted)' }}>{row.categoryName}</td>
                           <td className="text-right font-medium tabular-nums">{formatQty(row.units)}</td>
-                          <td className="text-right font-semibold tabular-nums">{formatMoney(row.revenue)}</td>
+                          <td className="text-right font-semibold tabular-nums">{formatMoney(row.billed)}</td>
                           <td
                             className="text-right font-semibold tabular-nums"
                             style={{ color: 'var(--ok-ink)' }}
@@ -1677,7 +1653,82 @@ export function DashboardPage() {
         </div>
       </div>
 
-      {/* Drawer lateral deslizable para Ventas, Productos críticos y Clientes */}
+      {/* Modal grande de producto: Ver producto, Editar producto y Comprar */}
+      <ProductDetailModal
+        item={productModalItem}
+        supplierName={
+          productModalItem?.product.preferred_supplier_id
+            ? (supplierById.get(productModalItem.product.preferred_supplier_id) ?? null)
+            : null
+        }
+        canEdit={hasPermission('catalog.edit')}
+        canAdjust={hasPermission('inventory.adjust')}
+        canViewCost={hasPermission('catalog.edit_cost') || hasPermission('reports.view')}
+        canSell={hasPermission('pos.sell')}
+        onClose={() => setProductModalId(null)}
+        onViewProduct={(item) => {
+          setProductModalId(null);
+          navigate('/products', { state: { viewProductId: item.product.id } });
+        }}
+        onEdit={(item) => {
+          setProductModalId(null);
+          setEditingProduct(item.product);
+        }}
+        onPurchase={
+          hasPermission('purchases.manage')
+            ? (item) => {
+                setProductModalId(null);
+                navigate('/purchases/new', { state: { prefillProductId: item.product.id } });
+              }
+            : undefined
+        }
+        onSell={(item) => {
+          const ok = addProductToCart(item.product.id, null, 1);
+          setProductModalId(null);
+          if (ok) navigate('/pos');
+        }}
+        onAdjusted={async (message) => {
+          await refreshCatalog();
+          notify(message, 'ok');
+        }}
+        extraContent={
+          <div className="grid gap-3 sm:grid-cols-3">
+            {[
+              { label: 'Unidades vendidas (período)', value: formatQty(productModalPerf?.units ?? 0) },
+              { label: 'Ventas (período)', value: formatMoney(productModalPerf?.billed ?? productModalPerf?.revenue ?? 0) },
+              { label: 'Ganancia (período)', value: formatMoney(productModalPerf?.profit ?? 0) },
+            ].map((c) => (
+              <div
+                key={c.label}
+                className="rounded-xl border p-3"
+                style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
+              >
+                <div className="text-xs font-bold uppercase tracking-wide" style={{ color: 'var(--ink-muted)' }}>
+                  {c.label}
+                </div>
+                <div className="mt-1 text-2xl font-bold tabular-nums">{c.value}</div>
+              </div>
+            ))}
+          </div>
+        }
+      />
+
+      <ProductFormModal
+        open={Boolean(editingProduct)}
+        branchId={ctx.branch.id}
+        defaultTaxRate={ctx.branch.default_tax_rate}
+        catalog={catalog}
+        canEditCost={hasPermission('catalog.edit_cost') || hasPermission('catalog.edit')}
+        editProduct={editingProduct}
+        onClose={() => setEditingProduct(null)}
+        onCatalogRefresh={refreshCatalog}
+        onSaved={(product) => {
+          setEditingProduct(null);
+          notify(`Producto "${product.name}" actualizado.`, 'ok');
+        }}
+      />
+
+      {/* Drawer lateral deslizable para Ventas y Clientes */}
       <DetailDrawer
         selection={drawerSelection}
         onClose={() => setDrawerSelection(null)}

@@ -1,5 +1,14 @@
 import { round2, round3 } from './money';
 
+/**
+ * Regla de negocio: las ventas y cotizaciones NO llevan IVA; el precio de venta es final.
+ * El IVA solo se usa en Compras (precio de compra con IVA). Se conservan los parámetros
+ * isTaxable/taxRate para no romper las firmas existentes, pero la tasa efectiva de venta es 0.
+ */
+export function salesTaxRate(_isTaxable: boolean, _taxRate: number): number {
+  return 0;
+}
+
 export interface MarginSnapshot {
   cost: number;
   priceExTax: number;
@@ -16,7 +25,7 @@ export interface MarginSnapshot {
 export function computeMarginFromPrice(cost: number, priceExTax: number, isTaxable: boolean, taxRate: number): MarginSnapshot {
   const safeCost = Math.max(0, cost || 0);
   const safePrice = Math.max(0, round2(priceExTax || 0));
-  const effectiveTax = isTaxable ? Math.max(0, taxRate || 0) : 0;
+  const effectiveTax = salesTaxRate(isTaxable, taxRate);
   const taxAmount = round2((safePrice * effectiveTax) / 100);
   const finalPrice = round2(safePrice + taxAmount);
   const netProfit = round2(safePrice - safeCost);
@@ -35,7 +44,7 @@ export function suggestPriceFromMargin(cost: number, targetMarginPct: number): n
 
 export function extractPriceExTaxFromFinal(finalPrice: number, isTaxable: boolean, taxRate: number): number {
   const safeFinal = Math.max(0, finalPrice || 0);
-  const effectiveTax = isTaxable ? Math.max(0, taxRate || 0) : 0;
+  const effectiveTax = salesTaxRate(isTaxable, taxRate);
   return round2(safeFinal / (1 + effectiveTax / 100));
 }
 
@@ -61,12 +70,12 @@ export interface PricedLineResult {
   profit: number;
 }
 
-/** Replica con exactitud el cálculo por línea de process_pos_sale en PostgreSQL. */
+/** Replica con exactitud el cálculo por línea de process_pos_sale en PostgreSQL (ventas sin IVA). */
 export function priceCartLine(line: PricedLineInput): PricedLineResult {
   const gross = round2(line.quantity * line.unitPrice);
   const discount = Math.min(gross, Math.max(0, round2(line.discountAmount)));
   const subtotal = round2(gross - discount);
-  const taxRate = line.isTaxable ? line.taxRate : 0;
+  const taxRate = salesTaxRate(line.isTaxable, line.taxRate);
   const taxAmount = round2((subtotal * taxRate) / 100);
   const total = round2(subtotal + taxAmount);
   const baseQuantity = round3(line.quantity * line.factor);

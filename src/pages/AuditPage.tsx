@@ -6,6 +6,7 @@ import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { fetchAuditLogs } from '@/services/posBackend';
 import type { AuditLogRow } from '@/types/database';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 
 const ACTION_LABELS: Record<string, string> = {
   'cash.open_session': 'Apertura de turno de caja',
@@ -93,7 +94,7 @@ export function AuditPage() {
         </div>
 
         <div className="flex flex-wrap gap-2">
-          <select
+          <SearchableSelect
             className="field-input w-auto text-xs"
             value={actionFilter}
             onChange={(e) => setActionFilter(e.target.value)}
@@ -104,7 +105,7 @@ export function AuditPage() {
                 {label}
               </option>
             ))}
-          </select>
+          </SearchableSelect>
           <button
             type="button"
             className="btn text-xs"

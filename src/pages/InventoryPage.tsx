@@ -31,6 +31,7 @@ import type {
   KardexType,
   ReorderRow,
 } from '@/types/database';
+import { SearchableSelect } from '@/components/ui/SearchableSelect';
 
 type InventoryTab = 'kardex' | 'reorder' | 'adjust' | 'counts';
 
@@ -46,7 +47,11 @@ const KARDEX_LABELS: Record<KardexType, string> = {
 };
 
 export function InventoryPage() {
-  const { ctx, catalog, hasPermission, refreshCatalog, notify } = useApp();
+  const { ctx, catalog, searchIndex, hasPermission, refreshCatalog, notify } = useApp();
+  const qtyAllowsDecimal = (id: string | null | undefined) => {
+    const it = id ? searchIndex.getById(id) : null;
+    return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
+  };
 
   const [tab, setTab] = useState<InventoryTab>('kardex');
   const [selectedProductId, setSelectedProductId] = useState('');
@@ -300,7 +305,7 @@ export function InventoryPage() {
           {tab === 'kardex' && (
             <div className="space-y-3">
               <BentoCard className="flex flex-wrap items-center justify-between gap-2 p-3.5">
-                <select
+                <SearchableSelect
                   className="field-input max-w-sm text-xs"
                   value={selectedProductId}
                   onChange={(e) => setSelectedProductId(e.target.value)}
@@ -313,7 +318,7 @@ export function InventoryPage() {
                         {p.name} (Stock actual: {formatQty(p.stock)})
                       </option>
                     ))}
-                </select>
+                </SearchableSelect>
 
                 <div className="flex flex-wrap gap-1.5">
                   <button
@@ -515,7 +520,7 @@ export function InventoryPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold">Producto *</label>
-                  <select
+                  <SearchableSelect
                     required
                     className="field-input text-xs"
                     value={adjProductId}
@@ -529,7 +534,7 @@ export function InventoryPage() {
                           {p.name} (Stock actual: {formatQty(p.stock)})
                         </option>
                       ))}
-                  </select>
+                  </SearchableSelect>
                 </div>
                 <div className="grid grid-cols-2 gap-3">
                   <div>
@@ -549,8 +554,8 @@ export function InventoryPage() {
                     <input
                       required
                       type="number"
-                      min={0.001}
-                      step="0.001"
+                      min={qtyAllowsDecimal(adjProductId) ? 0.001 : 1}
+                      step={qtyAllowsDecimal(adjProductId) ? '0.001' : '1'}
                       className="field-input text-xs"
                       value={adjQty}
                       onChange={(e) => setAdjQty(Number(e.target.value))}
@@ -689,7 +694,8 @@ export function InventoryPage() {
                                 <td className="text-right">
                                   <input
                                     type="number"
-                                    step="0.001"
+                                    min={0}
+                                    step={qtyAllowsDecimal(row.product_id) ? '0.001' : '1'}
                                     disabled={!isOpen}
                                     aria-label={`Conteo físico de ${prod?.name ?? 'producto'}`}
                                     className="h-8 w-24 rounded-lg border px-2 text-right text-xs font-semibold tabular-nums"

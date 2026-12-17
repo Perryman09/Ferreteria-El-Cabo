@@ -86,12 +86,9 @@ export function GlobalScannerModal({
             >
               <div>
                 <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                  Precio público {product.is_taxable ? `(IVA ${product.tax_rate}% incl.)` : '(Exento)'}
+                  Precio de venta
                 </div>
                 <div className="text-lg font-bold">{formatMoney(pricing.finalPrice)}</div>
-                <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
-                  Sin IVA: {formatMoney(unitPrice)}
-                </div>
               </div>
               <div>
                 <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
