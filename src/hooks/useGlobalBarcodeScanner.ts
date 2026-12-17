@@ -70,6 +70,12 @@ export function useGlobalBarcodeScanner({
       }
 
       if (e.key === 'Enter') {
+        // Campo aislado (código de barras de producto): la lectura y su Enter pertenecen al campo,
+        // que valida por su cuenta; el escáner global no interviene.
+        if (e.target instanceof HTMLElement && e.target.closest('[data-scan-isolated="true"]')) {
+          reset();
+          return;
+        }
         if (buffer.length >= minLength) {
           const totalElapsed = now - buffer[0].time;
           const avg = totalElapsed / buffer.length;

@@ -6,6 +6,13 @@ import { createQuickTaxon, saveProductComplete, type UpsertProductInput } from '
 import type { ProductRow } from '@/types/database';
 import type { CatalogBundle } from '@/types/domain';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import {
+  BarcodeInUseDialog,
+  barcodeOwnerMessage,
+  findBarcodeOwner,
+  findBarcodeOwnerRemote,
+  type BarcodeOwner,
+} from '@/components/BarcodeInUseDialog';
 
 interface ProductFormModalProps {
   open: boolean;
@@ -103,6 +110,8 @@ export function ProductFormModal({
 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Advertencia de código de barras ya registrado: 'main' = código principal, número = presentación
+  const [barcodeConflict, setBarcodeConflict] = useState<{ target: 'main' | number; owner: BarcodeOwner } | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -315,10 +324,78 @@ export function ProductFormModal({
     }
   };
 
+  /** Conflicto local: catálogo (excluye el propio producto) u otro código del mismo formulario. */
+  const localBarcodeConflict = (target: 'main' | number, code: string): BarcodeOwner | null => {
+    const c = code.trim();
+    if (!c) return null;
+    const owner = findBarcodeOwner(catalog, c, editProduct?.id ?? null);
+    if (owner) return owner;
+    const lc = c.toLowerCase();
+    if (target !== 'main' && barcode.trim().toLowerCase() === lc) {
+      return { code: c, productId: null, productName: name, sku: null, localLabel: 'el código principal de este producto' };
+    }
+    const dupIdx = presentations.findIndex((p, i) => i !== target && p.barcode.trim().toLowerCase() === lc);
+    if (dupIdx >= 0) {
+      return {
+        code: c,
+        productId: null,
+        productName: name,
+        sku: null,
+        localLabel: `la presentación «${presentations[dupIdx].name || `#${dupIdx + 1}`}» de este producto`,
+      };
+    }
+    return null;
+  };
+
+  /** Valida al perder foco o con el Enter del escáner; confirma en el servidor si hay conexión. */
+  const validateBarcode = async (target: 'main' | number, code: string) => {
+    const c = code.trim();
+    if (!c) return;
+    const local = localBarcodeConflict(target, c);
+    if (local) {
+      setBarcodeConflict({ target, owner: local });
+      return;
+    }
+    const remote = await findBarcodeOwnerRemote(branchId, c, editProduct?.id ?? null);
+    if (remote) setBarcodeConflict({ target, owner: remote });
+  };
+
+  const changeConflictCode = () => {
+    if (!barcodeConflict) return;
+    const { target } = barcodeConflict;
+    if (target === 'main') setBarcode('');
+    else setPresentations((prev) => prev.map((p, i) => (i === target ? { ...p, barcode: '' } : p)));
+    setBarcodeConflict(null);
+    const id = target === 'main' ? 'product-barcode-main' : `product-barcode-pres-${target}`;
+    setTimeout(() => document.getElementById(id)?.focus(), 30);
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    // No guardar con un código de barras ya registrado en otro producto
+    const targets: Array<{ target: 'main' | number; code: string }> = [
+      { target: 'main' as const, code: barcode },
+      ...presentations.map((p, i) => ({ target: i, code: p.barcode })),
+    ].filter((t) => t.code.trim());
+    for (const t of targets) {
+      const owner = localBarcodeConflict(t.target, t.code);
+      if (owner) {
+        setError(barcodeOwnerMessage(owner));
+        setBarcodeConflict({ target: t.target, owner });
+        return;
+      }
+    }
     setSaving(true);
     setError(null);
+    for (const t of targets) {
+      const owner = await findBarcodeOwnerRemote(branchId, t.code, editProduct?.id ?? null);
+      if (owner) {
+        setSaving(false);
+        setError(barcodeOwnerMessage(owner));
+        setBarcodeConflict({ target: t.target, owner });
+        return;
+      }
+    }
     try {
       const payload: UpsertProductInput = {
         id: editProduct?.id,
@@ -368,7 +445,15 @@ export function ProductFormModal({
       await onCatalogRefresh();
       onSaved(saved);
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      const msg = err instanceof Error ? err.message : String(err);
+      const errCode = (err as { code?: string } | null)?.code;
+      if (errCode === '23505' || /duplicate|duplicad|ya existe|unique/i.test(msg)) {
+        // Conflicto de unicidad del servidor: indicar el producto que ya usa el código
+        const owner = targets.map((t) => findBarcodeOwner(catalog, t.code, editProduct?.id ?? null)).find(Boolean);
+        setError(owner ? barcodeOwnerMessage(owner) : `Código de barras o SKU ya registrado en otro producto. ${msg}`);
+      } else {
+        setError(msg);
+      }
     } finally {
       setSaving(false);
     }
@@ -452,11 +537,14 @@ export function ProductFormModal({
                   data-barcode-passthrough="true"
                   data-scan-isolated="true"
                   autoComplete="off"
+                  id="product-barcode-main"
+                  onBlur={(e) => void validateBarcode('main', e.target.value)}
                   onKeyDown={(e) => {
-                    // El Enter del escáner no envía el formulario ni abre el modal de código de barras
+                    // El Enter del escáner no envía el formulario; valida si el código ya está registrado
                     if (e.key === 'Enter') {
                       e.preventDefault();
                       e.stopPropagation();
+                      void validateBarcode('main', e.currentTarget.value);
                     }
                   }}
                   value={barcode}
@@ -895,11 +983,14 @@ export function ProductFormModal({
                             data-barcode-passthrough="true"
                             data-scan-isolated="true"
                             autoComplete="off"
+                            id={`product-barcode-pres-${idx}`}
+                            onBlur={(e) => void validateBarcode(idx, e.target.value)}
                             onKeyDown={(e) => {
-                              // El Enter del escáner no envía el formulario ni abre el modal de código de barras
+                              // El Enter del escáner no envía el formulario; valida si el código ya está registrado
                               if (e.key === 'Enter') {
                                 e.preventDefault();
                                 e.stopPropagation();
+                                void validateBarcode(idx, e.currentTarget.value);
                               }
                             }}
                             placeholder="Opcional"
@@ -949,6 +1040,11 @@ export function ProductFormModal({
           </div>
         </div>
       </form>
+      <BarcodeInUseDialog
+        owner={barcodeConflict?.owner ?? null}
+        onChangeCode={changeConflictCode}
+        onClose={() => setBarcodeConflict(null)}
+      />
     </div>
   );
 }

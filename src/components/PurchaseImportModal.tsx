@@ -17,6 +17,13 @@ import type { ProductRow, SupplierProductCodeRow } from '@/types/database';
 import { LargeModal } from '@/components/ui/LargeModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ProductPickerModal } from '@/components/ProductPickerModal';
+import {
+  BarcodeInUseDialog,
+  barcodeOwnerMessage,
+  findBarcodeOwner,
+  findBarcodeOwnerRemote,
+  type BarcodeOwner,
+} from '@/components/BarcodeInUseDialog';
 
 /** Línea lista para agregarse al formulario de Nueva Compra. */
 export interface ImportedPurchaseLine {
@@ -129,6 +136,8 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
   const [supplierId, setSupplierId] = useState(initialSupplierId);
   const [pickerRow, setPickerRow] = useState<number | null>(null);
   const [suggestWarnOpen, setSuggestWarnOpen] = useState(false);
+  // Advertencia de código de barras ya registrado (fila nueva del paso 3)
+  const [barcodeConflict, setBarcodeConflict] = useState<{ rowNo: number; owner: BarcodeOwner } | null>(null);
   const [file, setFile] = useState<File | null>(null);
   const [headers, setHeaders] = useState<string[]>([]);
   const [rawRows, setRawRows] = useState<Array<Record<string, unknown>>>([]);
@@ -393,6 +402,49 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
     });
   };
 
+  /** Conflicto del código de barras de una fila nueva: catálogo o otra fila nueva de esta factura. */
+  const localBarcodeConflict = (rowNo: number, code: string, list: ImportRow[] = rows): BarcodeOwner | null => {
+    const c = code.trim();
+    if (!c) return null;
+    const owner = findBarcodeOwner(catalog, c);
+    if (owner) return owner;
+    const other = list.find(
+      (x) => x.rowNo !== rowNo && x.status === 'new' && x.barcode.trim().toLowerCase() === c.toLowerCase(),
+    );
+    if (other) {
+      return { code: c, productId: null, productName: other.newName, sku: null, localLabel: `la fila ${other.rowNo} de esta factura (${other.newName || 'producto nuevo'})` };
+    }
+    return null;
+  };
+
+  /** Valida al perder foco o con el Enter del escáner; confirma en el servidor si hay conexión. */
+  const validateRowBarcode = async (rowNo: number, code: string) => {
+    const c = code.trim();
+    if (!c) return;
+    const local = localBarcodeConflict(rowNo, c);
+    if (local) {
+      setBarcodeConflict({ rowNo, owner: local });
+      return;
+    }
+    const remote = await findBarcodeOwnerRemote(ctx.branch.id, c);
+    if (remote) setBarcodeConflict({ rowNo, owner: remote });
+  };
+
+  const changeConflictCode = () => {
+    if (!barcodeConflict) return;
+    const { rowNo } = barcodeConflict;
+    patch(rowNo, { barcode: '' });
+    setBarcodeConflict(null);
+    setTimeout(() => document.getElementById(`import-barcode-${rowNo}`)?.focus(), 30);
+  };
+
+  const linkConflictRow = () => {
+    if (!barcodeConflict?.owner.productId) return;
+    const row = rows.find((x) => x.rowNo === barcodeConflict.rowNo);
+    if (row) linkTo({ ...row, barcode: '' }, barcodeConflict.owner.productId);
+    setBarcodeConflict(null);
+  };
+
   const confirmAllSuggestions = () =>
     setRows((prev) => prev.map((r) => (r.status === 'suggested' ? { ...r, status: 'linked', source: 'manual' } : r)));
 
@@ -415,6 +467,16 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
     if (badNew) {
       setError(`La fila ${badNew.rowNo} necesita nombre y unidad para crear el producto.`);
       return;
+    }
+    // No crear productos con un código de barras que ya está registrado o repetido en la factura
+    for (const r of active) {
+      if (r.status !== 'new' || !r.barcode.trim()) continue;
+      const owner = localBarcodeConflict(r.rowNo, r.barcode, active);
+      if (owner) {
+        setError(`Fila ${r.rowNo}: ${barcodeOwnerMessage(owner)}`);
+        setBarcodeConflict({ rowNo: r.rowNo, owner });
+        return;
+      }
     }
     setBusy(true);
     setError(null);
@@ -842,13 +904,17 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
                                 // el modal global de código de barras (exista o no el producto).
                                 data-barcode-passthrough="true"
                                 data-scan-isolated="true"
+                                id={`import-barcode-${r.rowNo}`}
                                 value={r.barcode}
                                 onChange={(e) => patch(r.rowNo, { barcode: e.target.value.trim() })}
+                                onBlur={(e) => void validateRowBarcode(r.rowNo, e.target.value)}
                                 onKeyDown={(e) => {
-                                  // El Enter automático del escáner no avanza ni envía el formulario
+                                  // El Enter automático del escáner no avanza ni envía el formulario;
+                                  // se valida si el código ya está registrado.
                                   if (e.key === 'Enter') {
                                     e.preventDefault();
                                     e.stopPropagation();
+                                    void validateRowBarcode(r.rowNo, e.currentTarget.value);
                                   }
                                 }}
                               />
@@ -1015,6 +1081,13 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
         </div>,
           document.body,
         )}
+
+      <BarcodeInUseDialog
+        owner={barcodeConflict?.owner ?? null}
+        onChangeCode={changeConflictCode}
+        onLink={linkConflictRow}
+        onClose={() => setBarcodeConflict(null)}
+      />
 
       <ProductPickerModal
         open={pickerRow !== null}
