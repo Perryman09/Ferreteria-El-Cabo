@@ -450,6 +450,15 @@ export function ProductFormModal({
                 <input
                   className="field-input"
                   data-barcode-passthrough="true"
+                  data-scan-isolated="true"
+                  autoComplete="off"
+                  onKeyDown={(e) => {
+                    // El Enter del escáner no envía el formulario ni abre el modal de código de barras
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }
+                  }}
                   value={barcode}
                   onChange={(e) => setBarcode(e.target.value)}
                   placeholder="Dejar vacío para granel"
@@ -884,6 +893,15 @@ export function ProductFormModal({
                           <input
                             className="field-input min-w-[150px]"
                             data-barcode-passthrough="true"
+                            data-scan-isolated="true"
+                            autoComplete="off"
+                            onKeyDown={(e) => {
+                              // El Enter del escáner no envía el formulario ni abre el modal de código de barras
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                e.stopPropagation();
+                              }
+                            }}
                             placeholder="Opcional"
                             aria-label="Código de barras de la presentación"
                             value={pr.barcode}
