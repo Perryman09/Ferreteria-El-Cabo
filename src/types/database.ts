@@ -545,6 +545,10 @@ export type Database = {
       report_rotation: { Args: { p_from: string; p_to: string }; Returns: ReportRotationRow[] };
       report_dead_stock: { Args: { p_days: number }; Returns: ReportDeadStockRow[] };
       report_receivables: { Args: never; Returns: ReportReceivableRow[] };
+      import_historical_sales: {
+        Args: { p_payload: Json; p_deduct_stock?: boolean };
+        Returns: Json;
+      };
     };
     Enums: {
       app_role: AppRole;

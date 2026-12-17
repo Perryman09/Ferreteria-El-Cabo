@@ -1,7 +1,14 @@
 # Base de datos — Ferretería El Cabo (PostgreSQL / Supabase)
 
 Motor: **PostgreSQL 15+** (el que usa Supabase). El esquema completo está en `supabase/schema_completo.sql`
-(= `schema.sql` + `migrations/20261216_ventas_sin_iva.sql` + `migrations/20261217_equivalencias_proveedor.sql`).
+(versión consolidada: ya incluye las antiguas migraciones de ventas sin IVA, equivalencias de proveedor e importación de ventas).
+
+**Cambios de la versión consolidada (2026-12-17):**
+- Cada función aparece una sola vez con su versión final (antes `process_pos_sale`, `get_my_context`, `has_permission` y `handle_new_user` se definían dos veces).
+- Las columnas agregadas con `ALTER TABLE` (precios 2 y 3, descripción/estado de Marca y Categoría, email/usuario del perfil) quedaron dentro de su `CREATE TABLE`.
+- El rol `seller` (vendedor) está en el tipo `app_role` desde el inicio y tiene sus permisos sembrados.
+- Se eliminó `search_products`: el sistema busca en memoria y nunca la llamaba.
+- Se agregó `import_historical_sales` (importar ventas desde CSV/Excel).
 Se ejecuta de una sola vez sobre un proyecto nuevo y es re-ejecutable (`IF NOT EXISTS`, `CREATE OR REPLACE`).
 
 ## 1. Modelo entidad-relación
@@ -73,7 +80,7 @@ erDiagram
 | Auditoría | `audit_logs` | Bitácora inmutable de acciones sensibles (cambios de precio, anulaciones, usuarios…). |
 
 ### Reglas de negocio que ya impone la base
-- **Ventas sin IVA**: `process_pos_sale` usa tasa 0 (migración `20261216`). El IVA solo existe en `purchases` / `purchase_items` (15 %).
+- **Ventas sin IVA**: `process_pos_sale` usa tasa 0. El IVA solo existe en `purchases` / `purchase_items` (15 %).
 - **Una sola caja abierta por punto de caja**: índice único parcial `cash_sessions_one_open_per_register`.
 - **Stock solo por kardex**: el trigger `tg_products_before` impide cambiar `products.stock` salvo desde las funciones RPC; `kardex_movements` y `audit_logs` son inmutables (`tg_immutable`).
 - **Costo protegido**: cambiar `products.cost` exige el permiso `catalog.edit_cost`.

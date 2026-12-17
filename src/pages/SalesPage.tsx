@@ -12,6 +12,7 @@ import {
   PlusCircle,
   Printer,
   Receipt,
+  Upload,
   RotateCcw,
   Search,
   Wallet,
@@ -20,6 +21,7 @@ import {
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { SaleDetailModal } from '@/components/SaleDetailModal';
+import { SalesImportModal } from '@/components/SalesImportModal';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
@@ -88,6 +90,7 @@ export function SalesPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const isReturnsView = location.pathname === '/sales/returns';
+  const [importOpen, setImportOpen] = useState(false);
 
   // «Ventas asociadas» desde Productos: filtra por producto y señala la tabla con una animación
   const [productFilter, setProductFilter] = useState<{ id: string; name: string } | null>(() => {
@@ -591,6 +594,11 @@ export function SalesPage() {
               <button type="button" className="btn text-sm" onClick={() => navigate('/sales/returns')}>
                 <RotateCcw size={16} /> Ver Devoluciones ({unifiedReturns.length})
               </button>
+              {hasPermission('settings.manage') && (
+                <button type="button" className="btn text-sm" onClick={() => setImportOpen(true)}>
+                  <Upload size={16} /> Importar ventas
+                </button>
+              )}
               {hasPermission('pos.sell') && (
                 <button type="button" className="btn btn-charge text-sm" onClick={() => navigate('/pos')}>
                   <PlusCircle size={17} strokeWidth={2.4} /> Agregar Venta
@@ -1408,6 +1416,12 @@ export function SalesPage() {
           </form>
         </div>
       )}
+
+      <SalesImportModal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        onImported={() => void loadSalesBundle()}
+      />
 
       <SaleDetailModal
         doc={saleDetail}

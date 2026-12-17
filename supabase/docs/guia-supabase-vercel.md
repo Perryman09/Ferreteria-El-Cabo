@@ -97,7 +97,7 @@ Cada `git push` a `main` publica automáticamente una versión nueva. Si falla e
 | «Correo o contraseña incorrectos» con datos correctos | Usuario inactivo o correo sin confirmar | Un administrador debe activarlo en *Gestión de Usuarios*; o confirme el correo. |
 | Error de permisos (`42501`) al guardar | El rol no tiene el permiso | Revise la matriz *Roles y Permisos* en Configuración. |
 | El botón «Entrar en modo local» no aparece | Es intencional: con Supabase configurado, en producción solo se permite entrar con cuenta | — |
-| Las importaciones de compras no recuerdan nombres del proveedor | No se ejecutó la migración `20261217` | Ya viene incluida en `schema_completo.sql`; si usó el esquema viejo, ejecútela. |
+| Las importaciones de compras no recuerdan nombres del proveedor | Se usó un esquema viejo | Ejecute la versión actual de `schema_completo.sql` (es re-ejecutable). |
 
 ## Checklist de seguridad antes de abrir el negocio
 - [ ] Contraseña de la base guardada en un gestor, no en el código.

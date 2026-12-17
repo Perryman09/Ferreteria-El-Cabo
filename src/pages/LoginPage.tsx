@@ -428,6 +428,14 @@ export function LoginPage() {
                 </button>
               )}
             </form>
+          ) : !import.meta.env.DEV ? (
+            <div
+              className="rounded-lg border p-3 text-sm font-semibold"
+              style={{ backgroundColor: 'var(--warn-bg)', borderColor: 'var(--warn-border)', color: 'var(--warn-ink)' }}
+            >
+              Este despliegue no está conectado a Supabase: faltan las variables VITE_SUPABASE_URL y
+              VITE_SUPABASE_ANON_KEY. Agréguelas en Vercel y vuelva a desplegar.
+            </div>
           ) : null}
 
           {localModeAllowed && (

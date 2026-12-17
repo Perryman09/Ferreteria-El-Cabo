@@ -1,17 +1,14 @@
 -- =====================================================================
--- Ferretería El Cabo · ESQUEMA COMPLETO (PostgreSQL / Supabase)
--- = schema.sql + migrations/20261216_ventas_sin_iva.sql + migrations/20261217_equivalencias_proveedor.sql
--- Ejecutar completo en el SQL Editor de Supabase sobre un proyecto nuevo.
--- =====================================================================
-
--- =====================================================================
--- Ferretería El Cabo: esquema completo para Supabase (PostgreSQL 15+)
--- Ejecutar completo en el SQL Editor de Supabase sobre un proyecto nuevo.
+-- Ferretería El Cabo · ESQUEMA COMPLETO (PostgreSQL 15+ / Supabase)
+-- Versión consolidada 2026-12-17. Ejecutar completo en el SQL Editor de Supabase
+-- sobre un proyecto NUEVO. Ya incluye todo lo de supabase/migrations/ (no hace falta
+-- ejecutar esos archivos después).
 -- Es re-ejecutable: usa IF NOT EXISTS / CREATE OR REPLACE / DROP POLICY IF EXISTS.
 --
 -- Convenciones:
 --   * Dinero en numeric(14,2); costos en numeric(14,4); cantidades en numeric(14,3).
---   * Los precios de venta (products.price, product_presentations.price) se guardan SIN impuesto.
+--   * Las VENTAS no llevan IVA: el precio de venta es final (tax_rate = 0 en sale_items).
+--     El IVA (15 %) solo se usa en Compras.
 --   * Desgloses de efectivo (jsonb): [{"value": 100, "qty": 2}, {"value": 5, "qty": 1}]
 --   * Las tablas operativas (ventas, caja, kardex) solo se escriben mediante funciones RPC
 --     SECURITY DEFINER; RLS no expone políticas de escritura directa sobre ellas.
@@ -19,12 +16,13 @@
 
 create schema if not exists extensions;
 create extension if not exists pg_trgm with schema extensions;
+create extension if not exists pgcrypto with schema extensions;
 set search_path = public, extensions;
 
 -- ---------------------------------------------------------------------
 -- Tipos enumerados
 -- ---------------------------------------------------------------------
-do $$ begin create type public.app_role as enum ('admin', 'cashier', 'warehouse');
+do $$ begin create type public.app_role as enum ('admin', 'cashier', 'warehouse', 'seller');
 exception when duplicate_object then null; end $$;
 
 do $$ begin create type public.payment_method as enum ('cash', 'transfer', 'card', 'credit', 'store_credit');
@@ -88,6 +86,8 @@ create table if not exists public.profiles (
   branch_id uuid references public.branches(id),
   default_register_id uuid references public.cash_registers(id),
   max_discount_pct numeric(5,2) not null default 5 check (max_discount_pct between 0 and 100),
+  email text,
+  username text,
   active boolean not null default false,
   created_at timestamptz not null default now()
 );
@@ -161,6 +161,8 @@ create index if not exists cash_movements_session_idx on public.cash_movements(s
 create table if not exists public.brands (
   id uuid primary key default gen_random_uuid(),
   name text not null,
+  description text,
+  active boolean not null default true,
   created_at timestamptz not null default now()
 );
 create unique index if not exists brands_name_uq on public.brands(lower(name));
@@ -168,6 +170,8 @@ create unique index if not exists brands_name_uq on public.brands(lower(name));
 create table if not exists public.categories (
   id uuid primary key default gen_random_uuid(),
   name text not null,
+  description text,
+  active boolean not null default true,
   created_at timestamptz not null default now()
 );
 create unique index if not exists categories_name_uq on public.categories(lower(name));
@@ -215,6 +219,8 @@ create table if not exists public.products (
   base_unit_id uuid references public.units(id) on delete set null,
   cost numeric(14,4) not null default 0 check (cost >= 0),
   price numeric(14,2) not null default 0 check (price >= 0),
+  price2 numeric(14,2) not null default 0 check (price2 >= 0),
+  price3 numeric(14,2) not null default 0 check (price3 >= 0),
   is_taxable boolean not null default true,
   tax_rate numeric(5,2) not null default 15 check (tax_rate >= 0),
   min_margin_pct numeric(6,2) not null default 20,
@@ -482,6 +488,25 @@ create table if not exists public.purchase_items (
   new_cost numeric(14,4) not null default 0
 );
 
+-- Equivalencias de productos por proveedor (importación de facturas de compra en CSV/Excel):
+-- el código o nombre que usa cada proveedor queda ligado a un producto del sistema.
+create table if not exists public.supplier_product_codes (
+  id uuid primary key default gen_random_uuid(),
+  supplier_id uuid not null references public.suppliers(id) on delete cascade,
+  product_id uuid not null references public.products(id) on delete cascade,
+  match_key text not null,
+  supplier_code text,
+  supplier_description text,
+  unit_name text,
+  factor numeric(14,4) not null default 1 check (factor > 0),
+  last_cost numeric(14,4),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (supplier_id, match_key)
+);
+
+create index if not exists supplier_product_codes_product_idx on public.supplier_product_codes(product_id);
+
 create table if not exists public.kardex_movements (
   id bigint generated always as identity primary key,
   branch_id uuid not null references public.branches(id),
@@ -554,7 +579,10 @@ language sql stable security definer set search_path = public as $$
     where pr.id = auth.uid() and pr.active
       and (pr.role = 'admin'
            or exists (select 1 from public.role_permissions rp
-                      where rp.role = pr.role and rp.permission = p_permission))
+                      where rp.role = pr.role and rp.permission = p_permission)
+           or (pr.role::text = 'seller'
+               and not exists (select 1 from public.role_permissions rp2 where rp2.role::text = 'seller')
+               and p_permission in ('pos.sell', 'quotes.manage', 'customers.manage', 'sales.reprint')))
   )
 $$;
 
@@ -896,12 +924,16 @@ declare
 begin
   select id into v_branch from public.branches order by created_at limit 1;
   select not exists (select 1 from public.profiles) into v_first;
-  insert into public.profiles(id, full_name, role, branch_id, active, max_discount_pct)
+  insert into public.profiles(id, full_name, email, username, role, branch_id, active, max_discount_pct)
   values (new.id,
           coalesce(nullif(new.raw_user_meta_data->>'full_name', ''), split_part(new.email, '@', 1)),
+          new.email,
+          coalesce(nullif(new.raw_user_meta_data->>'username', ''), split_part(new.email, '@', 1)),
           case when v_first then 'admin'::public.app_role else 'cashier'::public.app_role end,
           v_branch, v_first, case when v_first then 100 else 5 end)
-  on conflict (id) do nothing;
+  on conflict (id) do update
+    set email = coalesce(public.profiles.email, excluded.email),
+        username = coalesce(public.profiles.username, excluded.username);
   return new;
 end $$;
 
@@ -916,15 +948,25 @@ create or replace function public.get_my_context() returns jsonb
 language plpgsql stable security definer set search_path = public as $$
 declare
   v_profile public.profiles;
+  v_perms jsonb;
 begin
   select * into v_profile from public.profiles where id = auth.uid();
   if v_profile.id is null then return null; end if;
+
+  if v_profile.role = 'admin' then
+    select coalesce(jsonb_agg(distinct permission), '[]'::jsonb) into v_perms from public.role_permissions;
+  else
+    select coalesce(jsonb_agg(permission), '[]'::jsonb) into v_perms
+    from public.role_permissions where role = v_profile.role;
+    if v_profile.role::text = 'seller' and jsonb_array_length(v_perms) = 0 then
+      v_perms := '["pos.sell","quotes.manage","customers.manage","sales.reprint"]'::jsonb;
+    end if;
+  end if;
+
   return jsonb_build_object(
     'profile', to_jsonb(v_profile),
     'branch', (select to_jsonb(b) from public.branches b where b.id = v_profile.branch_id),
-    'permissions', case when v_profile.role = 'admin'
-                        then (select coalesce(jsonb_agg(distinct permission), '[]'::jsonb) from public.role_permissions)
-                        else (select coalesce(jsonb_agg(permission), '[]'::jsonb) from public.role_permissions where role = v_profile.role) end,
+    'permissions', v_perms,
     'registers', (select coalesce(jsonb_agg(to_jsonb(r) order by r.code), '[]'::jsonb)
                   from public.cash_registers r where r.branch_id = v_profile.branch_id and r.active),
     'denominations', (select coalesce(jsonb_agg(to_jsonb(d) order by d.value desc), '[]'::jsonb)
@@ -1231,7 +1273,7 @@ begin
     end if;
 
     v_line_sub := v_gross - v_disc;
-    v_rate := case when v_product.is_taxable then v_product.tax_rate else 0 end;
+    v_rate := 0; -- Ventas sin IVA: el precio de venta ya es final
     v_tax := round(v_line_sub * v_rate / 100, 2);
     v_base_qty := round(v_qty * v_factor, 3);
     v_unit_cost := public.product_unit_cost(v_product) * v_factor;
@@ -1679,23 +1721,6 @@ begin
 end $$;
 
 -- =====================================================================
--- Búsqueda en servidor (respaldo de la búsqueda local en memoria)
--- =====================================================================
-create or replace function public.search_products(p_query text, p_limit int default 30)
-returns setof public.products
-language sql stable security invoker set search_path = public, extensions as $$
-  with q as (select public.normalize_search(p_query) as t)
-  select p.* from public.products p, q
-  where p.active and p.branch_id = public.current_branch_id()
-    and (p.barcode = btrim(p_query)
-         or exists (select 1 from public.product_presentations pp where pp.product_id = p.id and pp.barcode = btrim(p_query))
-         or p.search_text like '%' || q.t || '%'
-         or p.search_text % q.t)
-  order by (p.barcode = btrim(p_query)) desc, similarity(p.search_text, q.t) desc, p.name
-  limit greatest(1, least(p_limit, 100))
-$$;
-
--- =====================================================================
 -- Reportes
 -- =====================================================================
 create or replace view public.v_reorder_list with (security_invoker = true) as
@@ -1829,225 +1854,8 @@ begin
 end $$;
 
 -- =====================================================================
--- Row Level Security
+-- RPC: eliminación segura (productos, proveedores, clientes) y gestión de usuarios
 -- =====================================================================
-do $$
-declare t text;
-begin
-  foreach t in array array[
-    'branches', 'cash_registers', 'profiles', 'role_permissions', 'currency_denominations', 'cash_sessions',
-    'cash_drawer_denominations', 'cash_movements', 'brands', 'categories', 'subcategories', 'units', 'suppliers',
-    'products', 'product_presentations', 'product_aliases', 'product_relations', 'product_kits', 'product_kit_items',
-    'customers', 'quotes', 'quote_items', 'sales', 'sale_items', 'sale_payments', 'sale_returns', 'sale_return_items',
-    'customer_credit_payments', 'purchases', 'purchase_items', 'kardex_movements', 'inventory_counts',
-    'inventory_count_items', 'audit_logs'
-  ] loop
-    execute format('alter table public.%I enable row level security', t);
-  end loop;
-end $$;
-
--- Lectura general para usuarios activos
-do $$
-declare t text;
-begin
-  foreach t in array array['role_permissions', 'currency_denominations', 'brands', 'categories', 'subcategories', 'units',
-                           'suppliers', 'product_presentations', 'product_aliases', 'product_relations', 'product_kits',
-                           'product_kit_items', 'profiles', 'branches'] loop
-    execute format('drop policy if exists %I on public.%I', t || '_read', t);
-    execute format('create policy %I on public.%I for select to authenticated using (public.current_app_role() is not null)', t || '_read', t);
-  end loop;
-end $$;
-
--- Lectura por sucursal
-do $$
-declare t text;
-begin
-  foreach t in array array['cash_registers', 'cash_sessions', 'cash_drawer_denominations', 'cash_movements', 'products',
-                           'customers', 'quotes', 'sales', 'sale_returns', 'customer_credit_payments', 'kardex_movements',
-                           'inventory_counts'] loop
-    execute format('drop policy if exists %I on public.%I', t || '_read', t);
-    execute format('create policy %I on public.%I for select to authenticated using (branch_id = public.current_branch_id())', t || '_read', t);
-  end loop;
-end $$;
-
--- Tablas hijas: visibles si la cabecera es visible
-drop policy if exists sale_items_read on public.sale_items;
-create policy sale_items_read on public.sale_items for select to authenticated
-  using (exists (select 1 from public.sales s where s.id = sale_id and s.branch_id = public.current_branch_id()));
-drop policy if exists sale_payments_read on public.sale_payments;
-create policy sale_payments_read on public.sale_payments for select to authenticated
-  using (exists (select 1 from public.sales s where s.id = sale_id and s.branch_id = public.current_branch_id()));
-drop policy if exists sale_return_items_read on public.sale_return_items;
-create policy sale_return_items_read on public.sale_return_items for select to authenticated
-  using (exists (select 1 from public.sale_returns r where r.id = return_id and r.branch_id = public.current_branch_id()));
-drop policy if exists quote_items_read on public.quote_items;
-create policy quote_items_read on public.quote_items for select to authenticated
-  using (exists (select 1 from public.quotes q where q.id = quote_id and q.branch_id = public.current_branch_id()));
-drop policy if exists inventory_count_items_read on public.inventory_count_items;
-create policy inventory_count_items_read on public.inventory_count_items for select to authenticated
-  using (exists (select 1 from public.inventory_counts c where c.id = count_id and c.branch_id = public.current_branch_id()));
-
-drop policy if exists purchases_read on public.purchases;
-create policy purchases_read on public.purchases for select to authenticated
-  using (branch_id = public.current_branch_id() and (public.has_permission('purchases.manage') or public.has_permission('reports.view')));
-drop policy if exists purchase_items_read on public.purchase_items;
-create policy purchase_items_read on public.purchase_items for select to authenticated
-  using (exists (select 1 from public.purchases p where p.id = purchase_id and p.branch_id = public.current_branch_id()
-                 and (public.has_permission('purchases.manage') or public.has_permission('reports.view'))));
-
-drop policy if exists audit_logs_read on public.audit_logs;
-create policy audit_logs_read on public.audit_logs for select to authenticated
-  using (public.has_permission('audit.view'));
-
--- Escritura: configuración
-drop policy if exists branches_write on public.branches;
-create policy branches_write on public.branches for update to authenticated
-  using (public.has_permission('settings.manage')) with check (public.has_permission('settings.manage'));
-drop policy if exists cash_registers_write on public.cash_registers;
-create policy cash_registers_write on public.cash_registers for all to authenticated
-  using (public.has_permission('settings.manage') and branch_id = public.current_branch_id())
-  with check (public.has_permission('settings.manage') and branch_id = public.current_branch_id());
-drop policy if exists currency_denominations_write on public.currency_denominations;
-create policy currency_denominations_write on public.currency_denominations for all to authenticated
-  using (public.has_permission('settings.manage')) with check (public.has_permission('settings.manage'));
-drop policy if exists profiles_write on public.profiles;
-create policy profiles_write on public.profiles for update to authenticated
-  using (public.has_permission('users.manage')) with check (public.has_permission('users.manage'));
-drop policy if exists role_permissions_write on public.role_permissions;
-create policy role_permissions_write on public.role_permissions for all to authenticated
-  using (public.has_permission('users.manage')) with check (public.has_permission('users.manage') and role <> 'admin');
-
--- Escritura: catálogo
-do $$
-declare t text;
-begin
-  foreach t in array array['brands', 'categories', 'subcategories', 'units'] loop
-    execute format('drop policy if exists %I on public.%I', t || '_insert', t);
-    execute format('create policy %I on public.%I for insert to authenticated with check (public.has_permission(''catalog.edit'') or public.has_permission(''pos.create_product''))', t || '_insert', t);
-    execute format('drop policy if exists %I on public.%I', t || '_modify', t);
-    execute format('create policy %I on public.%I for update to authenticated using (public.has_permission(''catalog.edit'')) with check (public.has_permission(''catalog.edit''))', t || '_modify', t);
-    execute format('drop policy if exists %I on public.%I', t || '_delete', t);
-    execute format('create policy %I on public.%I for delete to authenticated using (public.has_permission(''catalog.edit''))', t || '_delete', t);
-  end loop;
-  foreach t in array array['product_presentations', 'product_aliases', 'product_relations', 'product_kits', 'product_kit_items'] loop
-    execute format('drop policy if exists %I on public.%I', t || '_insert', t);
-    execute format('create policy %I on public.%I for insert to authenticated with check (public.has_permission(''catalog.edit'') or public.has_permission(''pos.create_product''))', t || '_insert', t);
-    execute format('drop policy if exists %I on public.%I', t || '_modify', t);
-    execute format('create policy %I on public.%I for update to authenticated using (public.has_permission(''catalog.edit'')) with check (public.has_permission(''catalog.edit''))', t || '_modify', t);
-    execute format('drop policy if exists %I on public.%I', t || '_delete', t);
-    execute format('create policy %I on public.%I for delete to authenticated using (public.has_permission(''catalog.edit''))', t || '_delete', t);
-  end loop;
-end $$;
-
-drop policy if exists suppliers_write on public.suppliers;
-create policy suppliers_write on public.suppliers for all to authenticated
-  using (public.has_permission('purchases.manage') or public.has_permission('catalog.edit'))
-  with check (public.has_permission('purchases.manage') or public.has_permission('catalog.edit'));
-
-drop policy if exists products_insert on public.products;
-create policy products_insert on public.products for insert to authenticated
-  with check (branch_id = public.current_branch_id()
-              and (public.has_permission('catalog.edit') or public.has_permission('pos.create_product')));
-drop policy if exists products_update on public.products;
-create policy products_update on public.products for update to authenticated
-  using (branch_id = public.current_branch_id() and public.has_permission('catalog.edit'))
-  with check (branch_id = public.current_branch_id() and public.has_permission('catalog.edit'));
-
--- Escritura: clientes, cotizaciones, conteos
-drop policy if exists customers_insert on public.customers;
-create policy customers_insert on public.customers for insert to authenticated
-  with check (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
-drop policy if exists customers_update on public.customers;
-create policy customers_update on public.customers for update to authenticated
-  using (branch_id = public.current_branch_id() and public.has_permission('customers.manage'))
-  with check (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
-
-drop policy if exists quotes_write on public.quotes;
-create policy quotes_write on public.quotes for all to authenticated
-  using (branch_id = public.current_branch_id() and public.has_permission('quotes.manage'))
-  with check (branch_id = public.current_branch_id() and public.has_permission('quotes.manage'));
-drop policy if exists quote_items_write on public.quote_items;
-create policy quote_items_write on public.quote_items for all to authenticated
-  using (public.has_permission('quotes.manage') and exists (select 1 from public.quotes q where q.id = quote_id and q.branch_id = public.current_branch_id()))
-  with check (public.has_permission('quotes.manage') and exists (select 1 from public.quotes q where q.id = quote_id and q.branch_id = public.current_branch_id()));
-
-drop policy if exists inventory_counts_write on public.inventory_counts;
-create policy inventory_counts_write on public.inventory_counts for all to authenticated
-  using (branch_id = public.current_branch_id() and public.has_permission('inventory.count'))
-  with check (branch_id = public.current_branch_id() and public.has_permission('inventory.count') and status <> 'applied');
-drop policy if exists inventory_count_items_write on public.inventory_count_items;
-create policy inventory_count_items_write on public.inventory_count_items for all to authenticated
-  using (public.has_permission('inventory.count') and exists (select 1 from public.inventory_counts c where c.id = count_id and c.status = 'open' and c.branch_id = public.current_branch_id()))
-  with check (public.has_permission('inventory.count') and exists (select 1 from public.inventory_counts c where c.id = count_id and c.status = 'open' and c.branch_id = public.current_branch_id()));
-
--- Funciones internas: no invocables directamente desde el cliente.
-revoke execute on function public.apply_drawer_breakdown(public.cash_sessions, jsonb, int) from public, anon, authenticated;
-revoke execute on function public.move_stock(uuid, numeric, public.kardex_type, text, uuid, text, boolean) from public, anon, authenticated;
-revoke execute on function public.move_sold_product(public.products, numeric, public.kardex_type, uuid, boolean) from public, anon, authenticated;
-revoke execute on function public.write_audit(text, text, text, jsonb, uuid) from public, anon, authenticated;
-revoke execute on function public.build_session_summary(uuid, boolean) from public, anon, authenticated;
-revoke execute on function public.rpc_write_begin() from public, anon, authenticated;
-revoke execute on function public.handle_new_user() from public, anon, authenticated;
-
--- =====================================================================
--- Datos base
--- =====================================================================
-insert into public.branches (name, legal_name, address, phone, tax_id)
-select 'Ferretería El Cabo', 'Ferretería El Cabo', null, null, null
-where not exists (select 1 from public.branches);
-
-insert into public.cash_registers (branch_id, name, code, drawer_pin)
-select b.id, 'Caja 1', 'CAJA-01', 2 from public.branches b
-where not exists (select 1 from public.cash_registers)
-order by b.created_at limit 1;
-
--- Córdoba nicaragüense (NIO). Ajuste low_threshold según la operación real.
-insert into public.currency_denominations (value, kind, label, low_threshold, active) values
-  (1000, 'bill', 'C$ 1000', 0, true),
-  (500,  'bill', 'C$ 500',  0, true),
-  (200,  'bill', 'C$ 200',  0, true),
-  (100,  'bill', 'C$ 100',  0, true),
-  (50,   'bill', 'C$ 50',   0, true),
-  (20,   'bill', 'C$ 20',   5, true),
-  (10,   'coin', 'C$ 10',   10, true),
-  (5,    'coin', 'C$ 5',    10, true),
-  (1,    'coin', 'C$ 1',    15, true),
-  (0.50, 'coin', 'C$ 0.50', 10, true),
-  (0.25, 'coin', 'C$ 0.25', 0, false),
-  (0.10, 'coin', 'C$ 0.10', 0, false)
-on conflict (value) do nothing;
-
-insert into public.units (name, abbreviation, allows_decimal) values
-  ('Unidad', 'und', false), ('Libra', 'lb', true), ('Kilogramo', 'kg', true), ('Metro', 'm', true),
-  ('Pie', 'pie', true), ('Galón', 'gal', true), ('Litro', 'L', true), ('Caja', 'caja', false),
-  ('Saco', 'saco', false), ('Rollo', 'rollo', false), ('Par', 'par', false), ('Juego', 'jgo', false)
-on conflict do nothing;
-
-insert into public.role_permissions (role, permission) values
-  ('cashier', 'pos.sell'), ('cashier', 'cash.session'), ('cashier', 'cash.movements'), ('cashier', 'sales.return'),
-  ('cashier', 'sales.reprint'), ('cashier', 'customers.manage'), ('cashier', 'quotes.manage'),
-  ('warehouse', 'catalog.edit'), ('warehouse', 'inventory.adjust'), ('warehouse', 'inventory.count'),
-  ('warehouse', 'purchases.manage'), ('warehouse', 'sales.reprint'),
-  -- El administrador tiene todos los permisos; estas filas documentan el catálogo completo.
-  ('admin', 'pos.sell'), ('admin', 'pos.edit_price'), ('admin', 'pos.discount_over_cap'), ('admin', 'pos.create_product'),
-  ('admin', 'cash.session'), ('admin', 'cash.movements'), ('admin', 'cash.open_drawer_manual'),
-  ('admin', 'sales.return'), ('admin', 'sales.void'), ('admin', 'sales.reprint'),
-  ('admin', 'catalog.edit'), ('admin', 'catalog.edit_cost'), ('admin', 'inventory.adjust'), ('admin', 'inventory.count'),
-  ('admin', 'purchases.manage'), ('admin', 'customers.manage'), ('admin', 'customers.credit'), ('admin', 'quotes.manage'),
-  ('admin', 'reports.view'), ('admin', 'audit.view'), ('admin', 'users.manage'), ('admin', 'settings.manage')
-on conflict do nothing;
-
--- =====================================================================
--- Módulo 2 · Catálogo: descripción/estado de Marca y Categoría, Precios 2 y 3, eliminación segura
--- (re-ejecutable)
--- =====================================================================
-alter table public.brands add column if not exists description text;
-alter table public.brands add column if not exists active boolean not null default true;
-alter table public.categories add column if not exists description text;
-alter table public.categories add column if not exists active boolean not null default true;
-alter table public.products add column if not exists price2 numeric(14,2) not null default 0 check (price2 >= 0);
-alter table public.products add column if not exists price3 numeric(14,2) not null default 0 check (price3 >= 0);
-
 -- Elimina el producto si no tiene historial; si lo tiene (ventas, compras, kardex, conteos o kits)
 -- lo desactiva para conservar la trazabilidad. Devuelve 'deleted' o 'deactivated'.
 create or replace function public.delete_product(p_product_id uuid) returns text
@@ -2077,92 +1885,6 @@ begin
   perform public.write_audit('product.delete', 'products', p_product_id::text, jsonb_build_object('name', v_name), null);
   return 'deleted';
 end $$;
-
--- =====================================================================
--- Módulo 5 · Ventas, Compras, Terceros (Proveedores/Clientes) y Gestión de Usuarios
--- (re-ejecutable)
--- =====================================================================
-create extension if not exists pgcrypto with schema extensions;
-alter type public.app_role add value if not exists 'seller';
-
-alter table public.profiles add column if not exists email text;
-alter table public.profiles add column if not exists username text;
-
-update public.profiles p
-set email = coalesce(p.email, u.email),
-    username = coalesce(p.username, nullif(u.raw_user_meta_data->>'username', ''), split_part(u.email, '@', 1))
-from auth.users u
-where p.id = u.id and (p.email is null or p.username is null);
-
-create or replace function public.handle_new_user() returns trigger
-language plpgsql security definer set search_path = public as $$
-declare
-  v_branch uuid;
-  v_first boolean;
-begin
-  select id into v_branch from public.branches order by created_at limit 1;
-  select not exists (select 1 from public.profiles) into v_first;
-  insert into public.profiles(id, full_name, email, username, role, branch_id, active, max_discount_pct)
-  values (new.id,
-          coalesce(nullif(new.raw_user_meta_data->>'full_name', ''), split_part(new.email, '@', 1)),
-          new.email,
-          coalesce(nullif(new.raw_user_meta_data->>'username', ''), split_part(new.email, '@', 1)),
-          case when v_first then 'admin'::public.app_role else 'cashier'::public.app_role end,
-          v_branch, v_first, case when v_first then 100 else 5 end)
-  on conflict (id) do update
-    set email = coalesce(public.profiles.email, excluded.email),
-        username = coalesce(public.profiles.username, excluded.username);
-  return new;
-end $$;
-revoke execute on function public.handle_new_user() from public, anon, authenticated;
-
-create or replace function public.has_permission(p_permission text) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists (
-    select 1 from public.profiles pr
-    where pr.id = auth.uid() and pr.active
-      and (pr.role = 'admin'
-           or exists (select 1 from public.role_permissions rp
-                      where rp.role = pr.role and rp.permission = p_permission)
-           or (pr.role::text = 'seller'
-               and not exists (select 1 from public.role_permissions rp2 where rp2.role::text = 'seller')
-               and p_permission in ('pos.sell', 'quotes.manage', 'customers.manage', 'sales.reprint')))
-  )
-$$;
-
-create or replace function public.get_my_context() returns jsonb
-language plpgsql stable security definer set search_path = public as $$
-declare
-  v_profile public.profiles;
-  v_perms jsonb;
-begin
-  select * into v_profile from public.profiles where id = auth.uid();
-  if v_profile.id is null then return null; end if;
-
-  if v_profile.role = 'admin' then
-    select coalesce(jsonb_agg(distinct permission), '[]'::jsonb) into v_perms from public.role_permissions;
-  else
-    select coalesce(jsonb_agg(permission), '[]'::jsonb) into v_perms
-    from public.role_permissions where role = v_profile.role;
-    if v_profile.role::text = 'seller' and jsonb_array_length(v_perms) = 0 then
-      v_perms := '["pos.sell","quotes.manage","customers.manage","sales.reprint"]'::jsonb;
-    end if;
-  end if;
-
-  return jsonb_build_object(
-    'profile', to_jsonb(v_profile),
-    'branch', (select to_jsonb(b) from public.branches b where b.id = v_profile.branch_id),
-    'permissions', v_perms,
-    'registers', (select coalesce(jsonb_agg(to_jsonb(r) order by r.code), '[]'::jsonb)
-                  from public.cash_registers r where r.branch_id = v_profile.branch_id and r.active),
-    'denominations', (select coalesce(jsonb_agg(to_jsonb(d) order by d.value desc), '[]'::jsonb)
-                      from public.currency_denominations d where d.active)
-  );
-end $$;
-
-drop policy if exists customers_delete on public.customers;
-create policy customers_delete on public.customers for delete to authenticated
-  using (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
 
 -- Eliminación segura de proveedores: desactiva si tiene compras o productos vinculados.
 create or replace function public.delete_supplier(p_supplier_id uuid) returns text
@@ -2288,263 +2010,211 @@ begin
   return to_jsonb(v_target);
 end $$;
 
-
--- Ferretería El Cabo · Ventas sin IVA
--- Regla de negocio: el precio de venta es final y NO lleva IVA en ventas ni cotizaciones.
--- El IVA solo se usa en Compras (precio de compra con IVA).
--- Ejecutar manualmente en el SQL Editor de Supabase. Reemplaza process_pos_sale para que
--- cada línea se registre con tasa 0 y total = subtotal. No modifica ventas ya registradas.
-
-create or replace function public.process_pos_sale(p_payload jsonb) returns jsonb
+-- =====================================================================
+-- RPC: importación de ventas históricas (CSV/Excel)
+-- Usa un turno de caja CERRADO "IMPORTACION_VENTAS"; no altera la caja real.
+-- El stock solo se descuenta si p_deduct_stock = true.
+-- =====================================================================
+create or replace function public.import_historical_sales(p_payload jsonb, p_deduct_stock boolean default false)
+returns jsonb
 language plpgsql security definer set search_path = public as $$
 declare
-  v_profile public.profiles := public.require_permission('pos.sell');
-  v_session public.cash_sessions;
-  v_branch public.branches;
-  v_existing uuid;
+  v_profile public.profiles;
+  v_branch uuid := public.current_branch_id();
+  v_register uuid;
+  v_session uuid;
   v_sale public.sales;
-  v_item jsonb;
-  v_pay jsonb;
-  v_product public.products;
-  v_pres public.product_presentations;
-  v_unit_allows_decimal boolean;
-  v_factor numeric; v_qty numeric; v_base_qty numeric; v_price numeric; v_list_price numeric;
-  v_disc numeric; v_gross numeric; v_line_sub numeric; v_rate numeric; v_tax numeric; v_unit_cost numeric;
-  v_subtotal numeric := 0; v_discount numeric := 0; v_tax_total numeric := 0; v_cost_total numeric := 0;
-  v_total numeric;
-  v_paid numeric := 0; v_cash numeric := 0; v_credit numeric := 0; v_store_credit numeric := 0;
-  v_received numeric := public.breakdown_total(p_payload->'received_breakdown');
-  v_change numeric := public.breakdown_total(p_payload->'change_breakdown');
-  v_rounding numeric := coalesce((p_payload->>'cash_rounding')::numeric, 0);
-  v_customer public.customers;
-  v_overdue numeric;
-  v_can_override_price boolean := public.has_permission('pos.edit_price');
-  v_can_over_cap boolean := public.has_permission('pos.discount_over_cap');
-  v_low jsonb;
+  v_prod public.products;
+  s jsonb;
+  it jsonb;
+  v_ref text;
+  v_ts timestamptz;
+  v_qty numeric; v_price numeric; v_disc numeric; v_gross numeric; v_line numeric;
+  v_sub numeric; v_disc_tot numeric; v_cost numeric; v_total numeric;
+  v_imported int := 0;
+  v_skipped int := 0;
 begin
-  -- Idempotencia: una venta reenviada desde la cola offline no se duplica.
-  if p_payload ? 'client_uuid' then
-    select id into v_existing from public.sales where client_uuid = (p_payload->>'client_uuid')::uuid;
-    if v_existing is not null then
-      return public.sale_document(v_existing) || jsonb_build_object('duplicate', true);
-    end if;
-  end if;
-
-  select * into v_session from public.cash_sessions where id = (p_payload->>'session_id')::uuid for update;
-  if v_session.id is null or v_session.status <> 'open' then
-    raise exception 'No hay un turno de caja abierto. Abra caja antes de vender.' using errcode = 'P0001';
-  end if;
-  if v_session.branch_id <> v_profile.branch_id then raise exception 'La caja pertenece a otra sucursal'; end if;
-  select * into v_branch from public.branches where id = v_session.branch_id;
-
-  if jsonb_array_length(coalesce(p_payload->'items', '[]'::jsonb)) = 0 then
-    raise exception 'La venta no tiene artículos';
-  end if;
-
-  if nullif(p_payload->>'customer_id', '') is not null then
-    select * into v_customer from public.customers where id = (p_payload->>'customer_id')::uuid for update;
-    if v_customer.id is null then raise exception 'Cliente no encontrado'; end if;
-  end if;
-
+  v_profile := public.require_permission('settings.manage');
   perform public.rpc_write_begin();
 
-  insert into public.sales(client_uuid, branch_id, register_id, session_id, customer_id, user_id, quote_id, notes, offline)
-  values (nullif(p_payload->>'client_uuid', '')::uuid, v_session.branch_id, v_session.register_id, v_session.id,
-          v_customer.id, v_profile.id, nullif(p_payload->>'quote_id', '')::uuid, p_payload->>'notes',
-          coalesce((p_payload->>'offline')::boolean, false))
-  returning * into v_sale;
+  select id into v_register from public.cash_registers where branch_id = v_branch order by created_at limit 1;
+  if v_register is null then raise exception 'No hay caja registradora configurada'; end if;
 
-  for v_item in select * from jsonb_array_elements(p_payload->'items') loop
-    select * into v_product from public.products
-    where id = (v_item->>'product_id')::uuid and branch_id = v_session.branch_id and active;
-    if v_product.id is null then raise exception 'Producto no disponible: %', v_item->>'product_id'; end if;
+  select id into v_session from public.cash_sessions
+   where register_id = v_register and status = 'closed' and closing_notes = 'IMPORTACION_VENTAS' limit 1;
+  if v_session is null then
+    insert into public.cash_sessions(branch_id, register_id, opened_by, opened_at, status, closed_by, closed_at,
+                                     expected_cash, counted_cash, difference, closing_notes)
+    values (v_branch, v_register, v_profile.id, now(), 'closed', v_profile.id, now(), 0, 0, 0, 'IMPORTACION_VENTAS')
+    returning id into v_session;
+  end if;
 
-    v_pres := null;
-    if nullif(v_item->>'presentation_id', '') is not null then
-      select * into v_pres from public.product_presentations
-      where id = (v_item->>'presentation_id')::uuid and product_id = v_product.id and active;
-      if v_pres.id is null then raise exception 'Presentación no válida para %', v_product.name; end if;
-      v_factor := v_pres.factor;
-      v_list_price := v_pres.price;
-    else
-      v_factor := 1;
-      v_list_price := v_product.price;
+  for s in select * from jsonb_array_elements(coalesce(p_payload, '[]'::jsonb)) loop
+    v_ref := nullif(trim(s->>'ref'), '');
+    if v_ref is not null and exists (select 1 from public.sales where notes = 'Importada: ' || v_ref) then
+      v_skipped := v_skipped + 1;
+      continue;
     end if;
+    v_ts := coalesce(nullif(s->>'date', '')::timestamptz, now());
+    v_sub := 0; v_disc_tot := 0; v_cost := 0;
 
-    v_qty := (v_item->>'quantity')::numeric;
-    if v_qty is null or v_qty <= 0 then raise exception 'Cantidad inválida para %', v_product.name; end if;
-    select coalesce(u.allows_decimal, false) into v_unit_allows_decimal from public.units u where u.id = v_product.base_unit_id;
-    if v_qty <> trunc(v_qty) and not (v_product.allow_fraction or coalesce(v_unit_allows_decimal, false)) then
-      raise exception '"%" no admite cantidades fraccionadas', v_product.name;
-    end if;
+    insert into public.sales(branch_id, register_id, session_id, customer_id, user_id, status, notes, created_at)
+    values (v_branch, v_register, v_session, nullif(s->>'customer_id', '')::uuid, v_profile.id, 'completed',
+            'Importada: ' || coalesce(v_ref, 'sin referencia'), v_ts)
+    returning * into v_sale;
 
-    v_price := coalesce((v_item->>'unit_price')::numeric, v_list_price);
-    if v_price <> v_list_price then
-      if v_product.price_locked and not v_can_override_price then
-        raise exception 'El precio de "%" está bloqueado (C$ %)', v_product.name, v_list_price using errcode = '42501';
+    for it in select * from jsonb_array_elements(s->'items') loop
+      select * into v_prod from public.products where id = (it->>'product_id')::uuid;
+      if v_prod.id is null then raise exception 'Producto no encontrado en factura %', coalesce(v_ref, '?'); end if;
+      v_qty := (it->>'quantity')::numeric;
+      v_price := (it->>'unit_price')::numeric;
+      v_disc := coalesce((it->>'discount')::numeric, 0);
+      if v_qty <= 0 then raise exception 'Cantidad inválida en factura %', coalesce(v_ref, '?'); end if;
+      v_gross := round(v_qty * v_price, 2);
+      v_line := v_gross - v_disc;
+      insert into public.sale_items(sale_id, product_id, description, specs, quantity, factor, base_quantity,
+                                    unit_price, discount, tax_rate, tax_amount, subtotal, total, unit_cost, cost_total)
+      values (v_sale.id, v_prod.id, v_prod.name, v_prod.specs, v_qty, 1, v_qty,
+              v_price, v_disc, 0, 0, v_gross, v_line, v_prod.cost, round(v_qty * v_prod.cost, 2));
+      v_sub := v_sub + v_gross;
+      v_disc_tot := v_disc_tot + v_disc;
+      v_cost := v_cost + round(v_qty * v_prod.cost, 2);
+      if p_deduct_stock and not v_prod.is_kit then
+        perform public.move_stock(v_prod.id, -v_qty, 'sale', 'sale', v_sale.id, 'Venta importada ' || coalesce(v_ref, ''), false);
       end if;
-      if not v_can_override_price then raise exception 'Permiso requerido: pos.edit_price' using errcode = '42501'; end if;
-      perform public.write_audit('pos.price_override', 'sales', v_sale.id::text,
-        jsonb_build_object('product', v_product.name, 'list_price', v_list_price, 'sold_price', v_price),
-        v_session.register_id);
-    end if;
+    end loop;
 
-    v_gross := round(v_qty * v_price, 2);
-    v_disc := round(coalesce((v_item->>'discount')::numeric, 0), 2);
-    if v_disc < 0 or v_disc > v_gross then raise exception 'Descuento inválido en %', v_product.name; end if;
-    if v_gross > 0 and v_disc / v_gross * 100 > v_profile.max_discount_pct + 0.001 then
-      if not v_can_over_cap then
-        raise exception 'El descuento en "%" supera su tope autorizado (% %%)', v_product.name, v_profile.max_discount_pct
-          using errcode = '42501';
-      end if;
-      perform public.write_audit('pos.discount_over_cap', 'sales', v_sale.id::text,
-        jsonb_build_object('product', v_product.name, 'gross', v_gross, 'discount', v_disc), v_session.register_id);
-    end if;
-
-    v_line_sub := v_gross - v_disc;
-    v_rate := 0; -- Ventas sin IVA: el precio de venta ya es final
-    v_tax := round(v_line_sub * v_rate / 100, 2);
-    v_base_qty := round(v_qty * v_factor, 3);
-    v_unit_cost := public.product_unit_cost(v_product) * v_factor;
-
-    insert into public.sale_items(sale_id, product_id, presentation_id, description, specs, quantity, factor, base_quantity,
-                                  unit_price, discount, tax_rate, tax_amount, subtotal, total, unit_cost, cost_total)
-    values (v_sale.id, v_product.id, v_pres.id,
-            v_product.name || case when v_pres.id is not null and v_pres.factor <> 1 then ' (' || v_pres.name || ')' else '' end,
-            v_product.specs, v_qty, v_factor, v_base_qty, v_price, v_disc, v_rate, v_tax, v_line_sub, v_line_sub + v_tax,
-            v_unit_cost, round(v_unit_cost * v_qty, 2));
-
-    -- Las ventas hechas sin conexión ya se entregaron físicamente: no se rechazan por stock al sincronizar.
-    perform public.move_sold_product(v_product, v_base_qty, 'sale', v_sale.id,
-                                     not v_branch.allow_negative_stock and not v_sale.offline);
-
-    v_subtotal := v_subtotal + v_gross;
-    v_discount := v_discount + v_disc;
-    v_tax_total := v_tax_total + v_tax;
-    v_cost_total := v_cost_total + round(v_unit_cost * v_qty, 2);
+    v_total := v_sub - v_disc_tot;
+    insert into public.sale_payments(sale_id, method, amount, reference, created_at)
+    values (v_sale.id, coalesce(nullif(s->>'method', ''), 'cash')::public.payment_method, v_total,
+            nullif(s->>'payment_reference', ''), v_ts);
+    update public.sales
+       set subtotal = v_sub, discount_total = v_disc_tot, total = v_total, cost_total = v_cost,
+           profit_total = v_total - v_cost
+     where id = v_sale.id;
+    v_imported := v_imported + 1;
   end loop;
 
-  v_total := v_subtotal - v_discount + v_tax_total;
-
-  -- Pagos
-  for v_pay in select * from jsonb_array_elements(coalesce(p_payload->'payments', '[]'::jsonb)) loop
-    if (v_pay->>'amount')::numeric <= 0 then continue; end if;
-    insert into public.sale_payments(sale_id, method, amount, reference)
-    values (v_sale.id, (v_pay->>'method')::public.payment_method, round((v_pay->>'amount')::numeric, 2), v_pay->>'reference');
-    v_paid := v_paid + round((v_pay->>'amount')::numeric, 2);
-    case v_pay->>'method'
-      when 'cash' then v_cash := v_cash + round((v_pay->>'amount')::numeric, 2);
-      when 'credit' then v_credit := v_credit + round((v_pay->>'amount')::numeric, 2);
-      when 'store_credit' then v_store_credit := v_store_credit + round((v_pay->>'amount')::numeric, 2);
-      else null;
-    end case;
-  end loop;
-
-  if abs(v_rounding) > 1 or (v_rounding <> 0 and v_cash = 0) then
-    raise exception 'Redondeo de efectivo inválido';
-  end if;
-  if abs(v_paid + v_rounding - v_total) > 0.004 then
-    raise exception 'Los pagos (C$ %) no coinciden con el total (C$ %)', v_paid + v_rounding, v_total using errcode = 'P0001';
-  end if;
-
-  if v_cash > 0 then
-    if abs((v_received - v_change) - v_cash) > 0.004 then
-      raise exception 'Efectivo recibido (C$ %) menos vuelto (C$ %) no coincide con el pago en efectivo (C$ %)',
-        v_received, v_change, v_cash using errcode = 'P0001';
-    end if;
-    perform public.apply_drawer_breakdown(v_session, p_payload->'received_breakdown', 1);
-    perform public.apply_drawer_breakdown(v_session, p_payload->'change_breakdown', -1);
-    insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, sale_id, user_id)
-    values (v_session.id, v_session.branch_id, v_session.register_id, 'sale', v_received,
-            coalesce(p_payload->'received_breakdown', '[]'::jsonb), 'Venta #' || v_sale.folio, v_sale.id, v_profile.id);
-    if v_change > 0 then
-      insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, sale_id, user_id)
-      values (v_session.id, v_session.branch_id, v_session.register_id, 'change', -v_change,
-              coalesce(p_payload->'change_breakdown', '[]'::jsonb), 'Vuelto venta #' || v_sale.folio, v_sale.id, v_profile.id);
-    end if;
-  elsif v_received > 0 or v_change > 0 then
-    raise exception 'Hay desglose de efectivo sin pago en efectivo';
-  end if;
-
-  if v_credit > 0 or v_store_credit > 0 then
-    if v_customer.id is null then raise exception 'Seleccione un cliente para crédito o saldo a favor'; end if;
-  end if;
-
-  if v_credit > 0 then
-    select coalesce(sum(balance_due), 0) into v_overdue from public.sales
-    where customer_id = v_customer.id and balance_due > 0 and due_date < current_date and status <> 'voided';
-    if v_overdue > 0 then
-      raise exception 'Crédito bloqueado: % tiene C$ % en facturas vencidas', v_customer.name, v_overdue using errcode = 'P0001';
-    end if;
-    if v_customer.credit_limit <= 0 then
-      raise exception '% no tiene crédito autorizado', v_customer.name using errcode = 'P0001';
-    end if;
-    if v_customer.balance + v_credit > v_customer.credit_limit then
-      raise exception 'Crédito excedido: disponible C$ %, solicitado C$ %',
-        v_customer.credit_limit - v_customer.balance, v_credit using errcode = 'P0001';
-    end if;
-    update public.customers set balance = balance + v_credit where id = v_customer.id;
-  end if;
-
-  if v_store_credit > 0 then
-    if v_customer.store_credit < v_store_credit then
-      raise exception 'Saldo a favor insuficiente: disponible C$ %', v_customer.store_credit using errcode = 'P0001';
-    end if;
-    update public.customers set store_credit = store_credit - v_store_credit where id = v_customer.id;
-  end if;
-
-  update public.sales set
-    subtotal = v_subtotal, discount_total = v_discount, tax_total = v_tax_total, total = v_total,
-    cost_total = v_cost_total, profit_total = (v_subtotal - v_discount) - v_cost_total,
-    cash_received = v_received, change_given = v_change, cash_rounding = v_rounding,
-    received_breakdown = coalesce(p_payload->'received_breakdown', '[]'::jsonb),
-    change_breakdown = coalesce(p_payload->'change_breakdown', '[]'::jsonb),
-    is_credit = v_credit > 0,
-    due_date = case when v_credit > 0 then current_date + v_customer.credit_days end,
-    balance_due = v_credit
-  where id = v_sale.id;
-
-  if v_sale.quote_id is not null then
-    update public.quotes set status = 'converted', converted_sale_id = v_sale.id where id = v_sale.quote_id;
-  end if;
-
-  select coalesce(jsonb_agg(jsonb_build_object('value', d.value, 'qty', cdd.quantity, 'threshold', d.low_threshold)
-                  order by d.value), '[]'::jsonb)
-  into v_low
-  from public.cash_drawer_denominations cdd
-  join public.currency_denominations d on d.value = cdd.denomination
-  where cdd.session_id = v_session.id and d.active and d.low_threshold > 0 and cdd.quantity < d.low_threshold;
-
-  return public.sale_document(v_sale.id) || jsonb_build_object('low_coins', v_low, 'duplicate', false);
+  perform public.write_audit('sales.import', 'sales', null,
+    jsonb_build_object('imported', v_imported, 'skipped', v_skipped, 'deduct_stock', p_deduct_stock));
+  return jsonb_build_object('imported', v_imported, 'skipped', v_skipped);
 end $$;
 
+-- =====================================================================
+-- Row Level Security
+-- =====================================================================
+do $$
+declare t text;
+begin
+  foreach t in array array[
+    'branches', 'cash_registers', 'profiles', 'role_permissions', 'currency_denominations', 'cash_sessions',
+    'cash_drawer_denominations', 'cash_movements', 'brands', 'categories', 'subcategories', 'units', 'suppliers',
+    'products', 'product_presentations', 'product_aliases', 'product_relations', 'product_kits', 'product_kit_items',
+    'customers', 'quotes', 'quote_items', 'sales', 'sale_items', 'sale_payments', 'sale_returns', 'sale_return_items',
+    'customer_credit_payments', 'purchases', 'purchase_items', 'kardex_movements', 'inventory_counts',
+    'inventory_count_items', 'audit_logs', 'supplier_product_codes'
+  ] loop
+    execute format('alter table public.%I enable row level security', t);
+  end loop;
+end $$;
 
--- Equivalencias de productos por proveedor (importación de facturas de compra en CSV/Excel)
--- Permite que el código o nombre que usa cada proveedor quede ligado a un producto del sistema.
--- Ejecutar manualmente en el SQL Editor de Supabase.
+-- Lectura general para usuarios activos
+do $$
+declare t text;
+begin
+  foreach t in array array['role_permissions', 'currency_denominations', 'brands', 'categories', 'subcategories', 'units',
+                           'suppliers', 'product_presentations', 'product_aliases', 'product_relations', 'product_kits',
+                           'product_kit_items', 'profiles', 'branches', 'supplier_product_codes'] loop
+    execute format('drop policy if exists %I on public.%I', t || '_read', t);
+    execute format('create policy %I on public.%I for select to authenticated using (public.current_app_role() is not null)', t || '_read', t);
+  end loop;
+end $$;
 
-create table if not exists public.supplier_product_codes (
-  id uuid primary key default gen_random_uuid(),
-  supplier_id uuid not null references public.suppliers(id) on delete cascade,
-  product_id uuid not null references public.products(id) on delete cascade,
-  match_key text not null,
-  supplier_code text,
-  supplier_description text,
-  unit_name text,
-  factor numeric(14,4) not null default 1 check (factor > 0),
-  last_cost numeric(14,4),
-  created_at timestamptz not null default now(),
-  updated_at timestamptz not null default now(),
-  unique (supplier_id, match_key)
-);
+-- Lectura por sucursal
+do $$
+declare t text;
+begin
+  foreach t in array array['cash_registers', 'cash_sessions', 'cash_drawer_denominations', 'cash_movements', 'products',
+                           'customers', 'quotes', 'sales', 'sale_returns', 'customer_credit_payments', 'kardex_movements',
+                           'inventory_counts'] loop
+    execute format('drop policy if exists %I on public.%I', t || '_read', t);
+    execute format('create policy %I on public.%I for select to authenticated using (branch_id = public.current_branch_id())', t || '_read', t);
+  end loop;
+end $$;
 
-create index if not exists supplier_product_codes_product_idx on public.supplier_product_codes(product_id);
+-- Tablas hijas: visibles si la cabecera es visible
+drop policy if exists sale_items_read on public.sale_items;
+create policy sale_items_read on public.sale_items for select to authenticated
+  using (exists (select 1 from public.sales s where s.id = sale_id and s.branch_id = public.current_branch_id()));
+drop policy if exists sale_payments_read on public.sale_payments;
+create policy sale_payments_read on public.sale_payments for select to authenticated
+  using (exists (select 1 from public.sales s where s.id = sale_id and s.branch_id = public.current_branch_id()));
+drop policy if exists sale_return_items_read on public.sale_return_items;
+create policy sale_return_items_read on public.sale_return_items for select to authenticated
+  using (exists (select 1 from public.sale_returns r where r.id = return_id and r.branch_id = public.current_branch_id()));
+drop policy if exists quote_items_read on public.quote_items;
+create policy quote_items_read on public.quote_items for select to authenticated
+  using (exists (select 1 from public.quotes q where q.id = quote_id and q.branch_id = public.current_branch_id()));
+drop policy if exists inventory_count_items_read on public.inventory_count_items;
+create policy inventory_count_items_read on public.inventory_count_items for select to authenticated
+  using (exists (select 1 from public.inventory_counts c where c.id = count_id and c.branch_id = public.current_branch_id()));
 
-alter table public.supplier_product_codes enable row level security;
+drop policy if exists purchases_read on public.purchases;
+create policy purchases_read on public.purchases for select to authenticated
+  using (branch_id = public.current_branch_id() and (public.has_permission('purchases.manage') or public.has_permission('reports.view')));
+drop policy if exists purchase_items_read on public.purchase_items;
+create policy purchase_items_read on public.purchase_items for select to authenticated
+  using (exists (select 1 from public.purchases p where p.id = purchase_id and p.branch_id = public.current_branch_id()
+                 and (public.has_permission('purchases.manage') or public.has_permission('reports.view'))));
 
-drop policy if exists supplier_product_codes_read on public.supplier_product_codes;
-create policy supplier_product_codes_read on public.supplier_product_codes for select to authenticated
-  using (public.current_app_role() is not null);
+drop policy if exists audit_logs_read on public.audit_logs;
+create policy audit_logs_read on public.audit_logs for select to authenticated
+  using (public.has_permission('audit.view'));
+
+-- Escritura: configuración
+drop policy if exists branches_write on public.branches;
+create policy branches_write on public.branches for update to authenticated
+  using (public.has_permission('settings.manage')) with check (public.has_permission('settings.manage'));
+drop policy if exists cash_registers_write on public.cash_registers;
+create policy cash_registers_write on public.cash_registers for all to authenticated
+  using (public.has_permission('settings.manage') and branch_id = public.current_branch_id())
+  with check (public.has_permission('settings.manage') and branch_id = public.current_branch_id());
+drop policy if exists currency_denominations_write on public.currency_denominations;
+create policy currency_denominations_write on public.currency_denominations for all to authenticated
+  using (public.has_permission('settings.manage')) with check (public.has_permission('settings.manage'));
+drop policy if exists profiles_write on public.profiles;
+create policy profiles_write on public.profiles for update to authenticated
+  using (public.has_permission('users.manage')) with check (public.has_permission('users.manage'));
+drop policy if exists role_permissions_write on public.role_permissions;
+create policy role_permissions_write on public.role_permissions for all to authenticated
+  using (public.has_permission('users.manage')) with check (public.has_permission('users.manage') and role <> 'admin');
+
+-- Escritura: catálogo
+do $$
+declare t text;
+begin
+  foreach t in array array['brands', 'categories', 'subcategories', 'units'] loop
+    execute format('drop policy if exists %I on public.%I', t || '_insert', t);
+    execute format('create policy %I on public.%I for insert to authenticated with check (public.has_permission(''catalog.edit'') or public.has_permission(''pos.create_product''))', t || '_insert', t);
+    execute format('drop policy if exists %I on public.%I', t || '_modify', t);
+    execute format('create policy %I on public.%I for update to authenticated using (public.has_permission(''catalog.edit'')) with check (public.has_permission(''catalog.edit''))', t || '_modify', t);
+    execute format('drop policy if exists %I on public.%I', t || '_delete', t);
+    execute format('create policy %I on public.%I for delete to authenticated using (public.has_permission(''catalog.edit''))', t || '_delete', t);
+  end loop;
+  foreach t in array array['product_presentations', 'product_aliases', 'product_relations', 'product_kits', 'product_kit_items'] loop
+    execute format('drop policy if exists %I on public.%I', t || '_insert', t);
+    execute format('create policy %I on public.%I for insert to authenticated with check (public.has_permission(''catalog.edit'') or public.has_permission(''pos.create_product''))', t || '_insert', t);
+    execute format('drop policy if exists %I on public.%I', t || '_modify', t);
+    execute format('create policy %I on public.%I for update to authenticated using (public.has_permission(''catalog.edit'')) with check (public.has_permission(''catalog.edit''))', t || '_modify', t);
+    execute format('drop policy if exists %I on public.%I', t || '_delete', t);
+    execute format('create policy %I on public.%I for delete to authenticated using (public.has_permission(''catalog.edit''))', t || '_delete', t);
+  end loop;
+end $$;
+
+drop policy if exists suppliers_write on public.suppliers;
+create policy suppliers_write on public.suppliers for all to authenticated
+  using (public.has_permission('purchases.manage') or public.has_permission('catalog.edit'))
+  with check (public.has_permission('purchases.manage') or public.has_permission('catalog.edit'));
 
 drop policy if exists supplier_product_codes_write on public.supplier_product_codes;
 create policy supplier_product_codes_write on public.supplier_product_codes for all to authenticated
@@ -2552,3 +2222,105 @@ create policy supplier_product_codes_write on public.supplier_product_codes for 
   with check (public.has_permission('purchases.manage') or public.has_permission('catalog.edit'));
 
 grant select, insert, update, delete on public.supplier_product_codes to authenticated;
+
+drop policy if exists products_insert on public.products;
+create policy products_insert on public.products for insert to authenticated
+  with check (branch_id = public.current_branch_id()
+              and (public.has_permission('catalog.edit') or public.has_permission('pos.create_product')));
+drop policy if exists products_update on public.products;
+create policy products_update on public.products for update to authenticated
+  using (branch_id = public.current_branch_id() and public.has_permission('catalog.edit'))
+  with check (branch_id = public.current_branch_id() and public.has_permission('catalog.edit'));
+
+-- Escritura: clientes, cotizaciones, conteos
+drop policy if exists customers_insert on public.customers;
+create policy customers_insert on public.customers for insert to authenticated
+  with check (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
+drop policy if exists customers_update on public.customers;
+create policy customers_update on public.customers for update to authenticated
+  using (branch_id = public.current_branch_id() and public.has_permission('customers.manage'))
+  with check (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
+
+drop policy if exists quotes_write on public.quotes;
+create policy quotes_write on public.quotes for all to authenticated
+  using (branch_id = public.current_branch_id() and public.has_permission('quotes.manage'))
+  with check (branch_id = public.current_branch_id() and public.has_permission('quotes.manage'));
+drop policy if exists quote_items_write on public.quote_items;
+create policy quote_items_write on public.quote_items for all to authenticated
+  using (public.has_permission('quotes.manage') and exists (select 1 from public.quotes q where q.id = quote_id and q.branch_id = public.current_branch_id()))
+  with check (public.has_permission('quotes.manage') and exists (select 1 from public.quotes q where q.id = quote_id and q.branch_id = public.current_branch_id()));
+
+drop policy if exists inventory_counts_write on public.inventory_counts;
+create policy inventory_counts_write on public.inventory_counts for all to authenticated
+  using (branch_id = public.current_branch_id() and public.has_permission('inventory.count'))
+  with check (branch_id = public.current_branch_id() and public.has_permission('inventory.count') and status <> 'applied');
+drop policy if exists inventory_count_items_write on public.inventory_count_items;
+create policy inventory_count_items_write on public.inventory_count_items for all to authenticated
+  using (public.has_permission('inventory.count') and exists (select 1 from public.inventory_counts c where c.id = count_id and c.status = 'open' and c.branch_id = public.current_branch_id()))
+  with check (public.has_permission('inventory.count') and exists (select 1 from public.inventory_counts c where c.id = count_id and c.status = 'open' and c.branch_id = public.current_branch_id()));
+
+drop policy if exists customers_delete on public.customers;
+create policy customers_delete on public.customers for delete to authenticated
+  using (branch_id = public.current_branch_id() and public.has_permission('customers.manage'));
+
+-- Funciones internas: no invocables directamente desde el cliente.
+revoke execute on function public.apply_drawer_breakdown(public.cash_sessions, jsonb, int) from public, anon, authenticated;
+revoke execute on function public.move_stock(uuid, numeric, public.kardex_type, text, uuid, text, boolean) from public, anon, authenticated;
+revoke execute on function public.move_sold_product(public.products, numeric, public.kardex_type, uuid, boolean) from public, anon, authenticated;
+revoke execute on function public.write_audit(text, text, text, jsonb, uuid) from public, anon, authenticated;
+revoke execute on function public.build_session_summary(uuid, boolean) from public, anon, authenticated;
+revoke execute on function public.rpc_write_begin() from public, anon, authenticated;
+revoke execute on function public.handle_new_user() from public, anon, authenticated;
+
+-- =====================================================================
+-- Datos base
+-- =====================================================================
+insert into public.branches (name, legal_name, address, phone, tax_id)
+select 'Ferretería El Cabo', 'Ferretería El Cabo', null, null, null
+where not exists (select 1 from public.branches);
+
+insert into public.cash_registers (branch_id, name, code, drawer_pin)
+select b.id, 'Caja 1', 'CAJA-01', 2 from public.branches b
+where not exists (select 1 from public.cash_registers)
+order by b.created_at limit 1;
+
+-- Córdoba nicaragüense (NIO). Ajuste low_threshold según la operación real.
+insert into public.currency_denominations (value, kind, label, low_threshold, active) values
+  (1000, 'bill', 'C$ 1000', 0, true),
+  (500,  'bill', 'C$ 500',  0, true),
+  (200,  'bill', 'C$ 200',  0, true),
+  (100,  'bill', 'C$ 100',  0, true),
+  (50,   'bill', 'C$ 50',   0, true),
+  (20,   'bill', 'C$ 20',   5, true),
+  (10,   'coin', 'C$ 10',   10, true),
+  (5,    'coin', 'C$ 5',    10, true),
+  (1,    'coin', 'C$ 1',    15, true),
+  (0.50, 'coin', 'C$ 0.50', 10, true),
+  (0.25, 'coin', 'C$ 0.25', 0, false),
+  (0.10, 'coin', 'C$ 0.10', 0, false)
+on conflict (value) do nothing;
+
+insert into public.units (name, abbreviation, allows_decimal) values
+  ('Unidad', 'und', false), ('Libra', 'lb', true), ('Kilogramo', 'kg', true), ('Metro', 'm', true),
+  ('Pie', 'pie', true), ('Galón', 'gal', true), ('Litro', 'L', true), ('Caja', 'caja', false),
+  ('Saco', 'saco', false), ('Rollo', 'rollo', false), ('Par', 'par', false), ('Juego', 'jgo', false)
+on conflict do nothing;
+
+insert into public.role_permissions (role, permission) values
+  ('cashier', 'pos.sell'), ('cashier', 'cash.session'), ('cashier', 'cash.movements'), ('cashier', 'sales.return'),
+  ('cashier', 'sales.reprint'), ('cashier', 'customers.manage'), ('cashier', 'quotes.manage'),
+  ('warehouse', 'catalog.edit'), ('warehouse', 'inventory.adjust'), ('warehouse', 'inventory.count'),
+  ('warehouse', 'purchases.manage'), ('warehouse', 'sales.reprint'),
+  ('seller', 'pos.sell'), ('seller', 'quotes.manage'), ('seller', 'customers.manage'), ('seller', 'sales.reprint'),
+  -- El administrador tiene todos los permisos; estas filas documentan el catálogo completo.
+  ('admin', 'pos.sell'), ('admin', 'pos.edit_price'), ('admin', 'pos.discount_over_cap'), ('admin', 'pos.create_product'),
+  ('admin', 'cash.session'), ('admin', 'cash.movements'), ('admin', 'cash.open_drawer_manual'),
+  ('admin', 'sales.return'), ('admin', 'sales.void'), ('admin', 'sales.reprint'),
+  ('admin', 'catalog.edit'), ('admin', 'catalog.edit_cost'), ('admin', 'inventory.adjust'), ('admin', 'inventory.count'),
+  ('admin', 'purchases.manage'), ('admin', 'customers.manage'), ('admin', 'customers.credit'), ('admin', 'quotes.manage'),
+  ('admin', 'reports.view'), ('admin', 'audit.view'), ('admin', 'users.manage'), ('admin', 'settings.manage')
+on conflict do nothing;
+
+-- Permisos de ejecución de las RPC (Supabase ya los concede a authenticated por defecto;
+-- se declaran explícitos para la importación de ventas).
+grant execute on function public.import_historical_sales(jsonb, boolean) to authenticated;

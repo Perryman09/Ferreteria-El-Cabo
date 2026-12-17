@@ -165,6 +165,8 @@ export function amountToBreakdown(amount: number, denominations: CurrencyDenomin
 
 export function isLocalEvaluationEnabled(): boolean {
   if (typeof localStorage === 'undefined') return false;
+  // En producción con Supabase configurado nunca se entra al modo local (aunque haya quedado marcado antes).
+  if (isSupabaseConfigured && !import.meta.env.DEV) return false;
   return localStorage.getItem(LOCAL_MODE_FLAG) === 'true';
 }
 
@@ -1556,6 +1558,152 @@ function buildLocalSaleDoc(state: LocalStoreState, saleId: string): SaleDocument
     register: structuredClone(register),
     branch: structuredClone(state.branch),
   };
+}
+
+export type ImportSaleInput = {
+  ref: string;
+  date: string; // ISO
+  customer_id: string | null;
+  method: PaymentMethod;
+  payment_reference?: string | null;
+  items: { product_id: string; quantity: number; unit_price: number; discount: number }[];
+};
+
+/** Importa ventas históricas (no toca la caja real; el stock solo se descuenta si se pide). */
+export async function importHistoricalSales(
+  sales: ImportSaleInput[],
+  opts: { deductStock: boolean },
+): Promise<{ imported: number; skipped: number }> {
+  if (sales.length === 0) return { imported: 0, skipped: 0 };
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    const profile = assertLocalPerm(copy, 'settings.manage');
+    const reg = copy.registers[0];
+    if (!reg) throw new Error('No hay caja registradora configurada');
+    let session = copy.sessions.find((s) => s.status === 'closed' && s.closing_notes === 'IMPORTACION_VENTAS');
+    if (!session) {
+      const nowIso = new Date().toISOString();
+      session = {
+        id: uid(),
+        branch_id: copy.branch.id,
+        register_id: reg.id,
+        opened_by: profile.id,
+        opened_at: nowIso,
+        opening_amount: 0,
+        opening_breakdown: [] as unknown as Json,
+        status: 'closed',
+        closed_by: profile.id,
+        closed_at: nowIso,
+        expected_cash: 0,
+        counted_cash: 0,
+        difference: 0,
+        closing_breakdown: [] as unknown as Json,
+        closing_notes: 'IMPORTACION_VENTAS',
+        summary: null,
+      };
+      copy.sessions.push(session);
+    }
+    let imported = 0;
+    let skipped = 0;
+    for (const s of sales) {
+      const note = `Importada: ${s.ref}`;
+      if (copy.sales.some((x) => x.notes === note)) {
+        skipped += 1;
+        continue;
+      }
+      const saleId = uid();
+      const folio = ++copy.counters.folio;
+      const ts = s.date;
+      let sub = 0;
+      let discTot = 0;
+      let cost = 0;
+      for (const it of s.items) {
+        const prod = copy.catalog.products.find((p) => p.id === it.product_id);
+        if (!prod) throw new Error(`Producto no encontrado en la factura ${s.ref}`);
+        if (!(it.quantity > 0)) throw new Error(`Cantidad inválida en la factura ${s.ref}`);
+        const gross = round2(it.quantity * it.unit_price);
+        const disc = round2(Math.min(it.discount || 0, gross));
+        const lineCost = round2(it.quantity * localProductCost(copy, prod));
+        copy.saleItems.push({
+          id: copy.counters.seq++,
+          sale_id: saleId,
+          product_id: prod.id,
+          presentation_id: null,
+          description: prod.name,
+          specs: prod.specs,
+          quantity: it.quantity,
+          factor: 1,
+          base_quantity: it.quantity,
+          unit_price: it.unit_price,
+          discount: disc,
+          tax_rate: 0,
+          tax_amount: 0,
+          subtotal: gross,
+          total: round2(gross - disc),
+          unit_cost: localProductCost(copy, prod),
+          cost_total: lineCost,
+          returned_quantity: 0,
+        });
+        sub = round2(sub + gross);
+        discTot = round2(discTot + disc);
+        cost = round2(cost + lineCost);
+        if (opts.deductStock && !prod.is_kit) {
+          localMoveStock(copy, prod.id, -it.quantity, 'sale', 'sale', saleId, `Venta importada ${s.ref}`, false);
+        }
+      }
+      const total = round2(sub - discTot);
+      copy.sales.push({
+        id: saleId,
+        folio,
+        client_uuid: uid(),
+        branch_id: copy.branch.id,
+        register_id: reg.id,
+        session_id: session.id,
+        customer_id: s.customer_id,
+        user_id: profile.id,
+        status: 'completed',
+        subtotal: sub,
+        discount_total: discTot,
+        tax_total: 0,
+        total,
+        cost_total: cost,
+        profit_total: round2(total - cost),
+        cash_received: 0,
+        change_given: 0,
+        cash_rounding: 0,
+        received_breakdown: [] as unknown as Json,
+        change_breakdown: [] as unknown as Json,
+        is_credit: false,
+        due_date: null,
+        balance_due: 0,
+        quote_id: null,
+        notes: note,
+        offline: false,
+        created_at: ts,
+      });
+      copy.salePayments.push({
+        id: copy.counters.seq++,
+        sale_id: saleId,
+        method: s.method,
+        amount: total,
+        reference: s.payment_reference ?? null,
+        created_at: ts,
+      });
+      imported += 1;
+    }
+    copy.sales.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    pushLocalAudit(copy, 'sales.import', 'sales', null, { imported, skipped, deduct_stock: opts.deductStock });
+    await saveLocalState(copy);
+    return { imported, skipped };
+  }
+  const { data, error } = await supabase.rpc('import_historical_sales', {
+    p_payload: sales as unknown as Json,
+    p_deduct_stock: opts.deductStock,
+  });
+  if (error) throw error;
+  const res = data as unknown as { imported: number; skipped: number };
+  return { imported: res.imported ?? 0, skipped: res.skipped ?? 0 };
 }
 
 export async function processPosSale(
