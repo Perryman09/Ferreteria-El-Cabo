@@ -3,7 +3,7 @@ import { formatMoney, formatQty } from '@/lib/money';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { InfoCell, LargeModal } from './ui/LargeModal';
-import { ReceiptPaper, downloadSaleInvoicePdf, openSaleInvoiceDigital } from './ReceiptModal';
+import { ReceiptPaper, WhatsAppInvoiceButton, downloadSaleInvoicePdf, openSaleInvoiceDigital } from './ReceiptModal';
 
 const METHOD_LABEL: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
@@ -63,6 +63,7 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
           >
             <FileText size={16} /> Factura digital
           </button>
+          <WhatsAppInvoiceButton doc={doc} />
           {onReprint && (
             <button type="button" className="btn" onClick={() => onReprint(doc)}>
               <Printer size={16} /> Copia 80 mm

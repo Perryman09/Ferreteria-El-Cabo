@@ -1,7 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { FileDown, FileText, Printer, X } from 'lucide-react';
-import { exportToPdf, type PdfExportParams } from '@/lib/exportUtils';
+import { FileDown, FileText, MessageCircle, Printer, X } from 'lucide-react';
+import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
 import { formatMoney, formatNumber, formatQty, round2 } from '@/lib/money';
 import { triggerThermalPrint } from '@/services/hardwareService';
 import type { PaymentMethod } from '@/types/database';
@@ -111,6 +111,90 @@ export function buildSaleInvoicePdfParams(doc: SaleDocument): PdfExportParams<In
 /** Descarga la factura de venta en PDF (`factura_<numero>.pdf`) con la estructura de cotizaciones. */
 export function downloadSaleInvoicePdf(doc: SaleDocument): void {
   exportToPdf(buildSaleInvoicePdfParams(doc));
+}
+
+/**
+ * Envía la factura en PDF por WhatsApp, igual que las cotizaciones: si el equipo permite compartir
+ * archivos (menú Compartir del sistema) se adjunta directamente; si no, se descarga el PDF y se abre
+ * el chat del cliente para adjuntarlo. Devuelve un mensaje para mostrar al usuario (o null).
+ */
+export async function shareSaleInvoiceWhatsApp(
+  doc: SaleDocument,
+): Promise<{ text: string; tone: 'ok' | 'danger' } | null> {
+  const d = saleInvoiceData(doc);
+  const digits = (doc.customer?.phone ?? '').replace(/\D/g, '');
+  const phone = digits.length === 8 ? `505${digits}` : digits;
+  const message = [
+    `*${doc.branch.name.toUpperCase()}*`,
+    `Factura de Venta #${d.folioStr}`,
+    `Cliente: ${d.customerName}`,
+    `Fecha: ${d.dateStr}`,
+    `*TOTAL: ${formatMoney(doc.sale.total)}*`,
+  ].join('\n');
+
+  const file = exportToPdfFile(buildSaleInvoicePdfParams(doc));
+
+  if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+    try {
+      await navigator.share({ files: [file], title: `Factura #${d.folioStr}`, text: message });
+      return null;
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return null;
+      return { text: 'No se pudo compartir el PDF. Intente con el botón «Descargar PDF».', tone: 'danger' };
+    }
+  }
+
+  // Respaldo: descargar el PDF y abrir el chat de WhatsApp para adjuntarlo
+  const blobUrl = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+
+  const encoded = encodeURIComponent(`${message}\n\nLe adjunto la factura en PDF.`);
+  const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return { text: `Se descargó ${file.name}. Adjúntelo en el chat de WhatsApp que se abrió.`, tone: 'ok' };
+}
+
+/** Botón «Enviar por WhatsApp» compartido por el comprobante del POS y el detalle de venta. */
+export function WhatsAppInvoiceButton({ doc }: { doc: SaleDocument }) {
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{ text: string; tone: 'ok' | 'danger' } | null>(null);
+  return (
+    <>
+      <button
+        type="button"
+        className="btn font-semibold"
+        disabled={busy}
+        style={{ backgroundColor: '#e7f8ee', borderColor: '#86d9a8', color: '#14783f' }}
+        title="Enviar la factura en PDF por WhatsApp"
+        onClick={async () => {
+          setBusy(true);
+          try {
+            setFeedback(await shareSaleInvoiceWhatsApp(doc));
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        <MessageCircle size={16} />
+        WhatsApp
+      </button>
+      {feedback && (
+        <span
+          role="status"
+          className="basis-full text-right text-xs font-semibold"
+          style={{ color: feedback.tone === 'ok' ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+        >
+          {feedback.text}
+        </span>
+      )}
+    </>
+  );
 }
 
 /**
@@ -433,7 +517,7 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
           </div>
 
           <div
-            className="flex items-center justify-end gap-2 border-t px-4 py-3"
+            className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3"
             style={{ borderColor: 'var(--divider)' }}
           >
             <button type="button" className="btn" onClick={onClose}>
@@ -453,6 +537,7 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
               <FileText size={16} />
               Factura digital
             </button>
+            <WhatsAppInvoiceButton doc={doc} />
             <button type="button" className="btn btn-primary" onClick={triggerThermalPrint}>
               <Printer size={16} />
               Imprimir en 3nStar 80 mm
