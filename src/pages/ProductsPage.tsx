@@ -60,9 +60,11 @@ function isRecent(p: ProductRow): boolean {
   return Date.now() - new Date(p.created_at).getTime() < 7 * 24 * 60 * 60 * 1000;
 }
 
-function marginPctOf(p: ProductRow): number {
-  // Margen de ganancia sobre el precio de compra con IVA (misma fórmula que la ficha de detalle)
-  return productMarginSnapshot(p).marginPct;
+function marginPctOf(p: ProductRow): number | null {
+  // Margen de ganancia sobre el precio de compra con IVA (misma fórmula que la ficha de detalle).
+  // Sin costo registrado (0) no hay margen que mostrar.
+  const snap = productMarginSnapshot(p);
+  return snap.hasCost ? snap.marginPct : null;
 }
 
 function sortValue(item: CatalogItem, key: SortKey): string | number {
@@ -83,7 +85,7 @@ function sortValue(item: CatalogItem, key: SortKey): string | number {
     case 'costTax':
       return purchaseCostWithTax(p);
     case 'margin':
-      return marginPctOf(p);
+      return marginPctOf(p) ?? Number.NEGATIVE_INFINITY;
     case 'stock':
       return p.stock;
   }
@@ -357,7 +359,7 @@ export function ProductsPage() {
         ]
       : []),
     { header: 'Precio de venta (C$)', value: (r) => r.product.price },
-    ...(canViewCost ? [{ header: 'Margen %', value: (r: CatalogItem) => marginPctOf(r.product) }] : []),
+    ...(canViewCost ? [{ header: 'Margen %', value: (r: CatalogItem) => marginPctOf(r.product) ?? 'Sin costo' }] : []),
   ];
 
   /** Mismas columnas que la plantilla de «Importar productos» (se puede volver a importar). */
@@ -1016,10 +1018,18 @@ export function ProductsPage() {
                       <td className="align-top font-semibold">{item.unitAbbr ?? '—'}</td>
                       {canViewCost && (
                         <td className="text-right align-top tabular-nums">
-                          <div className="text-base font-semibold">{formatMoney(purchaseCostWithTax(p))}</div>
-                          <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                            Sin IVA: {formatMoney(p.cost)}
-                          </div>
+                          {p.cost > 0 ? (
+                            <>
+                              <div className="text-base font-semibold">{formatMoney(purchaseCostWithTax(p))}</div>
+                              <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+                                Sin IVA: {formatMoney(p.cost)}
+                              </div>
+                            </>
+                          ) : (
+                            <div className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                              Sin costo
+                            </div>
+                          )}
                         </td>
                       )}
                       <td className="text-right align-top text-base font-bold tabular-nums">
@@ -1035,6 +1045,17 @@ export function ProductsPage() {
                         <td className="text-right align-top tabular-nums">
                           {(() => {
                             const m = marginPctOf(p);
+                            if (m === null) {
+                              return (
+                                <span
+                                  className="inline-flex rounded-full border px-2 py-0.5 text-sm font-bold"
+                                  style={{ backgroundColor: 'var(--surface-muted)', borderColor: 'var(--border)', color: 'var(--ink-muted)' }}
+                                  title="Producto sin precio de compra registrado"
+                                >
+                                  Sin costo
+                                </span>
+                              );
+                            }
                             return (
                               <span
                                 className="inline-flex rounded-full border px-2 py-0.5 text-sm font-bold"

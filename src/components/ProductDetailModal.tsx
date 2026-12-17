@@ -24,6 +24,8 @@ export function productMarginSnapshot(p: Pick<ProductRow, 'cost' | 'price' | 'is
   const snap = computeMarginFromPrice(purchaseCostWithTax(p), p.price, p.is_taxable, p.tax_rate);
   return {
     ...snap,
+    /** false = costo desconocido (0): el margen no se muestra («Sin costo»). */
+    hasCost: (Number(p.cost) || 0) > 0,
     marginPct: Number.isFinite(snap.marginPct) ? snap.marginPct : 0,
     netProfit: Number.isFinite(snap.netProfit) ? snap.netProfit : 0,
   };
@@ -325,7 +327,11 @@ export function ProductDetailModal({
                   {pr.label}
                 </div>
                 <div className="mt-1 text-3xl font-bold tabular-nums">{formatMoney(pr.snap.finalPrice)}</div>
-                {canViewCost && pr.exTax > 0 ? (
+                {canViewCost && pr.exTax > 0 && !snap1.hasCost ? (
+                  <div className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                    Margen — · Sin costo registrado
+                  </div>
+                ) : canViewCost && pr.exTax > 0 ? (
                   <div className="mt-1 flex flex-wrap items-center gap-2 text-sm font-semibold tabular-nums">
                     <span
                       className="inline-flex rounded-full border px-2 py-0.5 font-bold"
@@ -353,7 +359,7 @@ export function ProductDetailModal({
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {canViewCost && (
               <DataCell label="Precio de Compra (con IVA)">
-                <span className="font-bold tabular-nums">{formatMoney(purchaseCostWithTax(p))}</span>
+                <span className="font-bold tabular-nums">{snap1.hasCost ? formatMoney(purchaseCostWithTax(p)) : 'Sin costo'}</span>
                 <div className="text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
                   Sin IVA: {formatMoney(p.cost)}
                 </div>

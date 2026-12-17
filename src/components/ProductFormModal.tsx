@@ -133,7 +133,8 @@ export function ProductFormModal({
       setPrice2(editProduct.price2 ?? 0);
       setPrice3(editProduct.price3 ?? 0);
       const snap = computeMarginFromPrice(withPurchaseTax(editProduct.cost), editProduct.price, editProduct.is_taxable, editProduct.tax_rate);
-      setMarginInput(String(snap.marginPct));
+      // Sin costo registrado no hay margen real (evita mostrar 100 %)
+      setMarginInput(editProduct.cost > 0 ? String(snap.marginPct) : '');
       setIsTaxable(editProduct.is_taxable);
       setTaxRate(editProduct.tax_rate);
       setMinMarginPct(editProduct.min_margin_pct);
@@ -280,13 +281,13 @@ export function ProductFormModal({
   const handleCostChange = (nextCost: number) => {
     setCost(nextCost);
     const snap = computeMarginFromPrice(withPurchaseTax(nextCost), price, isTaxable, taxRate);
-    setMarginInput(String(snap.marginPct));
+    setMarginInput(nextCost > 0 ? String(snap.marginPct) : '');
   };
 
   const handlePriceChange = (nextPrice: number) => {
     setPrice(nextPrice);
     const snap = computeMarginFromPrice(withPurchaseTax(effectiveCost), nextPrice, isTaxable, taxRate);
-    setMarginInput(String(snap.marginPct));
+    setMarginInput(effectiveCost > 0 ? String(snap.marginPct) : '');
   };
 
   const handleMarginChange = (raw: string) => {
@@ -747,20 +748,33 @@ export function ProductFormModal({
                   type="number"
                   step="0.01"
                   className="field-input font-bold"
-                  style={{
-                    color: marginSnap.marginPct >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)',
-                    backgroundColor: marginSnap.marginPct >= 0 ? 'var(--ok-bg)' : 'var(--danger-bg)',
-                    borderColor: marginSnap.marginPct >= 0 ? 'var(--ok-border)' : 'var(--danger-border)',
-                  }}
+                  placeholder={effectiveCost > 0 ? undefined : 'Sin costo'}
+                  disabled={effectiveCost <= 0}
+                  title={effectiveCost > 0 ? undefined : 'Ingrese el precio de compra para calcular el margen'}
+                  style={
+                    effectiveCost > 0
+                      ? {
+                          color: marginSnap.marginPct >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)',
+                          backgroundColor: marginSnap.marginPct >= 0 ? 'var(--ok-bg)' : 'var(--danger-bg)',
+                          borderColor: marginSnap.marginPct >= 0 ? 'var(--ok-border)' : 'var(--danger-border)',
+                        }
+                      : undefined
+                  }
                   value={marginInput}
                   onChange={(e) => handleMarginChange(e.target.value)}
                 />
-                <p
-                  className="mt-1 text-xs font-semibold"
-                  style={{ color: marginSnap.netProfit >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
-                >
-                  Ganancia: {formatMoney(marginSnap.netProfit)}
-                </p>
+                {effectiveCost > 0 ? (
+                  <p
+                    className="mt-1 text-xs font-semibold"
+                    style={{ color: marginSnap.netProfit >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+                  >
+                    Ganancia: {formatMoney(marginSnap.netProfit)}
+                  </p>
+                ) : (
+                  <p className="mt-1 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                    Sin costo registrado: el margen no se calcula.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-sm font-semibold">Precio de Venta (C$) *</label>

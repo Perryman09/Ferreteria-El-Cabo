@@ -211,7 +211,7 @@ export function DetailDrawer({
                             </div>
                             <div className="mt-0.5 text-lg font-bold">{formatMoney(snap.finalPrice)}</div>
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                              Costo: {formatMoney(p.cost)} · Margen: {snap.marginPct}%
+                              {p.cost > 0 ? <>Costo: {formatMoney(p.cost)} · Margen: {snap.marginPct}%</> : 'Sin costo registrado'}
                             </div>
                           </div>
                         </div>

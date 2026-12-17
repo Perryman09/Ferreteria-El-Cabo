@@ -258,7 +258,9 @@ export function ProductImportModal({
             category_id: categoryId,
             subcategory_id: null,
             base_unit_id: unit.id,
-            cost: numbers.costo,
+            // Sistema anterior: si no se conocía la compra se registraba igual al precio de venta.
+            // Ese costo no es real (sumado el IVA daría margen negativo): se guarda en 0.
+            cost: Math.round(numbers.costo * 100) === Math.round(price1 * 100) ? 0 : numbers.costo,
             price: price1,
             is_taxable: true,
             tax_rate: defaultTaxRate,
@@ -329,6 +331,7 @@ export function ProductImportModal({
               <li>Se lee únicamente la <strong>primera hoja</strong> del archivo. Máximo {MAX_ROWS} filas por importación.</li>
               <li>Las columnas marcadas como <strong>Obligatoria</strong> deben existir y tener dato en cada fila.</li>
               <li>Los precios de venta son <strong>finales</strong>; use punto o coma para decimales.</li>
+              <li>Si el <strong>costo es igual al precio de venta</strong> (costo desconocido en el sistema anterior), el producto se guarda con costo 0 para no generar margen negativo.</li>
               <li>Las Categorías y Marcas que no existan se crean automáticamente; las Unidades deben estar registradas previamente.</li>
               <li>Las filas con error (código de barras o SKU repetido, datos inválidos) se omiten y se listan al finalizar; el resto se importa.</li>
             </ul>

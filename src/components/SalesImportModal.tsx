@@ -45,6 +45,20 @@ const FIELDS: Array<{ key: FieldKey; aliases: string[] }> = [
 
 const MAX_ROWS = 3000;
 
+/** Columnas de la plantilla (se muestran igual que en «Importar productos»). */
+const SALES_COLUMNS: Array<{ key: string; required: boolean; description: string; example: string }> = [
+  { key: 'factura', required: false, description: 'Número o referencia de la factura. Si falta, cada fila es una venta. No se duplica si se importa de nuevo.', example: 'F-1001' },
+  { key: 'fecha', required: false, description: 'aaaa-mm-dd o dd/mm/aaaa. Vacío = hoy.', example: '2026-12-01' },
+  { key: 'cliente', required: false, description: 'Nombre o RUC de un cliente registrado; si no existe, queda consumidor final.', example: 'Juan Pérez' },
+  { key: 'forma_pago', required: false, description: 'efectivo, tarjeta o transferencia. Vacío = efectivo.', example: 'efectivo' },
+  { key: 'sku', required: false, description: 'SKU del producto (prioridad 1 junto con código de barras).', example: 'TRU-16' },
+  { key: 'codigo_barras', required: false, description: 'Código de barras del producto.', example: '7501206612345' },
+  { key: 'producto', required: false, description: 'Nombre exacto del producto (si no hay SKU ni código de barras).', example: 'Martillo uña 16 oz' },
+  { key: 'cantidad', required: true, description: 'Cantidad vendida (acepta «10.00 Unidad»).', example: '2' },
+  { key: 'precio', required: false, description: 'Precio unitario final. Vacío = precio actual del producto.', example: '250' },
+  { key: 'descuento', required: false, description: 'Descuento en C$ de la línea.', example: '0' },
+];
+
 const METHOD_ALIASES: Array<{ method: PaymentMethod; words: string[] }> = [
   { method: 'cash', words: ['efectivo', 'cash', 'contado', 'cordobas', 'dolares'] },
   { method: 'card', words: ['tarjeta', 'card', 'pos', 'credito tarjeta', 'debito'] },
@@ -147,7 +161,7 @@ interface PreviewSale {
 
 export function SalesImportModal({ open, onClose, onImported }: SalesImportModalProps) {
   const { catalog, customers, notify, refreshCatalog } = useApp();
-  const [file, setFile] = useState<File | null>(null);
+  const [fileState, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [sales, setSales] = useState<PreviewSale[] | null>(null);
@@ -179,7 +193,8 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
     URL.revokeObjectURL(url);
   };
 
-  const readFile = async () => {
+  const readFile = async (picked?: File) => {
+    const file = picked ?? fileState;
     if (!file) return;
     setBusy(true);
     setError(null);
@@ -400,7 +415,7 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
                 </button>
               </>
             ) : (
-              <button type="button" className="btn btn-charge" onClick={readFile} disabled={!file || busy}>
+              <button type="button" className="btn btn-charge" onClick={() => void readFile()} disabled={!fileState || busy}>
                 <Upload size={16} /> {busy ? 'Leyendo…' : 'Leer archivo'}
               </button>
             )}
@@ -417,43 +432,70 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
 
         {!sales ? (
           <div className="space-y-4">
-            <div className="rounded-xl border border-dashed p-6 text-center" style={{ borderColor: 'var(--border-strong)' }}>
-              <input
-                type="file"
-                accept=".csv,.xlsx,.xls"
-                onChange={(e) => setFile(e.target.files?.[0] ?? null)}
-                className="text-sm font-semibold"
-              />
-              <p className="mt-2 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>CSV o Excel (.xlsx, .xls). Máximo {MAX_ROWS} filas.</p>
-            </div>
-            <div className="rounded-xl p-4 text-sm" style={{ backgroundColor: 'var(--surface-muted)' }}>
-              <p className="mb-2 font-bold">Estructura del archivo (una fila por producto vendido)</p>
-              <ul className="list-disc space-y-1 pl-5 font-medium">
-                <li>
-                  <b>factura</b>: número o referencia; las filas con la misma factura forman una venta (si falta, cada fila es una venta).
-                </li>
-                <li>
-                  <b>fecha</b>: aaaa-mm-dd o dd/mm/aaaa (si falta, se usa hoy).
-                </li>
-                <li>
-                  <b>cliente</b> (opcional): nombre o RUC de un cliente registrado; si no, queda consumidor final.
-                </li>
-                <li>
-                  <b>forma_pago</b> (opcional): efectivo, tarjeta o transferencia (por defecto efectivo).
-                </li>
-                <li>
-                  <b>sku</b>, <b>codigo_barras</b> o <b>producto</b>: identifican el producto (en ese orden de prioridad).
-                </li>
-                <li>
-                  <b>cantidad</b> (obligatoria), <b>precio</b> unitario (si falta, el precio actual del producto) y <b>descuento</b> en C$ por línea (opcional).
-                </li>
+            <div className="rounded-xl border p-4 text-sm font-medium" style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}>
+              <p className="text-base font-bold">Cómo preparar el archivo</p>
+              <ul className="mt-2 list-disc space-y-1 pl-5">
+                <li>Una <strong>fila por producto vendido</strong>; las filas con la misma <strong>factura</strong> forman una sola venta.</li>
+                <li>Se lee la <strong>primera hoja</strong>; los encabezados pueden estar en cualquiera de las primeras filas (sin importar mayúsculas ni tildes). Máximo {MAX_ROWS} filas.</li>
+                <li>Antes de guardar verá una vista previa con el resultado de cada venta.</li>
               </ul>
-              <p className="mt-3 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                Las ventas importadas son históricas: no afectan la caja de hoy. Una factura con la misma referencia no se duplica si se importa de nuevo.
-              </p>
-              <button type="button" className="btn mt-3 min-h-0 px-3 py-1.5 text-xs" onClick={downloadTemplate}>
-                <Download size={14} /> Descargar plantilla CSV
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--divider)' }}>
+              <table className="data-table">
+                <thead>
+                  <tr className="text-left">
+                    <th>Columna</th>
+                    <th>Tipo</th>
+                    <th>Descripción</th>
+                    <th>Ejemplo</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {SALES_COLUMNS.map((c) => (
+                    <tr key={c.key}>
+                      <td className="font-mono font-bold">{c.key}</td>
+                      <td>
+                        <span
+                          className="inline-flex rounded-full border px-2 py-0.5 text-xs font-bold"
+                          style={{
+                            backgroundColor: c.required ? 'var(--warn-bg)' : 'var(--surface-muted)',
+                            borderColor: c.required ? 'var(--warn-border)' : 'var(--border)',
+                            color: c.required ? 'var(--warn-ink)' : 'var(--ink)',
+                          }}
+                        >
+                          {c.required ? 'Obligatoria' : 'Opcional'}
+                        </span>
+                      </td>
+                      <td>{c.description}</td>
+                      <td className="font-mono text-xs">{c.example}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <button type="button" className="btn" onClick={downloadTemplate}>
+                <Download size={16} /> Descargar plantilla CSV
               </button>
+              <label className="btn cursor-pointer">
+                <FileSpreadsheet size={16} /> {fileState ? fileState.name : 'Seleccionar archivo Excel / CSV'}
+                <input
+                  type="file"
+                  accept=".xlsx,.xls,.csv"
+                  className="hidden"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const f = e.target.files?.[0] ?? null;
+                    e.target.value = '';
+                    setFile(f);
+                    setError(null);
+                    if (f) void readFile(f);
+                  }}
+                />
+              </label>
+              {busy && <span className="text-sm font-semibold">Leyendo archivo…</span>}
             </div>
           </div>
         ) : (
