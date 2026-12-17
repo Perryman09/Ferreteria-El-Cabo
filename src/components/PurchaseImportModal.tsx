@@ -837,8 +837,20 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
                               <input
                                 className="field-input w-48 py-1 text-sm tabular-nums"
                                 placeholder="Escanee o escriba"
+                                autoComplete="off"
+                                // Lectura aislada: el código del escáner queda solo en este campo y no abre
+                                // el modal global de código de barras (exista o no el producto).
+                                data-barcode-passthrough="true"
+                                data-scan-isolated="true"
                                 value={r.barcode}
                                 onChange={(e) => patch(r.rowNo, { barcode: e.target.value.trim() })}
+                                onKeyDown={(e) => {
+                                  // El Enter automático del escáner no avanza ni envía el formulario
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                  }
+                                }}
                               />
                             </label>
                             <label className="flex flex-wrap items-center gap-2 text-xs font-bold">
