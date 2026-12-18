@@ -1211,6 +1211,10 @@ export function ProductsPage() {
         startWithAdjust={detail?.adjust ?? false}
         onClose={() => setDetail(null)}
         onEdit={(item) => openEditForm(item.product)}
+        onEditPrice={(item) => {
+          setDetail(null);
+          setPriceEditing(item.product);
+        }}
         onSell={handleSellDirect}
         onAdjusted={async (message) => {
           await refreshCatalog();
