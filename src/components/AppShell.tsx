@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from 'motion/react';
 import { logoMain } from '@/assets/logos';
 import { InstallAppButton } from '@/components/InstallAppButton';
 import { ScannerTestModal } from '@/components/ScannerTestModal';
+import { ConfirmHost } from '@/components/ConfirmDialog';
 import { getLeaveGuard, setLeaveGuard } from '@/lib/leaveGuard';
 import {
   AlertTriangle,
@@ -881,6 +882,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <ScannerTestModal />
+      <ConfirmHost />
 
       <GlobalScannerModal
         scannedCode={scannedCode}

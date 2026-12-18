@@ -20,6 +20,7 @@ import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { useApp } from '@/context/AppContext';
+import { askConfirm } from '@/components/ConfirmDialog';
 import { breakdownTotal, mergeBreakdown, planChange } from '@/lib/coinChange';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp } from '@/components/ui/ExportMenu';
@@ -223,7 +224,13 @@ export function CustomersPage() {
       notify(`No se puede eliminar "${cust.name}" porque mantiene un saldo pendiente de ${formatMoney(cust.balance)}.`, 'warn');
       return;
     }
-    if (!window.confirm(`¿Eliminar cliente "${cust.name}"? Si registra ventas o cotizaciones previas, se desactivará para preservar el historial.`)) {
+    if (
+      !(await askConfirm({
+        title: 'Eliminar cliente',
+        message: `¿Eliminar a «${cust.name}»? Si tiene ventas o cotizaciones, se desactivará para conservar el historial.`,
+        confirmLabel: 'Eliminar cliente',
+      }))
+    ) {
       return;
     }
     try {

@@ -25,6 +25,7 @@ import { ProductFormModal } from '@/components/ProductFormModal';
 import { setLeaveGuard } from '@/lib/leaveGuard';
 import { PurchaseImportModal, type ImportedPurchaseLine } from '@/components/PurchaseImportModal';
 import { useApp } from '@/context/AppContext';
+import { askConfirm } from '@/components/ConfirmDialog';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
@@ -315,13 +316,29 @@ export function PurchasesPage() {
     setLines([]);
   };
 
-  const handleClearPurchase = () => {
-    if (lines.length > 0 && !window.confirm('¿Limpiar el formulario? Se quitarán todos los productos agregados.')) return;
+  const handleClearPurchase = async () => {
+    if (
+      lines.length > 0 &&
+      !(await askConfirm({
+        title: 'Limpiar formulario',
+        message: '¿Limpiar el formulario? Se quitarán todos los productos agregados.',
+        confirmLabel: 'Limpiar',
+      }))
+    )
+      return;
     resetPurchaseForm();
   };
 
-  const handleCancelPurchase = () => {
-    if (lines.length > 0 && !window.confirm('¿Cancelar esta compra? No se guardará nada.')) return;
+  const handleCancelPurchase = async () => {
+    if (
+      lines.length > 0 &&
+      !(await askConfirm({
+        title: 'Cancelar compra',
+        message: '¿Cancelar esta compra? No se guardará nada.',
+        confirmLabel: 'Cancelar compra',
+      }))
+    )
+      return;
     resetPurchaseForm();
     goTab('history');
   };
@@ -528,7 +545,13 @@ export function PurchasesPage() {
   };
 
   const handleDeleteSupplier = async (sup: SupplierRow) => {
-    if (!window.confirm(`¿Eliminar proveedor "${sup.name}"? Si tiene compras o productos vinculados, se desactivará para conservar el historial.`)) {
+    if (
+      !(await askConfirm({
+        title: 'Eliminar proveedor',
+        message: `¿Eliminar a «${sup.name}»? Si tiene compras o productos vinculados, se desactivará para conservar el historial.`,
+        confirmLabel: 'Eliminar proveedor',
+      }))
+    ) {
       return;
     }
     try {

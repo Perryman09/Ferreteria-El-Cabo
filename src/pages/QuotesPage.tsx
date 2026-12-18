@@ -19,6 +19,7 @@ import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
+import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { exportToPdf, exportToPdfFile, exportToXlsx, type ExportColumn, type PdfExportParams } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
@@ -485,15 +486,26 @@ export function QuotesPage() {
     navigate('/pos');
   };
 
-  const handleCancelQuote = async (q: QuoteRow) => {
-    if (!window.confirm(`¿Desea cancelar la cotización #${String(q.folio).padStart(5, '0')}?`)) return;
+  const [cancelTarget, setCancelTarget] = useState<QuoteRow | null>(null);
+  const [cancelBusy, setCancelBusy] = useState(false);
+
+  // Abre el modal de confirmación (en lugar del aviso del navegador)
+  const handleCancelQuote = (q: QuoteRow) => setCancelTarget(q);
+
+  const confirmCancelQuote = async () => {
+    const q = cancelTarget;
+    if (!q) return;
+    setCancelBusy(true);
     try {
       await cancelQuote(q.id);
       await loadData();
       if (viewingQuote?.id === q.id) setViewingQuote(null);
       notify(`Cotización #${String(q.folio).padStart(5, '0')} cancelada.`, 'info');
+      setCancelTarget(null);
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setCancelBusy(false);
     }
   };
 
@@ -1194,6 +1206,23 @@ export function QuotesPage() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        title={cancelTarget ? `Cancelar cotización #${String(cancelTarget.folio).padStart(5, '0')}` : 'Cancelar cotización'}
+        message={
+          cancelTarget ? (
+            <>
+              ¿Desea cancelar la cotización <b>#{String(cancelTarget.folio).padStart(5, '0')}</b>
+              {cancelTarget.customer_name ? ` de ${cancelTarget.customer_name}` : ''}? Ya no se podrá convertir en venta.
+            </>
+          ) : null
+        }
+        confirmLabel="Cancelar cotización"
+        cancelLabel="Volver"
+        busy={cancelBusy}
+        onConfirm={() => void confirmCancelQuote()}
+        onCancel={() => setCancelTarget(null)}
+      />
     </BentoGrid>
   );
 }
