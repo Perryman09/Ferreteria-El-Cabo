@@ -60,7 +60,8 @@ export type PermissionKey =
   | 'reports.view'
   | 'audit.view'
   | 'users.manage'
-  | 'settings.manage';
+  | 'settings.manage'
+  | 'expenses.manage';
 
 export interface AppContextData {
   profile: ProfileRow;

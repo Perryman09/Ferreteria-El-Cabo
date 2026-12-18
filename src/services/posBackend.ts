@@ -25,6 +25,9 @@ import type {
   CurrencyDenominationRow,
   CustomerCreditPaymentRow,
   CustomerRow,
+  ExpenseCategoryRow,
+  ExpensePaymentMethod,
+  ExpenseRow,
   InventoryCountItemRow,
   InventoryCountRow,
   Json,
@@ -91,6 +94,7 @@ const ALL_PERMISSIONS: PermissionKey[] = [
   'audit.view',
   'users.manage',
   'settings.manage',
+  'expenses.manage',
 ];
 
 const DEFAULT_ROLE_PERMISSIONS: Record<AppRole, PermissionKey[]> = {
@@ -5191,4 +5195,104 @@ export async function fetchSessionCashPayments(sessionId: string): Promise<numbe
     .in('sale_id', ids);
   if (pErr) throw pErr;
   return (pays ?? []).map((p) => Number(p.amount));
+}
+
+/* ─────────────────────────── Gastos ─────────────────────────── */
+
+/** Mensaje claro cuando falta aplicar supabase/gastos.sql (tabla o función inexistente). */
+function expensesSetupError(err: unknown): Error | null {
+  const e = err as { code?: string; message?: string } | null;
+  const msg = e?.message ?? '';
+  if (
+    e?.code === '42P01' ||
+    e?.code === 'PGRST205' ||
+    e?.code === 'PGRST202' ||
+    /expense(s|_categories)|register_expense|void_expense/i.test(msg) && /not find|does not exist|schema cache/i.test(msg)
+  ) {
+    return new Error(
+      'El módulo de Gastos todavía no está instalado en la base de datos. Corra el archivo supabase/gastos.sql en el SQL Editor de Supabase.',
+    );
+  }
+  return null;
+}
+
+function assertOnlineExpenses(): void {
+  if (useLocalEngine()) throw new Error('El módulo de Gastos requiere conexión con la base de datos (no está disponible en modo local).');
+}
+
+export async function fetchExpenseCategories(): Promise<ExpenseCategoryRow[]> {
+  assertOnlineExpenses();
+  const { data, error } = await supabase.from('expense_categories').select('*').order('name');
+  if (error) throw expensesSetupError(error) ?? error;
+  return data ?? [];
+}
+
+export async function saveExpenseCategory(input: {
+  id?: string;
+  branch_id: string;
+  name: string;
+  color?: string | null;
+  active?: boolean;
+}): Promise<ExpenseCategoryRow> {
+  assertOnlineExpenses();
+  const name = input.name.trim();
+  if (!name) throw new Error('El nombre de la categoría es obligatorio');
+  const payload = { name, color: input.color ?? null, active: input.active ?? true };
+  const q = input.id
+    ? supabase.from('expense_categories').update(payload).eq('id', input.id).select('*').single()
+    : supabase.from('expense_categories').insert({ ...payload, branch_id: input.branch_id }).select('*').single();
+  const { data, error } = await q;
+  if (error) {
+    if ((error as { code?: string }).code === '23505') throw new Error(`Ya existe una categoría de gasto llamada «${name}».`);
+    throw expensesSetupError(error) ?? error;
+  }
+  return data as ExpenseCategoryRow;
+}
+
+/** Gastos entre dos fechas (ISO, fin exclusivo), más recientes primero. */
+export async function fetchExpenses(fromIso: string, toIso: string): Promise<ExpenseRow[]> {
+  assertOnlineExpenses();
+  const all: ExpenseRow[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from('expenses')
+      .select('*')
+      .gte('expense_date', fromIso)
+      .lt('expense_date', toIso)
+      .order('expense_date', { ascending: false })
+      .order('id')
+      .range(from, from + 999);
+    if (error) throw expensesSetupError(error) ?? error;
+    all.push(...((data ?? []) as ExpenseRow[]));
+    if (!data || data.length < 1000) return all;
+  }
+}
+
+export interface RegisterExpenseInput {
+  id: string;
+  category_id: string | null;
+  expense_date: string;
+  description: string;
+  amount: number;
+  payment_method: ExpensePaymentMethod;
+  paid_from_register: boolean;
+  session_id: string | null;
+  supplier_id: string | null;
+  payee: string | null;
+  reference: string | null;
+  notes: string | null;
+}
+
+export async function registerExpense(input: RegisterExpenseInput): Promise<ExpenseRow> {
+  assertOnlineExpenses();
+  const { data, error } = await supabase.rpc('register_expense', { p_payload: input as unknown as Json });
+  if (error) throw expensesSetupError(error) ?? error;
+  return data as ExpenseRow;
+}
+
+export async function voidExpense(expenseId: string, reason: string): Promise<ExpenseRow> {
+  assertOnlineExpenses();
+  const { data, error } = await supabase.rpc('void_expense', { p_expense_id: expenseId, p_reason: reason });
+  if (error) throw expensesSetupError(error) ?? error;
+  return data as ExpenseRow;
 }

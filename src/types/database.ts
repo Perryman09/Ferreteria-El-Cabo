@@ -466,6 +466,40 @@ export type ReportReceivableRow = {
   days_overdue: number;
 };
 
+export type ExpenseCategoryRow = {
+  id: string;
+  branch_id: string;
+  name: string;
+  color: string | null;
+  active: boolean;
+  created_at: string;
+};
+
+export type ExpensePaymentMethod = 'cash' | 'card' | 'transfer' | 'other';
+
+export type ExpenseRow = {
+  id: string;
+  branch_id: string;
+  category_id: string | null;
+  expense_date: string;
+  description: string;
+  amount: number;
+  payment_method: ExpensePaymentMethod;
+  paid_from_register: boolean;
+  session_id: string | null;
+  cash_movement_id: number | null;
+  supplier_id: string | null;
+  payee: string | null;
+  reference: string | null;
+  notes: string | null;
+  status: 'active' | 'voided';
+  void_reason: string | null;
+  voided_at: string | null;
+  voided_by: string | null;
+  user_id: string | null;
+  created_at: string;
+};
+
 export type Database = {
   __InternalSupabase: { PostgrestVersion: '12' };
   public: {
@@ -483,6 +517,8 @@ export type Database = {
       subcategories: Table<SubcategoryRow, 'category_id' | 'name'>;
       units: Table<UnitRow, 'name' | 'abbreviation'>;
       suppliers: Table<SupplierRow, 'name'>;
+      expense_categories: Table<ExpenseCategoryRow, 'branch_id' | 'name'>;
+      expenses: Table<ExpenseRow, 'branch_id' | 'description' | 'amount'>;
       products: Table<ProductRow, 'branch_id' | 'name'>;
       product_presentations: Table<ProductPresentationRow, 'product_id' | 'name'>;
       product_aliases: Table<ProductAliasRow, 'product_id' | 'alias'>;
@@ -512,6 +548,8 @@ export type Database = {
     Functions: {
       get_my_context: { Args: never; Returns: Json };
       has_permission: { Args: { p_permission: string }; Returns: boolean };
+      register_expense: { Args: { p_payload: Json }; Returns: ExpenseRow };
+      void_expense: { Args: { p_expense_id: string; p_reason: string }; Returns: ExpenseRow };
       normalize_search: { Args: { p: string }; Returns: string };
       open_cash_session: { Args: { p_register_id: string; p_breakdown: Json }; Returns: CashSessionRow };
       register_cash_movement: {

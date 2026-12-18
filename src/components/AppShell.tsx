@@ -38,6 +38,8 @@ import {
   UserCog,
   Users,
   Vault,
+  Wallet,
+  Tags,
   Wifi,
   WifiOff,
   X,
@@ -132,6 +134,17 @@ const NAV_ITEMS: NavNode[] = [
     children: [
       { to: '/purchases/new', label: 'Nueva Compra', icon: PlusCircle, permission: 'purchases.manage' },
       { to: '/purchases', label: 'Historial de Compras', icon: History, permission: 'purchases.manage' },
+    ],
+  },
+  {
+    kind: 'group',
+    id: 'expenses-group',
+    label: 'Gastos',
+    icon: Wallet,
+    children: [
+      { to: '/expenses/new', label: 'Registrar Gasto', icon: PlusCircle, permission: 'expenses.manage' },
+      { to: '/expenses', label: 'Historial de Gastos', icon: History, permission: 'expenses.manage' },
+      { to: '/expenses/categories', label: 'Categorías de Gasto', icon: Tags, permission: 'expenses.manage' },
     ],
   },
   {

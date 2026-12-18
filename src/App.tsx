@@ -15,6 +15,7 @@ import { QuotesPage } from '@/pages/QuotesPage';
 import { ReportsPage } from '@/pages/ReportsPage';
 import { AuditPage } from '@/pages/AuditPage';
 import { SettingsPage } from '@/pages/SettingsPage';
+import { ExpensesPage } from '@/pages/ExpensesPage';
 
 function AuthenticatedRoutes() {
   const { loading, ctx } = useApp();
@@ -47,6 +48,9 @@ function AuthenticatedRoutes() {
         <Route path="/purchases" element={<PurchasesPage />} />
         <Route path="/purchases/new" element={<PurchasesPage />} />
         <Route path="/suppliers" element={<PurchasesPage />} />
+        <Route path="/expenses" element={<ExpensesPage />} />
+        <Route path="/expenses/new" element={<ExpensesPage />} />
+        <Route path="/expenses/categories" element={<ExpensesPage />} />
         <Route path="/customers" element={<CustomersPage />} />
         <Route path="/quotes" element={<QuotesPage />} />
         <Route path="/reports" element={<ReportsPage />} />

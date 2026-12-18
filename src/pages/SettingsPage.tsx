@@ -76,6 +76,7 @@ const PERMISSION_MATRIX: ReadonlyArray<{ key: PermissionKey; label: string }> = 
   { key: 'audit.view', label: 'Consultar bitácora de auditoría' },
   { key: 'users.manage', label: 'Gestionar usuarios y permisos del sistema' },
   { key: 'settings.manage', label: 'Modificar configuración de sucursal y cajas' },
+  { key: 'expenses.manage', label: 'Registrar y anular gastos (salidas de caja)' },
 ];
 
 interface UserModalForm {
