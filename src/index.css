@@ -778,6 +778,124 @@ input[type="number"],
   height: 24mm;
 }
 
+/* ─── Ticket 80 mm con estilo de cotización (negro sólido para térmica) ─── */
+.receipt-logo-sm {
+  width: 30mm;
+  margin-bottom: 1mm;
+}
+.rq-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 6px;
+}
+.rq-brand-name {
+  font-size: 16px;
+  font-weight: 800;
+  line-height: 1.15;
+}
+.rq-doc {
+  text-align: right;
+  white-space: nowrap;
+}
+.rq-doc-title {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.rq-doc-folio {
+  font-size: 15px;
+  font-weight: 800;
+  line-height: 1.1;
+}
+.rq-small {
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.rq-address {
+  margin-top: 2px;
+}
+.rq-thick-rule {
+  border-top: 2px solid #000000;
+  margin: 5px 0 7px 0;
+}
+.rq-box {
+  border: 1px solid #000000;
+  border-radius: 6px;
+  padding: 5px 7px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.45;
+  margin-bottom: 6px;
+}
+.rq-box strong {
+  font-weight: 800;
+}
+.rq-table th {
+  font-size: 11px;
+  font-weight: 700;
+  border-bottom: 1px solid #000000;
+  padding: 3px 0;
+  vertical-align: bottom;
+}
+.rq-table td {
+  border-bottom: 1px solid #000000;
+  padding: 5px 0;
+}
+.rq-table .rq-col-desc {
+  width: 42%;
+  text-align: left;
+  word-break: break-word;
+  padding-right: 3px;
+}
+.rq-table .rq-col-qty {
+  width: 17%;
+  text-align: center;
+  font-weight: 700;
+  word-break: break-word;
+}
+.rq-table .rq-col-num {
+  width: 20.5%;
+  text-align: right;
+  white-space: nowrap;
+}
+.rq-table th.rq-col-num,
+.rq-table td.rq-col-num {
+  padding-left: 2px;
+}
+.rq-unit {
+  font-size: 11.5px;
+  font-weight: 700;
+}
+.rq-strong {
+  font-weight: 800 !important;
+}
+.rq-totals {
+  margin: 8px 0 0 auto;
+  width: 88%;
+}
+.rq-totals-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12.5px;
+  font-weight: 700;
+  margin: 3px 0;
+}
+.rq-grand {
+  display: flex;
+  justify-content: space-between;
+  font-size: 17px;
+  font-weight: 800;
+  border-top: 2px solid #000000;
+  padding-top: 4px;
+  margin: 5px 0 4px 0;
+}
+.rq-note {
+  border-top: 1px dashed #000000;
+  margin-top: 8px;
+  padding-top: 4px;
+}
+
 @page {
   size: 80mm auto;
   margin: 0mm;
