@@ -240,133 +240,142 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
 
   return (
     <div className="receipt-printable">
-      <img src={ticketLogo} alt="Ferretería El Cabo" className="receipt-logo receipt-logo-sm" />
-
-      {/* Encabezado estilo cotización: negocio a la izquierda, documento a la derecha */}
-      <div className="rq-header">
-        <div className="rq-brand">
-          <div className="rq-brand-name">{branch.name || 'Ferretería El Cabo'}</div>
-          {branch.legal_name && branch.legal_name.toUpperCase() !== (branch.name || '').toUpperCase() && (
-            <div className="rq-small">{branch.legal_name}</div>
-          )}
-          {branch.tax_id?.trim() && <div className="rq-small">RUC: {branch.tax_id.trim()}</div>}
-          {phone && <div className="rq-small">Tel: {phone}</div>}
-        </div>
-        <div className="rq-doc">
-          <div className="rq-doc-title">FACTURA</div>
-          <div className="rq-doc-folio">#{folio}</div>
-          <div className="rq-small">{dateStr}</div>
-        </div>
-      </div>
-      {branch.address && <div className="rq-small rq-address">{branch.address}</div>}
-      <div className="rq-thick-rule" aria-hidden="true" />
+      <img src={ticketLogo} alt="Ferretería El Cabo" className="receipt-logo" />
+      {branch.legal_name && branch.legal_name.toUpperCase() !== 'FERRETERÍA EL CABO' && (
+        <p className="receipt-subline">{branch.legal_name}</p>
+      )}
+      {branch.tax_id?.trim() && <p className="receipt-subline">RUC: {branch.tax_id.trim()}</p>}
+      {branch.address && <p className="receipt-subline">{branch.address}</p>}
+      <p className="receipt-subline">Nicaragua{phone ? ` · Tel: ${phone}` : ''}</p>
 
       {isReprint && <div className="receipt-reprint-banner">COPIA / REIMPRESIÓN</div>}
 
-      <div className="rq-box">
-        <div>
-          <strong>Cliente:</strong> {customer?.name ?? 'Consumidor final'}
-        </div>
-        {customer?.tax_id?.trim() && (
-          <div>
-            <strong>RUC / Céd.:</strong> {customer.tax_id.trim()}
+      <div className="receipt-double-rule" aria-hidden="true" />
+
+      <div className="receipt-kv">
+        <span>FOLIO:</span>
+        <span className="receipt-folio">{folio}</span>
+      </div>
+      <div className="receipt-kv">
+        <span>FECHA:</span>
+        <span>{dateStr}</span>
+      </div>
+      {customer && (
+        <>
+          <div className="receipt-kv">
+            <span>CLIENTE:</span>
+            <span>{customer.name}</span>
           </div>
-        )}
-        {customer?.phone?.trim() && (
-          <div>
-            <strong>Tel.:</strong> {customer.phone.trim()}
-          </div>
-        )}
-        <div>
-          <strong>Pago:</strong> {paymentSummary} · <strong>Atendió:</strong> {cashier_name}
-        </div>
+          {customer.tax_id?.trim() && (
+            <div className="receipt-kv">
+              <span>RUC / CÉDULA:</span>
+              <span>{customer.tax_id.trim()}</span>
+            </div>
+          )}
+          {customer.phone?.trim() && (
+            <div className="receipt-kv">
+              <span>TELÉFONO:</span>
+              <span>{customer.phone.trim()}</span>
+            </div>
+          )}
+        </>
+      )}
+      <div className="receipt-kv">
+        <span>PAGO:</span>
+        <span>{paymentSummary}</span>
+      </div>
+      <div className="receipt-kv">
+        <span>ATENDIÓ:</span>
+        <span>{cashier_name}</span>
       </div>
 
-      <table className="receipt-table rq-table">
+      <div className="receipt-short-rule" aria-hidden="true" />
+
+      <table className="receipt-table">
         <thead>
           <tr>
-            <th className="rq-col-desc">Producto / Descripción</th>
-            <th className="rq-col-qty">Cant.</th>
-            <th className="rq-col-num">Precio</th>
-            <th className="rq-col-num">Total</th>
+            <th className="col-desc">DESCRIPCIÓN</th>
+            <th className="col-qty">CANT</th>
+            <th className="col-total">TOTAL</th>
           </tr>
         </thead>
         <tbody>
           {items.map((item) => {
             const cleanSpecs = cleanSecondarySpecs(item.description, item.specs);
             const lineGross = item.total + item.discount;
-            const unit = unitOf(item);
             return (
-              <tr key={item.id}>
-                <td className="rq-col-desc">
+              <tr key={item.id} className="receipt-item-row">
+                <td className="col-desc">
                   <span className="receipt-item-name">{item.description}</span>
                   {cleanSpecs && <span className="receipt-item-detail">{cleanSpecs}</span>}
                   {item.discount > 0 && (
-                    <span className="receipt-item-detail">Desc. C$ {formatNumber(item.discount)}</span>
+                    <span className="receipt-item-detail">Descuento: -C$ {formatNumber(item.discount)}</span>
                   )}
                 </td>
-                <td className="rq-col-qty">
+                <td className="col-qty">
                   {formatQty(item.quantity)}
-                  {unit && <span className="rq-unit"> {unit}</span>}
+                  {unitOf(item) && <span className="receipt-qty-unit">{unitOf(item)}</span>}
                 </td>
-                <td className="rq-col-num">{formatNumber(item.unit_price)}</td>
-                <td className="rq-col-num rq-strong">{formatNumber(item.discount > 0 ? lineGross : item.total)}</td>
+                <td className="col-total">C$ {formatNumber(item.discount > 0 ? lineGross : item.total)}</td>
               </tr>
             );
           })}
         </tbody>
       </table>
 
-      <div className="rq-totals">
-        <div className="rq-totals-row">
-          <span>Subtotal:</span>
-          <span>C$ {formatNumber(subtotal)}</span>
-        </div>
-        {sale.discount_total > 0 && (
-          <div className="rq-totals-row">
-            <span>Descuento:</span>
-            <span>-C$ {formatNumber(sale.discount_total)}</span>
-          </div>
-        )}
-        <div className="rq-grand">
-          <span>TOTAL:</span>
-          <span>C$ {formatNumber(sale.total)}</span>
-        </div>
+      <div className="receipt-short-rule" aria-hidden="true" />
 
-        {payments.length > 1 &&
-          payments.map((p) => (
-            <div key={p.id} className="rq-totals-row">
-              <span>{METHOD_LABEL[p.method] ?? p.method}:</span>
-              <span>C$ {formatNumber(p.amount)}</span>
-            </div>
-          ))}
-        {sale.cash_received > 0 && (
-          <>
-            <div className="rq-totals-row">
-              <span>Efectivo recibido:</span>
-              <span>C$ {formatNumber(sale.cash_received)}</span>
-            </div>
-            <div className="rq-totals-row">
-              <span>Cambio:</span>
-              <span>C$ {formatNumber(Math.round(sale.change_given))}</span>
-            </div>
-          </>
-        )}
-        {sale.balance_due > 0 && (
-          <div className="rq-totals-row">
-            <span>Saldo pendiente:</span>
-            <span>C$ {formatNumber(sale.balance_due)}</span>
-          </div>
-        )}
+      <div className="receipt-totals-row">
+        <span>SUBTOTAL:</span>
+        <span>C$ {formatNumber(subtotal)}</span>
+      </div>
+      {sale.discount_total > 0 && (
+        <div className="receipt-totals-row">
+          <span>DESCUENTO:</span>
+          <span>-C$ {formatNumber(sale.discount_total)}</span>
+        </div>
+      )}
+
+      <div className="receipt-grand-total">
+        <span>TOTAL (C$):</span>
+        <span>C$ {formatNumber(sale.total)}</span>
       </div>
 
-      <div className="rq-note">
-        <p className="receipt-thanks">¡Gracias por su compra en Ferretería El Cabo!</p>
-        <p className="receipt-policy-title">{branch.receipt_footer?.trim() || 'Conserve este ticket para cambios y garantías.'}</p>
-        <p className="receipt-bars" aria-hidden="true">
-          {folioBars(folio)}
-        </p>
-      </div>
+      {payments.length > 1 &&
+        payments.map((p) => (
+          <div key={p.id} className="receipt-totals-row">
+            <span>{(METHOD_LABEL[p.method] ?? p.method).toUpperCase()}:</span>
+            <span>C$ {formatNumber(p.amount)}</span>
+          </div>
+        ))}
+
+      {sale.cash_received > 0 && (
+        <>
+          <div className="receipt-totals-row">
+            <span>EFECTIVO RECIBIDO:</span>
+            <span>C$ {formatNumber(sale.cash_received)}</span>
+          </div>
+          <div className="receipt-totals-row">
+            <span>CAMBIO:</span>
+            <span>C$ {formatNumber(Math.round(sale.change_given))}</span>
+          </div>
+        </>
+      )}
+
+      {sale.balance_due > 0 && (
+        <div className="receipt-totals-row">
+          <span>SALDO PENDIENTE:</span>
+          <span>C$ {formatNumber(sale.balance_due)}</span>
+        </div>
+      )}
+
+      <div className="receipt-double-rule" aria-hidden="true" />
+
+      <p className="receipt-thanks">¡Gracias por su compra en Ferretería El Cabo!</p>
+      <p className="receipt-policy-title">{branch.receipt_footer?.trim() || 'Conserve este ticket para cambios y garantías.'}</p>
+      <p className="receipt-bars" aria-hidden="true">
+        {folioBars(folio)}
+      </p>
 
       <div className="receipt-cut-spacer" aria-hidden="true" />
     </div>
