@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowDownToLine, ArrowUpFromLine, Edit3, Eye, MapPin, Settings2, ShoppingCart, Truck, X } from 'lucide-react';
+import { ArrowDownToLine, ArrowUpFromLine, DollarSign, Edit3, Eye, MapPin, Settings2, ShoppingCart, Truck, X } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
 import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
@@ -44,6 +44,8 @@ interface ProductDetailModalProps {
   startWithAdjust?: boolean;
   onClose: () => void;
   onEdit: (item: CatalogItem) => void;
+  /** Botón «Editar precio» (abre la edición rápida de precios). */
+  onEditPrice?: (item: CatalogItem) => void;
   onSell: (item: CatalogItem) => void;
   /** Se invoca tras registrar un ajuste (refrescar catálogo y notificar). */
   onAdjusted: (message: string) => Promise<void> | void;
@@ -76,6 +78,7 @@ export function ProductDetailModal({
   startWithAdjust = false,
   onClose,
   onEdit,
+  onEditPrice,
   onSell,
   onAdjusted,
   onViewProduct,
@@ -197,6 +200,11 @@ export function ProductDetailModal({
             {canEdit && (
               <button type="button" className="btn" onClick={() => onEdit(item)}>
                 <Edit3 size={16} /> Editar Producto
+              </button>
+            )}
+            {canEdit && onEditPrice && !item.product.is_kit && (
+              <button type="button" className="btn" onClick={() => onEditPrice(item)}>
+                <DollarSign size={16} /> Editar precio
               </button>
             )}
             {canAdjustThis && (

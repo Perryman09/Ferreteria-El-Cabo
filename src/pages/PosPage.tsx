@@ -861,7 +861,7 @@ export function PosPage() {
     }
     const inactive = searchIndex.findInactiveByBarcode(trimmed);
     if (inactive) {
-      notify(`Producto desactivado: ${inactive.product.name}. Reactívelo en Productos para poder venderlo.`, 'warn');
+      notify(`Producto desactivado: ${inactive.product.name}. Escanéelo en Productos para reactivarlo y poder venderlo.`, 'warn');
       return;
     }
     if (searchOut.results.length === 1) {

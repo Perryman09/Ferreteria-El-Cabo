@@ -110,18 +110,16 @@ export function ProductsPage() {
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits' | 'no_price'>('all');
   // Recién agregados: por fecha de alta del producto
   const [recentFilter, setRecentFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
-  // Estado del producto (columna real `products.active`); los desactivados quedan ocultos salvo que se elijan en el filtro
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
   // Selección múltiple para acciones masivas
   const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(() => new Set());
   const [bulkConfirm, setBulkConfirm] = useState<{ active: boolean; ids: string[] } | null>(null);
   const [bulkBusy, setBulkBusy] = useState(false);
 
-  // La selección solo conserva productos que siguen existiendo en el catálogo
+  // La selección solo conserva productos activos que siguen existiendo en el catálogo
   useEffect(() => {
     setSelectedProductIds((prev) => {
       if (prev.size === 0) return prev;
-      const existing = new Set(catalog.products.map((p) => p.id));
+      const existing = new Set(catalog.products.filter((p) => p.active).map((p) => p.id));
       const next = new Set([...prev].filter((id) => existing.has(id)));
       return next.size === prev.size ? prev : next;
     });
@@ -186,13 +184,11 @@ export function ProductsPage() {
       if (stockFilter === 'kits' && !p.is_kit) return false;
       if (stockFilter === 'no_price' && p.price > 0) return false;
       if (recentFilter !== 'all' && new Date(p.created_at).getTime() < recentSince) return false;
-      if (statusFilter === 'active' && !p.active) return false;
-      if (statusFilter === 'inactive' && p.active) return false;
+      // Los productos desactivados (products.active = false) solo se conservan en la BD
+      if (!p.active) return false;
       return true;
     });
-  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince, statusFilter]);
-
-  const inactiveCount = useMemo(() => catalog.products.filter((p) => !p.active).length, [catalog.products]);
+  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince]);
 
   const sortedItems = useMemo(() => {
     if (!sort) {
@@ -284,11 +280,14 @@ export function ProductsPage() {
       }
       const inactive = searchIndex.findInactiveByBarcode(code);
       if (inactive) {
-        // Se muestra en el filtro «Desactivados» para poder reactivarlo (no se ofrece crear un duplicado)
-        setFormOpen(false);
-        setStatusFilter('inactive');
-        setQuery(inactive.product.name);
-        notify(`Producto desactivado: ${inactive.product.name}.`, 'warn');
+        // No se lista ni se ofrece crear un duplicado; con permiso se abre su ficha para reactivarlo
+        if (canEdit) {
+          setQuery('');
+          openEditForm(inactive.product);
+          notify(`Producto desactivado: ${inactive.product.name}. Para reactivarlo marque «Producto activo para venta» y guarde.`, 'warn');
+        } else {
+          notify(`Producto desactivado: ${inactive.product.name}.`, 'warn');
+        }
         return;
       }
       if (fromScanner || BARCODE_LIKE.test(code)) {
@@ -301,7 +300,7 @@ export function ProductsPage() {
         openNewForm(code);
       }
     },
-    [searchIndex, canCreate, notify, openNewForm],
+    [searchIndex, canCreate, canEdit, notify, openNewForm, openEditForm],
   );
 
   useEffect(() => {
@@ -864,16 +863,6 @@ export function ProductsPage() {
             <option value="no_price">Sin precio de venta</option>
           </select>
           <select
-            className="field-input text-sm font-semibold"
-            value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
-            aria-label="Estado del producto"
-          >
-            <option value="active">Estado: Activos</option>
-            <option value="inactive">Estado: Desactivados ({inactiveCount})</option>
-            <option value="all">Estado: Todos</option>
-          </select>
-          <select
             className="field-input text-sm"
             value={recentFilter}
             onChange={(e) => setRecentFilter(e.target.value as typeof recentFilter)}
@@ -1222,6 +1211,10 @@ export function ProductsPage() {
         startWithAdjust={detail?.adjust ?? false}
         onClose={() => setDetail(null)}
         onEdit={(item) => openEditForm(item.product)}
+        onEditPrice={(item) => {
+          setDetail(null);
+          setPriceEditing(item.product);
+        }}
         onSell={handleSellDirect}
         onAdjusted={async (message) => {
           await refreshCatalog();

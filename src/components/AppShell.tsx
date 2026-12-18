@@ -374,7 +374,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       }
       const inactive = hit ? null : searchIndex.findInactiveByBarcode(code);
       if (inactive) {
-        notify(`Producto desactivado: ${inactive.product.name}. Reactívelo en Productos para poder usarlo.`, 'warn');
+        notify(`Producto desactivado: ${inactive.product.name}. Escanéelo en Productos para reactivarlo y poder usarlo.`, 'warn');
         return;
       }
       setScannedCode(code);

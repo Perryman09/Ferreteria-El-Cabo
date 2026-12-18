@@ -106,7 +106,7 @@ export function barcodeOwnerMessage(owner: BarcodeOwner): string {
   const pres = owner.presentationName ? ` (presentación «${owner.presentationName}»)` : '';
   const sku = owner.sku ? ` · SKU ${owner.sku}` : '';
   return `El código de barras ${owner.code} ya está asociado al producto${owner.inactive ? ' DESACTIVADO' : ''}: ${owner.productName}${pres}${sku}.${
-    owner.inactive ? ' Puede reactivarlo en Productos → Estado: Desactivados.' : ''
+    owner.inactive ? ' Para reactivarlo, escanee o escriba ese código en Productos.' : ''
   }`;
 }
 
