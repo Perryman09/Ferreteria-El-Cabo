@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { computeMarginFromPrice, suggestPriceFromMargin } from '@/lib/pricing';
 import { defaultUnit as pickDefaultUnit } from '@/lib/defaultUnit';
@@ -128,8 +128,18 @@ export function ProductFormModal({
   // Advertencia de código de barras ya registrado: 'main' = código principal, número = presentación
   const [barcodeConflict, setBarcodeConflict] = useState<{ target: 'main' | number; owner: BarcodeOwner } | null>(null);
 
+  // El formulario se llena una sola vez por apertura (o al cambiar de producto). Si el catálogo se
+  // recarga con el formulario abierto (p. ej. al crear una marca, categoría o unidad) no se borra lo escrito.
+  const loadedFormKey = useRef<string | null>(null);
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      loadedFormKey.current = null;
+      return;
+    }
+    const formKey = editProduct ? `edit:${editProduct.id}` : `new:${prefillTerm}`;
+    if (loadedFormKey.current === formKey) return;
+    loadedFormKey.current = formKey;
     setError(null);
     setInlineKind(null);
     if (editProduct) {
@@ -234,6 +244,11 @@ export function ProductFormModal({
       setRelations([]);
     }
   }, [open, editProduct, prefillTerm, looksLikeBarcode, catalog, defaultTaxRate]);
+
+  // Si el formulario se abrió antes de que cargaran las unidades, se asigna «Unidad» al llegar
+  useEffect(() => {
+    if (open) setBaseUnitId((prev) => prev || pickDefaultUnit(catalog.units)?.id || '');
+  }, [open, catalog.units]);
 
   useEffect(() => {
     if (!open || variant === 'page') return;
