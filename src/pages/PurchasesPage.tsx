@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
@@ -53,6 +53,8 @@ interface PurchaseDraftLine {
   unit_cost: number;
   /** Código de barras de la fila: se precarga del producto y, si se edita, se guarda al registrar la compra. */
   barcode: string;
+  /** Producto nuevo de «Importar Factura» que aún no existe: se crea al registrar la compra. */
+  pending_name?: string;
 }
 
 const EMPTY_SUPPLIER_FORM: Partial<SupplierRow> & { name: string } = {
@@ -106,6 +108,8 @@ export function PurchasesPage() {
   >([]);
   const [editingProduct, setEditingProduct] = useState<ProductRow | null>(null);
   const [importOpen, setImportOpen] = useState(false);
+  // Creadores de productos nuevos importados (se ejecutan solo al registrar la compra)
+  const pendingCommitsRef = useRef<Array<(barcodes: Map<string, string>) => Promise<Map<string, string>>>>([]);
 
   // CRUD de Proveedores
   const [supplierQuery, setSupplierQuery] = useState('');
@@ -330,20 +334,26 @@ export function PurchasesPage() {
   };
 
   /** Agrega las líneas importadas desde la factura CSV/Excel (reemplaza las filas vacías). */
-  const handleImportedLines = (result: { supplierId: string; lines: ImportedPurchaseLine[]; newProducts: number }) => {
+  const handleImportedLines = (result: {
+    supplierId: string;
+    lines: ImportedPurchaseLine[];
+    newProducts: number;
+    commitNew: (barcodes: Map<string, string>) => Promise<Map<string, string>>;
+  }) => {
     setImportOpen(false);
+    pendingCommitsRef.current.push(result.commitNew);
     if (result.supplierId) setSupplierId(result.supplierId);
     setLines((prev) => [
       ...prev.filter((l) => l.product_id),
       ...result.lines.map((l) => ({
         id: crypto.randomUUID(),
         ...l,
-        barcode: catalog.products.find((p) => p.id === l.product_id)?.barcode ?? '',
+        barcode: l.barcode ?? catalog.products.find((p) => p.id === l.product_id)?.barcode ?? '',
       })),
     ]);
     notify(
       `${result.lines.length} línea(s) cargadas desde la factura${
-        result.newProducts > 0 ? `; ${result.newProducts} producto(s) nuevo(s) creados` : ''
+        result.newProducts > 0 ? `; ${result.newProducts} producto(s) nuevo(s) se crearán al registrar la compra` : ''
       }. Revise y registre la compra.`,
       'ok',
     );
@@ -357,13 +367,33 @@ export function PurchasesPage() {
 
   const handleSubmitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    const valid = lines.filter((l) => l.product_id && l.quantity > 0 && l.factor > 0);
+    let valid = lines.filter((l) => l.product_id && l.quantity > 0 && l.factor > 0);
     if (valid.length === 0) {
       notify('Agregue al menos un producto válido con cantidad mayor a cero.', 'warn');
       return;
     }
     setBusy(true);
     try {
+      // Productos nuevos de «Importar Factura»: se crean ahora, justo antes de registrar la compra
+      const pendingLines = valid.filter((l) => l.product_id.startsWith('pending:'));
+      if (pendingLines.length > 0) {
+        const barcodes = new Map(pendingLines.map((l) => [l.product_id, l.barcode]));
+        const idMap = new Map<string, string>();
+        for (const commit of pendingCommitsRef.current) {
+          for (const [k, v] of await commit(barcodes)) idMap.set(k, v);
+        }
+        const missing = pendingLines.find((l) => !idMap.has(l.product_id));
+        if (missing) throw new Error(`No se pudo crear el producto «${missing.pending_name ?? ''}».`);
+        const remap = (l: PurchaseDraftLine): PurchaseDraftLine =>
+          l.product_id.startsWith('pending:')
+            ? { ...l, product_id: idMap.get(l.product_id) ?? l.product_id, pending_name: undefined }
+            : l;
+        valid = valid.map(remap);
+        // Si el registro falla después, las filas ya apuntan a los productos creados (no se duplican)
+        setLines((prev) => prev.map(remap));
+        pendingCommitsRef.current = [];
+        await refreshCatalog();
+      }
       const res = await registerPurchase({
         supplier_id: supplierId || null,
         invoice_number: invoiceNumber.trim(),
@@ -400,6 +430,7 @@ export function PurchasesPage() {
       setInvoiceNumber('');
       setNotes('');
       setLines([]);
+      pendingCommitsRef.current = [];
       await Promise.all([refreshCatalog(), loadHistory()]);
       goTab('history');
       notify(
@@ -1231,13 +1262,18 @@ export function PurchasesPage() {
                       <tr key={line.id}>
                         <td className="align-top">
                           <div className="min-w-[240px] text-sm font-bold leading-snug">
-                            {prod ? prod.name : 'Producto no encontrado'}
+                            {prod ? prod.name : line.pending_name ?? 'Producto no encontrado'}
                             {prodBrand && (
                               <span className="ml-1 font-semibold" style={{ color: 'var(--brand-blue, var(--ink-muted))' }}>
                                 · {prodBrand}
                               </span>
                             )}
                           </div>
+                          {!prod && line.pending_name && (
+                            <div className="text-xs font-bold" style={{ color: 'var(--warn-ink)' }}>
+                              Producto nuevo · se crea al registrar la compra
+                            </div>
+                          )}
                           {prod && (prod.sku || prod.barcode) && (
                             <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
                               {[prod.sku && `SKU ${prod.sku}`, prod.barcode && `Cód. barras ${prod.barcode}`].filter(Boolean).join(' · ')}
@@ -1276,7 +1312,7 @@ export function PurchasesPage() {
 
                         <td className="align-top">
                           <span className="min-w-[110px] text-sm font-semibold">
-                            {prod ? (line.factor === 1 ? line.unit_name : `${line.unit_name} (x${formatQty(line.factor)})`) : '—'}
+                            {prod || line.pending_name ? (line.factor === 1 ? line.unit_name : `${line.unit_name} (x${formatQty(line.factor)})`) : '—'}
                           </span>
                         </td>
 

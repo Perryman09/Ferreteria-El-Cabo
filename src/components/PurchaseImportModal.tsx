@@ -29,7 +29,12 @@ import {
 
 /** Línea lista para agregarse al formulario de Nueva Compra. */
 export interface ImportedPurchaseLine {
+  /** Id del producto; para productos nuevos aún no creados es «pending:…» (se crean al registrar la compra). */
   product_id: string;
+  /** Nombre del producto nuevo pendiente de crear. */
+  pending_name?: string;
+  /** Código de barras de la fila (productos nuevos). */
+  barcode?: string;
   unit_name: string;
   quantity: number;
   factor: number;
@@ -41,7 +46,17 @@ interface PurchaseImportModalProps {
   initialSupplierId: string;
   purchaseTaxRate: number;
   onClose: () => void;
-  onImported: (result: { supplierId: string; lines: ImportedPurchaseLine[]; newProducts: number }) => void;
+  onImported: (result: {
+    supplierId: string;
+    lines: ImportedPurchaseLine[];
+    newProducts: number;
+    /**
+     * Crea en la BD los productos nuevos (con su marca y categoría) y guarda las equivalencias del proveedor.
+     * Se llama SOLO al registrar la compra; si el usuario sale sin registrar, no se guarda nada.
+     * Recibe los códigos de barras editados en Nueva Compra y devuelve «pending:…» → id real.
+     */
+    commitNew: (barcodes: Map<string, string>) => Promise<Map<string, string>>;
+  }) => void;
 }
 
 type FieldKey = 'codigo' | 'descripcion' | 'codigo_barras' | 'marca' | 'categoria' | 'unidad' | 'cantidad' | 'costo' | 'total' | 'precio_venta';
@@ -134,7 +149,7 @@ const SOURCE_LABEL: Record<MatchSource, string> = {
 };
 
 export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, onClose, onImported }: PurchaseImportModalProps) {
-  const { ctx, catalog, searchIndex, refreshCatalog, notify } = useApp();
+  const { ctx, catalog, searchIndex, notify } = useApp();
   const [step, setStep] = useState<'file' | 'map' | 'review'>('file');
   const [supplierId, setSupplierId] = useState(initialSupplierId);
   const [pickerRow, setPickerRow] = useState<number | null>(null);
@@ -486,6 +501,23 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
     setBusy(true);
     setError(null);
     try {
+      // Los productos nuevos NO se crean aquí: se crean al registrar la compra (commitNew).
+      const nonce = Date.now().toString(36);
+      const pendingIdOf = (r: ImportRow) => `pending:${nonce}:${normalizeSearch(r.newName)}`;
+      const pendingIds = new Set(active.filter((r) => r.status === 'new').map(pendingIdOf));
+      const lines: ImportedPurchaseLine[] = active.map((r) => ({
+        product_id: r.status === 'new' ? pendingIdOf(r) : r.productId,
+        pending_name: r.status === 'new' ? r.newName.trim() : undefined,
+        barcode: r.status === 'new' ? r.barcode : undefined,
+        unit_name: r.status === 'new' ? catalog.units.find((u) => u.id === r.newUnitId)?.name ?? 'Unidad' : r.unitName,
+        quantity: r.quantity,
+        factor: r.status === 'new' ? 1 : r.factor,
+        unit_cost: r.unitCost,
+      }));
+
+      // Se conserva entre intentos: si el registro falla y se reintenta, no se duplican productos
+      const idMap = new Map<string, string>();
+      const commitNew = async (barcodes: Map<string, string>): Promise<Map<string, string>> => {
       // 1) Crear productos nuevos (una sola vez por nombre)
       const createdByName = new Map<string, string>();
       const usedSkus = new Set(catalog.products.map((p) => (p.sku ?? '').toUpperCase()));
@@ -521,8 +553,10 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
           resolved.set(r.rowNo, r.productId);
           continue;
         }
+        // Filas quitadas en Nueva Compra antes de registrar: no se crea el producto
+        if (!barcodes.has(pendingIdOf(r))) continue;
         const key = normalizeSearch(r.newName);
-        const existingId = createdByName.get(key);
+        const existingId = createdByName.get(key) ?? idMap.get(pendingIdOf(r));
         if (existingId) {
           resolved.set(r.rowNo, existingId);
           continue;
@@ -533,7 +567,7 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
         const saved = await saveProductComplete({
           branch_id: ctx.branch.id,
           sku: nextSku(r.categoryText || catalog.categories.find((c) => c.id === categoryId)?.name),
-          barcode: r.barcode || null,
+          barcode: (barcodes.get(pendingIdOf(r)) ?? r.barcode).trim() || null,
           name: r.newName.trim(),
           specs: null,
           description: null,
@@ -564,6 +598,7 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
         });
         createdByName.set(key, saved.id);
         resolved.set(r.rowNo, saved.id);
+        idMap.set(pendingIdOf(r), saved.id);
         created += 1;
       }
 
@@ -584,22 +619,17 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
           await saveSupplierProductCodes(entries);
         } catch (err) {
           notify(
-            `Las líneas se cargaron, pero no se guardaron las equivalencias: ${err instanceof Error ? err.message : String(err)}`,
+            `La compra se registró, pero no se guardaron las equivalencias del proveedor: ${err instanceof Error ? err.message : String(err)}`,
             'warn',
           );
         }
       }
 
-      if (created > 0) await refreshCatalog();
+      void created;
+      return idMap;
+      };
 
-      const lines: ImportedPurchaseLine[] = active.map((r) => ({
-        product_id: resolved.get(r.rowNo) as string,
-        unit_name: r.status === 'new' ? catalog.units.find((u) => u.id === r.newUnitId)?.name ?? 'Unidad' : r.unitName,
-        quantity: r.quantity,
-        factor: r.status === 'new' ? 1 : r.factor,
-        unit_cost: r.unitCost,
-      }));
-      onImported({ supplierId, lines, newProducts: created });
+      onImported({ supplierId, lines, newProducts: pendingIds.size, commitNew });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
