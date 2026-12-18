@@ -17,6 +17,7 @@ import {
 import type { ProductRow, SupplierProductCodeRow } from '@/types/database';
 import { LargeModal } from '@/components/ui/LargeModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { detectBrandInText, taxonExists } from '@/lib/brandDetect';
 import { ProductPickerModal } from '@/components/ProductPickerModal';
 import {
   BarcodeInUseDialog,
@@ -43,7 +44,7 @@ interface PurchaseImportModalProps {
   onImported: (result: { supplierId: string; lines: ImportedPurchaseLine[]; newProducts: number }) => void;
 }
 
-type FieldKey = 'codigo' | 'descripcion' | 'codigo_barras' | 'marca' | 'categoria' | 'unidad' | 'cantidad' | 'costo' | 'total';
+type FieldKey = 'codigo' | 'descripcion' | 'codigo_barras' | 'marca' | 'categoria' | 'unidad' | 'cantidad' | 'costo' | 'total' | 'precio_venta';
 
 const FIELDS: Array<{ key: FieldKey; label: string; required: boolean; aliases: string[] }> = [
   { key: 'codigo', label: 'Código del proveedor', required: false, aliases: ['codigo', 'cod', 'code', 'item', 'ref', 'referencia', 'sku', 'codigo_proveedor', 'cod_proveedor', 'codigo_articulo'] },
@@ -54,6 +55,7 @@ const FIELDS: Array<{ key: FieldKey; label: string; required: boolean; aliases: 
   { key: 'unidad', label: 'Unidad', required: false, aliases: ['unidad', 'um', 'u_m', 'unidad_medida', 'presentacion', 'empaque'] },
   { key: 'cantidad', label: 'Cantidad', required: true, aliases: ['cantidad', 'cant', 'qty', 'unidades', 'cantidad_comprada'] },
   { key: 'costo', label: 'Costo unitario', required: false, aliases: ['costo', 'costo_unitario', 'precio', 'precio_unitario', 'p_unitario', 'valor_unitario', 'unit_cost', 'precio_unit', 'pu', 'costo_unit'] },
+  { key: 'precio_venta', label: 'Precio de venta (productos nuevos)', required: false, aliases: ['precio_venta', 'precio_de_venta', 'pvp', 'precio_publico', 'precio_al_publico', 'venta'] },
   { key: 'total', label: 'Importe total de la línea', required: false, aliases: ['total', 'importe', 'subtotal', 'monto', 'valor_total', 'total_linea'] },
 ];
 
@@ -185,9 +187,9 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
 
   const downloadTemplate = () => {
     const csv =
-      '\uFEFFcodigo,descripcion,codigo_barras,unidad,cantidad,costo_unitario\n' +
-      'TRU-16,"Martillo uña 16 oz mango fibra",7501206612345,und,6,185.50\n' +
-      'PVC-12,"Tubo PVC 1/2"" SDR 26",,und,20,62\n';
+      '\uFEFFcodigo,descripcion,codigo_barras,marca,categoria,unidad,cantidad,costo_unitario,precio_venta\n' +
+      'TRU-16,"Martillo uña 16 oz mango fibra",7501206612345,Truper,Herramientas,und,6,185.50,260\n' +
+      'PVC-12,"Tubo PVC 1/2"" SDR 26",,,Plomería,und,20,62,85\n';
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -308,7 +310,9 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
         cost = Number.isFinite(cost) && cost > 0 ? Number(cost.toFixed(4)) : 0;
         const barcode = text(r, 'codigo_barras');
         const unitText = text(r, 'unidad');
-        const brandText = text(r, 'marca');
+        // Marca: la del archivo; si no viene, una marca registrada que aparezca en el nombre del producto
+        const brandText = text(r, 'marca') || detectBrandInText(description || code, catalog.brands)?.name || '';
+        const salePrice = mapping.precio_venta ? parseNum(text(r, 'precio_venta')) : NaN;
         const categoryText = text(r, 'categoria');
 
         const row: ImportRow = {
@@ -331,7 +335,7 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
           brandText,
           categoryText,
           newUnitId: catalog.units.find((u) => normalizeSupplierText(u.name) === normalizeSupplierText(unitText) || normalizeSupplierText(u.abbreviation) === normalizeSupplierText(unitText))?.id ?? defaultUnitId,
-          newPrice: 0,
+          newPrice: Number.isFinite(salePrice) && salePrice > 0 ? round2(salePrice) : 0,
         };
 
         const link = (p: ProductRow, source: MatchSource, status: RowStatus, unit?: { unitName: string; factor: number }) => {
@@ -732,7 +736,12 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
                 <b>Costo unitario</b> o el <b>Importe total</b> de la línea.
               </li>
               <li>
-                Opcionales: <b>Código del proveedor</b>, <b>Código de barras</b> y <b>Unidad</b> (und, caja, docena…).
+                Opcionales: <b>Código del proveedor</b>, <b>Código de barras</b>, <b>Marca</b>, <b>Categoría</b>, <b>Unidad</b> (und, caja,
+                docena…) y <b>Precio de venta</b>.
+              </li>
+              <li>
+                Para productos nuevos se guarda todo: si la marca o la categoría no existen se crean automáticamente; si no viene
+                la marca pero el nombre trae una ya registrada (ej. «… SURTEK»), se asigna sola.
               </li>
             </ul>
             <p className="font-medium" style={{ color: 'var(--ink-muted)' }}>
@@ -895,6 +904,34 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
                         ) : r.status === 'new' ? (
                           <div className="space-y-1.5">
                             <div className="font-semibold">{r.newName}</div>
+                            <div className="flex flex-wrap gap-2">
+                              <label className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                                Marca
+                                <input
+                                  className="field-input w-36 py-1 text-sm"
+                                  list="import-brand-options"
+                                  placeholder="Sin marca"
+                                  value={r.brandText}
+                                  onChange={(e) => patch(r.rowNo, { brandText: e.target.value })}
+                                />
+                                {r.brandText.trim() && !taxonExists(r.brandText, catalog.brands) && (
+                                  <span className="status-pill">Marca nueva</span>
+                                )}
+                              </label>
+                              <label className="flex flex-wrap items-center gap-2 text-xs font-bold">
+                                Categoría
+                                <input
+                                  className="field-input w-36 py-1 text-sm"
+                                  list="import-category-options"
+                                  placeholder="Sin categoría"
+                                  value={r.categoryText}
+                                  onChange={(e) => patch(r.rowNo, { categoryText: e.target.value, newCategoryId: '' })}
+                                />
+                                {r.categoryText.trim() && !taxonExists(r.categoryText, catalog.categories) && (
+                                  <span className="status-pill">Categoría nueva</span>
+                                )}
+                              </label>
+                            </div>
                             <label className="flex flex-wrap items-center gap-2 text-xs font-bold">
                               Código de barras
                               <input
@@ -1026,6 +1063,8 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
                 })}
               </tbody>
             </table>
+            <datalist id="import-brand-options">{catalog.brands.map((b) => <option key={b.id} value={b.name} />)}</datalist>
+            <datalist id="import-category-options">{catalog.categories.map((c) => <option key={c.id} value={c.name} />)}</datalist>
           </div>
           {counts.new > 0 && (
             <p className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
