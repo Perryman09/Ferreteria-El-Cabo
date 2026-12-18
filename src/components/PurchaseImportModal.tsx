@@ -278,14 +278,14 @@ export function PurchaseImportModal({
   const productByNormName = () => {
     const map = new Map<string, ProductRow>();
     for (const p of catalog.products) {
-      if (p.is_kit) continue;
+      if (p.is_kit || !p.active) continue;
       const k = normalizeSearch(p.name);
       if (k && !map.has(k)) map.set(k, p);
     }
     for (const a of catalog.aliases) {
       const p = catalog.products.find((x) => x.id === a.product_id);
       const k = normalizeSearch(a.alias);
-      if (p && !p.is_kit && k && !map.has(k)) map.set(k, p);
+      if (p && p.active && !p.is_kit && k && !map.has(k)) map.set(k, p);
     }
     return map;
   };
@@ -328,7 +328,7 @@ export function PurchaseImportModal({
       const codeMap = new Map(codes.map((c) => [c.match_key, c]));
       const byName = productByNormName();
       const bySku = new Map(
-        catalog.products.filter((p) => p.sku && !p.is_kit).map((p) => [(p.sku ?? '').trim().toLowerCase(), p]),
+        catalog.products.filter((p) => p.active && p.sku && !p.is_kit).map((p) => [(p.sku ?? '').trim().toLowerCase(), p]),
       );
       const text = (r: Record<string, unknown>, k: FieldKey) => (mapping[k] ? String(r[mapping[k]] ?? '').trim() : '');
 
@@ -387,7 +387,7 @@ export function PurchaseImportModal({
         // 1) Equivalencia guardada para este proveedor (por código y luego por descripción)
         const eq =
           (code && codeMap.get(supplierMatchKey(code, null))) || (description && codeMap.get(supplierMatchKey(null, description)));
-        const eqProduct = eq ? catalog.products.find((p) => p.id === eq.product_id) : undefined;
+        const eqProduct = eq ? catalog.products.find((p) => p.id === eq.product_id && p.active) : undefined;
         if (eq && eqProduct) {
           link(eqProduct, 'equivalencia', 'linked', { unitName: eq.unit_name || baseUnitName(eqProduct), factor: eq.factor || 1 });
           row.remember = true;

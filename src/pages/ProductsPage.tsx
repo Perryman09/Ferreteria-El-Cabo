@@ -110,8 +110,8 @@ export function ProductsPage() {
   const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits' | 'no_price'>('all');
   // Recién agregados: por fecha de alta del producto
   const [recentFilter, setRecentFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
-  // Estado del producto (columna real `products.active`)
-  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
+  // Estado del producto (columna real `products.active`); los desactivados quedan ocultos salvo que se elijan en el filtro
+  const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('active');
   // Selección múltiple para acciones masivas
   const [selectedProductIds, setSelectedProductIds] = useState<Set<string>>(() => new Set());
   const [bulkConfirm, setBulkConfirm] = useState<{ active: boolean; ids: string[] } | null>(null);
@@ -191,6 +191,8 @@ export function ProductsPage() {
       return true;
     });
   }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince, statusFilter]);
+
+  const inactiveCount = useMemo(() => catalog.products.filter((p) => !p.active).length, [catalog.products]);
 
   const sortedItems = useMemo(() => {
     if (!sort) {
@@ -278,6 +280,15 @@ export function ProductsPage() {
         setQuery('');
         setFormOpen(false);
         setDetail({ id: hit.item.product.id, adjust: false });
+        return;
+      }
+      const inactive = searchIndex.findInactiveByBarcode(code);
+      if (inactive) {
+        // Se muestra en el filtro «Desactivados» para poder reactivarlo (no se ofrece crear un duplicado)
+        setFormOpen(false);
+        setStatusFilter('inactive');
+        setQuery(inactive.product.name);
+        notify(`Producto desactivado: ${inactive.product.name}.`, 'warn');
         return;
       }
       if (fromScanner || BARCODE_LIKE.test(code)) {
@@ -858,9 +869,9 @@ export function ProductsPage() {
             onChange={(e) => setStatusFilter(e.target.value as typeof statusFilter)}
             aria-label="Estado del producto"
           >
-            <option value="all">Estado: Todos</option>
             <option value="active">Estado: Activos</option>
-            <option value="inactive">Estado: Desactivados</option>
+            <option value="inactive">Estado: Desactivados ({inactiveCount})</option>
+            <option value="all">Estado: Todos</option>
           </select>
           <select
             className="field-input text-sm"

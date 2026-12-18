@@ -47,3 +47,17 @@ test('presentación por su código', () => {
 test('no encuentra códigos inexistentes', () => {
   expect(idOf('9999999')).toBeNull();
 });
+
+test('producto desactivado: no se encuentra al buscar ni escanear, pero se identifica para avisar', () => {
+  const off = { ...prod('9', 'Broca vieja', 'BRO-0009', '0750999'), active: false } as ProductRow;
+  const idx = new ProductSearchIndex({
+    products: [off, prod('1', 'Broca nueva', 'BRO-0010', '0750111')],
+    brands: [], categories: [], subcategories: [], units: [], presentations: [], aliases: [], relations: [],
+  });
+  expect(idx.findByBarcode('0750999')).toBeNull();
+  expect(idx.search('broca').results.map((r) => r.product.id)).toEqual(['1']);
+  expect(idx.getAll().map((r) => r.product.id)).toEqual(['1']);
+  expect(idx.findInactiveByBarcode('750999')?.product.id).toBe('9');
+  expect(idx.findInactiveByBarcode('bro-0009')?.product.id).toBe('9');
+  expect(idx.findInactiveByBarcode('0750111')).toBeNull();
+});

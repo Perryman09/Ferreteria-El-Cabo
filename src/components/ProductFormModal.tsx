@@ -977,7 +977,7 @@ export function ProductFormModal({
                       >
                         <option value="">Seleccione producto...</option>
                         {catalog.products
-                          .filter((p) => !p.is_kit && p.id !== editProduct?.id)
+                          .filter((p) => !p.is_kit && p.id !== editProduct?.id && (p.active || p.id === kc.component_id))
                           .map((p) => (
                             <option key={p.id} value={p.id}>
                               {p.name} (Stock: {p.stock})

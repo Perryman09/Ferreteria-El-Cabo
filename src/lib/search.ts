@@ -280,6 +280,27 @@ export class ProductSearchIndex {
     );
   }
 
+  /** Producto DESACTIVADO que tiene ese código (para avisar en lugar de decir «no encontrado»). */
+  findInactiveByBarcode(code: string): CatalogItem | null {
+    // eslint-disable-next-line no-control-regex
+    const clean = code.replace(/[\u0000-\u001f\u007f]/g, '').trim().toLowerCase();
+    if (!clean) return null;
+    const loose = looseBarcodeKey(clean);
+    const alnum = alnumKey(clean);
+    const same = (v: string | null | undefined) =>
+      Boolean(v) &&
+      ((v as string).trim().toLowerCase() === clean ||
+        (loose !== null && looseBarcodeKey(v as string) === loose) ||
+        (Boolean(alnum) && alnumKey(v as string) === alnum));
+    return (
+      this.items.find(
+        (i) =>
+          !i.product.active &&
+          (same(i.product.barcode) || same(i.product.sku) || i.presentations.some((pr) => same(pr.barcode))),
+      ) ?? null
+    );
+  }
+
   search(query: string, limit = 30, includeInactive = false): SearchOutput {
     const trimmed = query.trim();
     if (!trimmed) {

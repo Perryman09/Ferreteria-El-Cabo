@@ -528,7 +528,7 @@ export function InventoryPage() {
                   >
                     <option value="">Seleccione un producto...</option>
                     {catalog.products
-                      .filter((p) => !p.is_kit)
+                      .filter((p) => !p.is_kit && p.active)
                       .map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name} (Stock actual: {formatQty(p.stock)})

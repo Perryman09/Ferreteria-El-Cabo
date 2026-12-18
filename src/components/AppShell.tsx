@@ -372,6 +372,11 @@ export function AppShell({ children }: { children: ReactNode }) {
         }
         return;
       }
+      const inactive = hit ? null : searchIndex.findInactiveByBarcode(code);
+      if (inactive) {
+        notify(`Producto desactivado: ${inactive.product.name}. Reactívelo en Productos para poder usarlo.`, 'warn');
+        return;
+      }
       setScannedCode(code);
     },
   });
