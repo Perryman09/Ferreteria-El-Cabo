@@ -4,6 +4,7 @@ import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Link2, PackageP
 import * as XLSX from 'xlsx';
 import { sheetRowsKeepingCodes } from '@/lib/sheetRows';
 import { useApp } from '@/context/AppContext';
+import { defaultUnit as pickDefaultUnit } from '@/lib/defaultUnit';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
 import {
@@ -203,7 +204,7 @@ export function PurchaseImportModal({
     setError(null);
   }, [open, initialSupplierId]);
 
-  const defaultUnitId = catalog.units[0]?.id ?? '';
+  const defaultUnitId = pickDefaultUnit(catalog.units)?.id ?? '';
   const supplierName = catalog.suppliers.find((s) => s.id === supplierId)?.name ?? '';
 
   const counts = useMemo(() => {

@@ -1,3 +1,4 @@
+import { defaultUnit as pickDefaultUnit } from '@/lib/defaultUnit';
 import { useEffect, useState } from 'react';
 import { Download, FileSpreadsheet, Upload, X } from 'lucide-react';
 import * as XLSX from 'xlsx';
@@ -49,7 +50,7 @@ const COLUMNS: ColumnSpec[] = [
   {
     key: 'unidad',
     required: false,
-    description: 'Nombre o abreviatura de una Unidad ya registrada (und, lb, kg, mts...). Vacío = primera unidad.',
+    description: 'Nombre o abreviatura de una Unidad ya registrada (und, lb, kg, mts...). Vacío = Unidad (und).',
     example: 'und',
     aliases: ['unidad_medida'],
   },
@@ -177,7 +178,7 @@ export function ProductImportModal({
         unitByKey.set(norm(u.name), u);
         unitByKey.set(norm(u.abbreviation), u);
       }
-      const defaultUnit = catalog.units[0];
+      const defaultUnit = pickDefaultUnit(catalog.units);
 
       const usedSkus = new Set(catalog.products.map((p) => (p.sku ?? '').toUpperCase()).filter(Boolean));
       let imported = 0;

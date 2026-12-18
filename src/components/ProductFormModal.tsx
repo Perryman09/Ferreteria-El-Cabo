@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { computeMarginFromPrice, suggestPriceFromMargin } from '@/lib/pricing';
+import { defaultUnit as pickDefaultUnit } from '@/lib/defaultUnit';
 import { formatMoney, round2 } from '@/lib/money';
 import { baseFactor, perUnitFromSaved } from '@/lib/presentationUnit';
 import { createQuickTaxon, saveProductComplete, type UpsertProductInput } from '@/services/posBackend';
@@ -140,7 +141,7 @@ export function ProductFormModal({
       setBrandId(editProduct.brand_id ?? '');
       setCategoryId(editProduct.category_id ?? '');
       setSubcategoryId(editProduct.subcategory_id ?? '');
-      setBaseUnitId(editProduct.base_unit_id ?? catalog.units[0]?.id ?? '');
+      setBaseUnitId(editProduct.base_unit_id ?? pickDefaultUnit(catalog.units)?.id ?? '');
       setSupplierId(editProduct.preferred_supplier_id ?? '');
       setCost(editProduct.cost);
       setPrice(editProduct.price);
@@ -207,7 +208,7 @@ export function ProductFormModal({
       setBrandId('');
       setCategoryId('');
       setSubcategoryId('');
-      setBaseUnitId(catalog.units[0]?.id ?? '');
+      setBaseUnitId(pickDefaultUnit(catalog.units)?.id ?? '');
       setSupplierId('');
       setCost(0);
       setPrice(0);
