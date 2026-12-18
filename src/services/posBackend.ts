@@ -956,6 +956,23 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
   }
 }
 
+/**
+ * Lee TODAS las filas de una consulta en páginas de 1000 (Supabase devuelve como máximo 1000 por consulta;
+ * sin esto, a partir del producto 1001 el catálogo y el escáner no los verían).
+ */
+async function fetchAllPages<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown }>,
+): Promise<{ data: T[]; error: unknown }> {
+  const size = 1000;
+  const all: T[] = [];
+  for (let from = 0; ; from += size) {
+    const { data, error } = await page(from, from + size - 1);
+    if (error) return { data: all, error };
+    all.push(...(data ?? []));
+    if (!data || data.length < size) return { data: all, error: null };
+  }
+}
+
 export async function fetchCatalogBundle(): Promise<CatalogBundle> {
   if (useLocalEngine()) {
     const state = await getLocalState();
@@ -965,14 +982,14 @@ export async function fetchCatalogBundle(): Promise<CatalogBundle> {
   try {
     const [products, brands, categories, subcategories, units, suppliers, presentations, aliases, relations, kits, kitItems] =
       await Promise.all([
-        supabase.from('products').select('*').order('name'),
+        fetchAllPages((a, b) => supabase.from('products').select('*').order('name').order('id').range(a, b)),
         supabase.from('brands').select('*').order('name'),
         supabase.from('categories').select('*').order('name'),
         supabase.from('subcategories').select('*').order('name'),
         supabase.from('units').select('*').order('name'),
         supabase.from('suppliers').select('*').order('name'),
-        supabase.from('product_presentations').select('*').order('sort'),
-        supabase.from('product_aliases').select('*'),
+        fetchAllPages((a, b) => supabase.from('product_presentations').select('*').order('sort').order('id').range(a, b)),
+        fetchAllPages((a, b) => supabase.from('product_aliases').select('*').order('id').range(a, b)),
         supabase.from('product_relations').select('*'),
         supabase.from('product_kits').select('*'),
         supabase.from('product_kit_items').select('*'),

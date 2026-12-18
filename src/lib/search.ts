@@ -127,6 +127,12 @@ export function looseBarcodeKey(code: string | null | undefined): string | null 
   return stripped || null;
 }
 
+/** Clave solo con letras y números, sin ceros a la izquierda; null si queda muy corta. */
+export function alnumKey(code: string | null | undefined): string | null {
+  const k = (code ?? '').toLowerCase().replace(/[^a-z0-9]/g, '').replace(/^0+(?=\d)/, '');
+  return k.length >= 4 ? k : null;
+}
+
 export class ProductSearchIndex {
   private readonly items: CatalogItem[] = [];
   private readonly byId = new Map<string, CatalogItem>();
@@ -134,6 +140,8 @@ export class ProductSearchIndex {
   /** Respaldo: código sin ceros a la izquierda (Excel los quita: 013050071 → 13050071) y SKU. */
   private readonly byBarcodeLoose = new Map<string, BarcodeHit>();
   private readonly bySku = new Map<string, BarcodeHit>();
+  /** Último respaldo: solo letras y números (lectores con teclado en otro idioma cambian «-», «/», «'»). */
+  private readonly byAlnum = new Map<string, BarcodeHit>();
   private readonly relationsByProduct = new Map<string, ProductRelationRow[]>();
 
   constructor(params: {
@@ -211,6 +219,12 @@ export class ProductSearchIndex {
       this.items.push(item);
       this.byId.set(product.id, item);
 
+      if (product.active) {
+        for (const code of [product.barcode, product.sku]) {
+          const k = alnumKey(code);
+          if (k && !this.byAlnum.has(k)) this.byAlnum.set(k, { item, presentation: null });
+        }
+      }
       if (product.active && product.barcode) {
         const hit = { item, presentation: null };
         this.byBarcode.set(product.barcode.trim().toLowerCase(), hit);
@@ -261,6 +275,7 @@ export class ProductSearchIndex {
       (loose ? this.byBarcodeLoose.get(loose) : undefined) ??
       this.bySku.get(clean) ??
       (loose ? this.bySku.get(`~${loose}`) : undefined) ??
+      (alnumKey(clean) ? this.byAlnum.get(alnumKey(clean) as string) : undefined) ??
       null
     );
   }

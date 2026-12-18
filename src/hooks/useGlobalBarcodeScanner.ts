@@ -32,8 +32,10 @@ function isEditableElement(el: EventTarget | null): el is HTMLInputElement | HTM
 export function useGlobalBarcodeScanner({
   enabled = true,
   minLength = 4,
-  maxInterKeyMs = 55,
-  maxAvgKeyMs = 38,
+  // Algunos lectores o PCs lentas mandan 50–70 ms entre teclas; una persona escribiendo rara vez
+  // mantiene menos de 80 ms por tecla en 4+ caracteres seguidos.
+  maxInterKeyMs = 80,
+  maxAvgKeyMs = 50,
   onScan,
 }: BarcodeScannerOptions): void {
   const onScanRef = useRef(onScan);
@@ -69,7 +71,9 @@ export function useGlobalBarcodeScanner({
         reset();
       }
 
-      if (e.key === 'Enter') {
+      // Lectores configurados con Tab como sufijo: se trata igual que Enter si viene una ráfaga
+      const isTerminator = e.key === 'Enter' || (e.key === 'Tab' && buffer.length >= minLength);
+      if (isTerminator) {
         // Campo aislado (código de barras de producto): la lectura y su Enter pertenecen al campo,
         // que valida por su cuenta; el escáner global no interviene.
         if (e.target instanceof HTMLElement && e.target.closest('[data-scan-isolated="true"]')) {

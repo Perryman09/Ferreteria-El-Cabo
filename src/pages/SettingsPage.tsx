@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
+import { OPEN_SCANNER_TEST_EVENT } from '@/components/ScannerTestModal';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs, type PillTabOption } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
@@ -365,6 +366,14 @@ export function SettingsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            className="btn px-3 py-2 text-sm font-bold"
+            onClick={() => window.dispatchEvent(new Event(OPEN_SCANNER_TEST_EVENT))}
+            title="Ver qué manda el lector de códigos y qué producto encuentra (atajo Ctrl+Alt+B)"
+          >
+            Probar escáner
+          </button>
           {tabOptions.length > 1 && (
             <PillTabs layoutId="settings-users-tabs" value={tab} onChange={setTab} options={tabOptions} />
           )}

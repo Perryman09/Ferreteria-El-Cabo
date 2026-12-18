@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { logoMain } from '@/assets/logos';
 import { InstallAppButton } from '@/components/InstallAppButton';
+import { ScannerTestModal } from '@/components/ScannerTestModal';
 import { getLeaveGuard, setLeaveGuard } from '@/lib/leaveGuard';
 import {
   AlertTriangle,
@@ -865,6 +866,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </div>
       )}
+
+      <ScannerTestModal />
 
       <GlobalScannerModal
         scannedCode={scannedCode}
