@@ -6,6 +6,8 @@ import type { CatalogItem } from '@/lib/search';
 import { adjustInventoryStock } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
 import { toErrorMessage } from '@/services/syncEngine';
+import { useApp } from '@/context/AppContext';
+import { equivalenceLabel } from '@/lib/presentationUnit';
 
 /** IVA del precio de compra (Nicaragua 15 %). Regla: el costo de compra SÍ incluye IVA; la venta NO lleva IVA. */
 export const PURCHASE_TAX_RATE = 15;
@@ -80,6 +82,7 @@ export function ProductDetailModal({
   onPurchase,
   extraContent,
 }: ProductDetailModalProps) {
+  const { catalog } = useApp();
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [direction, setDirection] = useState<'in' | 'out'>('in');
   const [qty, setQty] = useState('');
@@ -317,6 +320,8 @@ export function ProductDetailModal({
           <div className="grid gap-3 md:grid-cols-2">
             {[
               { label: 'Precio de venta', exTax: p.price, snap: snap1 },
+              ...((p.price2 ?? 0) > 0 ? [{ label: 'Precio 2', exTax: p.price2, snap: productMarginSnapshot({ ...p, price: p.price2 }) }] : []),
+              ...((p.price3 ?? 0) > 0 ? [{ label: 'Precio 3', exTax: p.price3, snap: productMarginSnapshot({ ...p, price: p.price3 }) }] : []),
             ].map((pr) => (
               <div
                 key={pr.label}
@@ -389,7 +394,7 @@ export function ProductDetailModal({
                   <div className="flex flex-wrap gap-1.5">
                     {item.presentations.map((pr) => (
                       <span key={pr.id} className="status-pill tabular-nums">
-                        {pr.name} (x{pr.factor}) · {formatMoney(pr.price)}
+                        {pr.name} = {equivalenceLabel(pr, catalog.units, p.base_unit_id)} · {formatMoney(pr.price)}
                       </span>
                     ))}
                   </div>

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { CheckCircle2, Package, Search, X } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
+import { equivalenceLabel } from '@/lib/presentationUnit';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 
 interface ProductPickerModalProps {
@@ -222,7 +223,8 @@ export function ProductPickerModal({
                           style={{ borderColor: 'var(--border)' }}
                         >
                           <span>
-                            {pr.name} (×{formatQty(pr.factor)}){pr.barcode ? ` · ${pr.barcode}` : ''}
+                            {pr.name} = {equivalenceLabel(pr, catalog.units, current.product.base_unit_id)}
+                            {pr.barcode ? ` · ${pr.barcode}` : ''}
                           </span>
                           <span className="tabular-nums">{formatMoney(pr.price)}</span>
                         </div>

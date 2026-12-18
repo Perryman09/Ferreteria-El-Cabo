@@ -23,7 +23,7 @@ interface ColumnSpec {
   aliases: string[];
 }
 
-// Plantilla alineada al formulario de Producto: sin precios 2/3 ni IVA en ventas
+// Plantilla alineada al formulario de Producto (sin IVA en ventas); precio_2 y precio_3 son opcionales
 const COLUMNS: ColumnSpec[] = [
   { key: 'nombre', required: true, description: 'Nombre comercial del producto.', example: 'Cinta teflón 1/2"', aliases: ['producto', 'name'] },
   {
@@ -33,6 +33,8 @@ const COLUMNS: ColumnSpec[] = [
     example: '15',
     aliases: ['precio1', 'precio_1', 'precio', 'precio_de_venta'],
   },
+  { key: 'precio_2', required: false, description: 'Precio de venta 2 (opcional). Vacío = sin precio 2.', example: '14', aliases: ['precio2', 'precio_venta_2'] },
+  { key: 'precio_3', required: false, description: 'Precio de venta 3 (opcional). Vacío = sin precio 3.', example: '13.5', aliases: ['precio3', 'precio_venta_3'] },
   {
     key: 'costo',
     required: false,
@@ -198,7 +200,7 @@ export function ProductImportModal({
           if (price1 === null || Number.isNaN(price1) || price1 < 0) throw new Error('Precio de venta obligatorio y numérico');
 
           const numbers: Record<string, number> = {};
-          for (const k of ['costo', 'stock_inicial', 'stock_minimo']) {
+          for (const k of ['costo', 'stock_inicial', 'stock_minimo', 'precio_2', 'precio_3']) {
             const n = toNumber(row[k]);
             if (n !== null && (Number.isNaN(n) || n < 0)) throw new Error(`Valor inválido en "${k}"`);
             numbers[k] = n ?? 0;
@@ -263,6 +265,8 @@ export function ProductImportModal({
             // Ese costo no es real (sumado el IVA daría margen negativo): se guarda en 0.
             cost: Math.round(numbers.costo * 100) === Math.round(price1 * 100) ? 0 : numbers.costo,
             price: price1,
+            price2: numbers.precio_2,
+            price3: numbers.precio_3,
             is_taxable: true,
             tax_rate: defaultTaxRate,
             min_margin_pct: 20,

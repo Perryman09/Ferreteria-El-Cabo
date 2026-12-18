@@ -2893,6 +2893,12 @@ export async function deleteProduct(productId: string): Promise<'deleted' | 'dea
   if (error) throw error;
   return data === 'deactivated' ? 'deactivated' : 'deleted';
 }
+/** true si la BD aún no tiene unit_id/unit_qty en product_presentations (falta presentaciones_unidad.sql). */
+export let presentationUnitColumnsMissing = false;
+function isMissingPresentationUnitColumn(err: { code?: string; message?: string }): boolean {
+  return err.code === 'PGRST204' || /unit_(id|qty)/i.test(err.message ?? '');
+}
+
 export interface UpsertProductInput {
   id?: string;
   branch_id: string;
@@ -2929,6 +2935,9 @@ export interface UpsertProductInput {
     barcode: string | null;
     factor: number;
     price: number;
+    /** Unidad en que se expresó la equivalencia y su cantidad (factor sigue en unidades base). */
+    unit_id?: string | null;
+    unit_qty?: number | null;
   }>;
   aliases: string[];
   kitComponents: Array<{ component_id: string; quantity: number }>;
@@ -3071,6 +3080,8 @@ export async function saveProductComplete(input: UpsertProductInput): Promise<Pr
         active: true,
         sort: idx + 1,
         created_at: now,
+        unit_id: pr.unit_id ?? null,
+        unit_qty: pr.unit_qty ?? null,
       });
     });
 
@@ -3185,16 +3196,24 @@ export async function saveProductComplete(input: UpsertProductInput): Promise<Pr
   await supabase.from('product_presentations').delete().eq('product_id', saved.id);
   const validPres = input.presentations.filter((p) => p.name.trim() && p.factor > 0);
   if (validPres.length > 0) {
-    const { error } = await supabase.from('product_presentations').insert(
-      validPres.map((pr, idx) => ({
-        product_id: saved.id,
-        name: pr.name.trim(),
-        barcode: pr.barcode?.trim() || null,
-        factor: pr.factor,
-        price: pr.price,
-        sort: idx + 1,
-      })),
-    );
+    const rows = validPres.map((pr, idx) => ({
+      product_id: saved.id,
+      name: pr.name.trim(),
+      barcode: pr.barcode?.trim() || null,
+      factor: pr.factor,
+      price: pr.price,
+      sort: idx + 1,
+      unit_id: pr.unit_id ?? null,
+      unit_qty: pr.unit_qty ?? null,
+    }));
+    let { error } = await supabase.from('product_presentations').insert(rows);
+    if (error && isMissingPresentationUnitColumn(error)) {
+      // Falta supabase/presentaciones_unidad.sql: se guarda sin la unidad elegida (el factor base sí queda)
+      presentationUnitColumnsMissing = true;
+      ({ error } = await supabase
+        .from('product_presentations')
+        .insert(rows.map(({ unit_id: _u, unit_qty: _q, ...rest }) => rest)));
+    }
     if (error) throw error;
   }
 

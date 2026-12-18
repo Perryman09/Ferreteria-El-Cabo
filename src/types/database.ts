@@ -174,6 +174,10 @@ export type ProductPresentationRow = {
   active: boolean;
   sort: number;
   created_at: string;
+  /** Unidad elegida para expresar la equivalencia (supabase/presentaciones_unidad.sql). */
+  unit_id?: string | null;
+  /** Cantidad en esa unidad (ej. Rollo = 100 m). factor sigue en unidades base. */
+  unit_qty?: number | null;
 };
 
 /** Equivalencia «código/nombre del proveedor → producto del sistema» usada al importar facturas de compra. */

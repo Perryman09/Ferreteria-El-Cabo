@@ -359,6 +359,8 @@ export function ProductsPage() {
         ]
       : []),
     { header: 'Precio de venta (C$)', value: (r) => r.product.price },
+    { header: 'Precio 2 (C$)', value: (r) => (r.product.price2 > 0 ? r.product.price2 : '') },
+    { header: 'Precio 3 (C$)', value: (r) => (r.product.price3 > 0 ? r.product.price3 : '') },
     ...(canViewCost ? [{ header: 'Margen %', value: (r: CatalogItem) => marginPctOf(r.product) ?? 'Sin costo' }] : []),
   ];
 
@@ -366,6 +368,8 @@ export function ProductsPage() {
   const importCols: ExportColumn<CatalogItem>[] = [
     { header: 'nombre', value: (r) => r.product.name },
     { header: 'precio_venta', value: (r) => amount2(r.product.price) },
+    { header: 'precio_2', value: (r) => (r.product.price2 > 0 ? amount2(r.product.price2) : '') },
+    { header: 'precio_3', value: (r) => (r.product.price3 > 0 ? amount2(r.product.price3) : '') },
     { header: 'costo', value: (r) => amount2(r.product.cost) },
     { header: 'codigo_barras', value: (r) => r.product.barcode ?? '' },
     { header: 'sku', value: (r) => r.product.sku ?? '' },

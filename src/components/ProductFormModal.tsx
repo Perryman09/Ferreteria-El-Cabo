@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { computeMarginFromPrice, suggestPriceFromMargin } from '@/lib/pricing';
 import { formatMoney, round2 } from '@/lib/money';
+import { baseFactor, perUnitFromSaved } from '@/lib/presentationUnit';
 import { createQuickTaxon, saveProductComplete, type UpsertProductInput } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
 import type { CatalogBundle } from '@/types/domain';
@@ -80,6 +81,8 @@ export function ProductFormModal({
   const [price, setPrice] = useState<number>(0);
   const [price2, setPrice2] = useState<number>(0);
   const [price3, setPrice3] = useState<number>(0);
+  /** Precios adicionales visibles (0 = solo Precio 1, 1 = +Precio 2, 2 = +Precio 3). */
+  const [extraPrices, setExtraPrices] = useState(0);
   const [marginInput, setMarginInput] = useState<string>('0');
   const [isTaxable, setIsTaxable] = useState(true);
   const [taxRate, setTaxRate] = useState<number>(defaultTaxRate);
@@ -98,7 +101,18 @@ export function ProductFormModal({
 
   const [aliasesText, setAliasesText] = useState('');
   const [presentations, setPresentations] = useState<
-    Array<{ id?: string; name: string; barcode: string; factor: number; price: number }>
+    Array<{
+      id?: string;
+      name: string;
+      barcode: string;
+      /** Cantidad en la unidad elegida (ej. 100 si Rollo = 100 m). */
+      qty: number;
+      /** Unidad elegida para la equivalencia ('' = unidad base del producto). */
+      unitId: string;
+      /** Cuántas unidades base vale 1 de la unidad elegida (solo si no es la base). */
+      perUnit: number;
+      price: number;
+    }>
   >([]);
   const [kitComponents, setKitComponents] = useState<Array<{ component_id: string; quantity: number }>>([]);
   const [relations, setRelations] = useState<Array<{ related_id: string; relation: 'similar' | 'complement' }>>([]);
@@ -132,6 +146,7 @@ export function ProductFormModal({
       setPrice(editProduct.price);
       setPrice2(editProduct.price2 ?? 0);
       setPrice3(editProduct.price3 ?? 0);
+      setExtraPrices((editProduct.price3 ?? 0) > 0 ? 2 : (editProduct.price2 ?? 0) > 0 ? 1 : 0);
       const snap = computeMarginFromPrice(withPurchaseTax(editProduct.cost), editProduct.price, editProduct.is_taxable, editProduct.tax_rate);
       // Sin costo registrado no hay margen real (evita mostrar 100 %)
       setMarginInput(editProduct.cost > 0 ? String(snap.marginPct) : '');
@@ -157,7 +172,18 @@ export function ProductFormModal({
       setPresentations(
         catalog.presentations
           .filter((p) => p.product_id === editProduct.id)
-          .map((p) => ({ id: p.id, name: p.name, barcode: p.barcode ?? '', factor: p.factor, price: p.price })),
+          .map((p) => {
+            const unitId = p.unit_id && p.unit_id !== editProduct.base_unit_id ? p.unit_id : '';
+            return {
+              id: p.id,
+              name: p.name,
+              barcode: p.barcode ?? '',
+              qty: unitId && p.unit_qty ? p.unit_qty : p.factor,
+              unitId,
+              perUnit: unitId ? perUnitFromSaved(p.factor, p.unit_qty, unitId, editProduct.base_unit_id) : 1,
+              price: p.price,
+            };
+          }),
       );
       const kit = catalog.kits.find((k) => k.product_id === editProduct.id);
       setKitComponents(
@@ -187,6 +213,7 @@ export function ProductFormModal({
       setPrice(0);
       setPrice2(0);
       setPrice3(0);
+      setExtraPrices(0);
       setMarginInput('30');
       setIsTaxable(true);
       setTaxRate(defaultTaxRate);
@@ -428,13 +455,18 @@ export function ProductFormModal({
         bin: bin || null,
         preferred_supplier_id: supplierId || null,
         active,
-        presentations: presentations.map((p) => ({
-          id: p.id,
-          name: p.name,
-          barcode: p.barcode || null,
-          factor: p.factor,
-          price: p.price,
-        })),
+        presentations: presentations.map((p) => {
+          const unitId = p.unitId && p.unitId !== baseUnitId ? p.unitId : baseUnitId || null;
+          return {
+            id: p.id,
+            name: p.name,
+            barcode: p.barcode || null,
+            factor: baseFactor(p.qty, unitId, baseUnitId || null, p.perUnit),
+            price: p.price,
+            unit_id: unitId,
+            unit_qty: p.qty,
+          };
+        }),
         aliases: aliasesText
           .split(',')
           .map((a) => a.trim())
@@ -442,6 +474,8 @@ export function ProductFormModal({
         kitComponents,
         relations,
       };
+      const badConv = presentations.find((p) => p.unitId && p.unitId !== baseUnitId && baseUnitId && !(p.perUnit > 0));
+      if (badConv) throw new Error(`Indique cuánto equivale 1 unidad de la presentación «${badConv.name || 'sin nombre'}» en la unidad base.`);
       const saved = await saveProductComplete(payload);
       await onCatalogRefresh();
       onSaved(saved);
@@ -789,6 +823,68 @@ export function ProductFormModal({
                 />
               </div>
             </div>
+
+            {/* Precios adicionales (Precio 2 y Precio 3) */}
+            {extraPrices > 0 && (
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {([
+                  { n: 2, value: price2, set: setPrice2 },
+                  { n: 3, value: price3, set: setPrice3 },
+                ] as const)
+                  .slice(0, extraPrices)
+                  .map(({ n, value, set }) => {
+                    const snap = computeMarginFromPrice(withPurchaseTax(effectiveCost), value, isTaxable, taxRate);
+                    return (
+                      <div key={n}>
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <label className="block text-sm font-semibold">Precio {n} (C$)</label>
+                          <button
+                            type="button"
+                            className="text-xs font-bold"
+                            style={{ color: 'var(--danger-ink)' }}
+                            onClick={() => {
+                              if (n === 2) {
+                                // Al quitar el Precio 2, el Precio 3 pasa a ser el 2
+                                setPrice2(extraPrices === 2 ? price3 : 0);
+                                setPrice3(0);
+                              } else setPrice3(0);
+                              setExtraPrices(extraPrices - 1);
+                            }}
+                            aria-label={`Quitar precio ${n}`}
+                          >
+                            Quitar
+                          </button>
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          className="field-input font-bold"
+                          value={value}
+                          onChange={(e) => set(Number(e.target.value))}
+                        />
+                        {value > 0 && effectiveCost > 0 ? (
+                          <p
+                            className="mt-1 text-xs font-semibold"
+                            style={{ color: snap.marginPct >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+                          >
+                            Margen {round2(snap.marginPct)}% · Ganancia {formatMoney(snap.netProfit)}
+                          </p>
+                        ) : (
+                          <p className="mt-1 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                            {effectiveCost > 0 ? 'Ingrese el precio.' : 'Sin costo: el margen no se calcula.'}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
+            {extraPrices < 2 && (
+              <button type="button" className="btn font-bold" onClick={() => setExtraPrices(extraPrices + 1)}>
+                <Plus size={15} /> Agregar precio ({extraPrices === 0 ? 'Precio 2' : 'Precio 3'})
+              </button>
+            )}
           </section>
 
           {/* ─── Stock ─── */}
@@ -923,7 +1019,7 @@ export function ProductFormModal({
                 type="button"
                 className="btn"
                 onClick={() =>
-                  setPresentations([...presentations, { name: '', barcode: '', factor: 1, price: price || 0 }])
+                  setPresentations([...presentations, { name: '', barcode: '', qty: 1, unitId: '', perUnit: 1, price: price || 0 }])
                 }
               >
                 <Plus size={15} /> Nueva presentación
@@ -931,7 +1027,8 @@ export function ProductFormModal({
             </div>
             {presentations.length === 0 ? (
               <p className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
-                Opcional: agregue Media libra (factor 0.5), Bolsa, Caja o Lance con su propio precio y código de barras.
+                Opcional: agregue Media libra (equivale a 0.5 lb), Caja (12 und), Rollo (100 m) o Saco (46 kg) con su propio precio y
+                código de barras.
               </p>
             ) : (
               <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)' }}>
@@ -939,7 +1036,7 @@ export function ProductFormModal({
                   <thead>
                     <tr className="text-left">
                       <th>Nombre</th>
-                      <th className="text-right">Equivale a ({selectedUnit?.abbreviation ?? 'und'})</th>
+                      <th>Equivale a</th>
                       <th className="text-right">Precio de Venta</th>
                       <th>Código de barras</th>
                       <th className="w-12" />
@@ -962,19 +1059,60 @@ export function ProductFormModal({
                           />
                         </td>
                         <td>
-                          <input
-                            type="number"
-                            min={0.0001}
-                            step="0.0001"
-                            className="field-input ml-auto w-28 text-right"
-                            aria-label="Factor de la presentación"
-                            value={pr.factor}
-                            onChange={(e) => {
-                              const copy = [...presentations];
-                              copy[idx] = { ...pr, factor: Number(e.target.value) };
-                              setPresentations(copy);
-                            }}
-                          />
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <input
+                              type="number"
+                              min={0.0001}
+                              step="0.0001"
+                              className="field-input w-24 text-right font-semibold"
+                              aria-label="Cantidad a la que equivale la presentación"
+                              value={pr.qty}
+                              onChange={(e) => {
+                                const copy = [...presentations];
+                                copy[idx] = { ...pr, qty: Number(e.target.value) };
+                                setPresentations(copy);
+                              }}
+                            />
+                            <select
+                              className="field-input w-28 font-semibold"
+                              aria-label="Unidad de la equivalencia"
+                              value={pr.unitId || baseUnitId}
+                              onChange={(e) => {
+                                const copy = [...presentations];
+                                const v = e.target.value === baseUnitId ? '' : e.target.value;
+                                copy[idx] = { ...pr, unitId: v, perUnit: v ? pr.perUnit : 1 };
+                                setPresentations(copy);
+                              }}
+                            >
+                              {!baseUnitId && <option value="">und</option>}
+                              {catalog.units.map((u) => (
+                                <option key={u.id} value={u.id}>
+                                  {u.abbreviation}
+                                  {u.id === baseUnitId ? ' (base)' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          {pr.unitId && baseUnitId && pr.unitId !== baseUnitId && (
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                              1 {catalog.units.find((u) => u.id === pr.unitId)?.abbreviation} =
+                              <input
+                                type="number"
+                                min={0.0001}
+                                step="0.0001"
+                                className="field-input w-20 py-1 text-right text-xs"
+                                aria-label="Conversión a la unidad base"
+                                value={pr.perUnit}
+                                onChange={(e) => {
+                                  const copy = [...presentations];
+                                  copy[idx] = { ...pr, perUnit: Number(e.target.value) };
+                                  setPresentations(copy);
+                                }}
+                              />
+                              {selectedUnit?.abbreviation ?? 'und'} · descuenta{' '}
+                              {round2(baseFactor(pr.qty, pr.unitId, baseUnitId, pr.perUnit))} {selectedUnit?.abbreviation ?? 'und'}
+                            </div>
+                          )}
                         </td>
                         <td>
                           <input
