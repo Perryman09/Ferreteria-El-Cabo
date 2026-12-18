@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { logoMain } from '@/assets/logos';
+import { InstallAppButton } from '@/components/InstallAppButton';
 import {
   AlertTriangle,
   Award,
@@ -683,6 +684,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <InstallAppButton />
               {!ctx.isLocalMode && (
                 <SyncStatusIndicator
                   state={syncState}
