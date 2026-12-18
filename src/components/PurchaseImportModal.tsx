@@ -44,10 +44,14 @@ export interface ImportedPurchaseLine {
 interface PurchaseImportModalProps {
   open: boolean;
   initialSupplierId: string;
+  initialInvoiceNumber?: string;
+  initialInvoiceDate?: string;
   purchaseTaxRate: number;
   onClose: () => void;
   onImported: (result: {
     supplierId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
     lines: ImportedPurchaseLine[];
     newProducts: number;
     /**
@@ -148,10 +152,26 @@ const SOURCE_LABEL: Record<MatchSource, string> = {
   nuevo: 'Producto nuevo',
 };
 
-export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, onClose, onImported }: PurchaseImportModalProps) {
+/** Fecha local de hoy (aaaa-mm-dd). */
+function localToday(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+export function PurchaseImportModal({
+  open,
+  initialSupplierId,
+  initialInvoiceNumber = '',
+  initialInvoiceDate,
+  purchaseTaxRate,
+  onClose,
+  onImported,
+}: PurchaseImportModalProps) {
   const { ctx, catalog, searchIndex, notify } = useApp();
   const [step, setStep] = useState<'file' | 'map' | 'review'>('file');
   const [supplierId, setSupplierId] = useState(initialSupplierId);
+  const [invoiceNumber, setInvoiceNumber] = useState(initialInvoiceNumber);
+  const [invoiceDate, setInvoiceDate] = useState(() => initialInvoiceDate || localToday());
   const [pickerRow, setPickerRow] = useState<number | null>(null);
   const [suggestWarnOpen, setSuggestWarnOpen] = useState(false);
   // Advertencia de código de barras ya registrado (fila nueva del paso 3)
@@ -169,6 +189,8 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
     if (!open) return;
     setStep('file');
     setSupplierId(initialSupplierId);
+    setInvoiceNumber(initialInvoiceNumber);
+    setInvoiceDate(initialInvoiceDate || localToday());
     setPickerRow(null);
     setSuggestWarnOpen(false);
     setFile(null);
@@ -629,7 +651,7 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
       return idMap;
       };
 
-      onImported({ supplierId, lines, newProducts: pendingIds.size, commitNew });
+      onImported({ supplierId, invoiceNumber, invoiceDate, lines, newProducts: pendingIds.size, commitNew });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -684,11 +706,35 @@ export function PurchaseImportModal({ open, initialSupplierId, purchaseTaxRate, 
           {rows.length - counts.skip} línea(s) · Subtotal {formatMoney(subtotal)} · IVA {purchaseTaxRate}% {formatMoney(taxAmount)} ·{' '}
           <span className="text-base">Total {formatMoney(round2(subtotal + taxAmount))}</span>
         </div>
+        <label className="flex items-center gap-1.5 text-xs font-bold">
+          N.º factura
+          <input
+            className="field-input w-28 py-1 text-sm"
+            value={invoiceNumber}
+            onChange={(e) => setInvoiceNumber(e.target.value)}
+            placeholder="Opcional"
+          />
+        </label>
+        <label className="flex items-center gap-1.5 text-xs font-bold">
+          Fecha
+          <input
+            type="date"
+            className="field-input w-36 py-1 text-sm"
+            value={invoiceDate}
+            onChange={(e) => setInvoiceDate(e.target.value)}
+          />
+        </label>
         <button type="button" className="btn" onClick={() => setStep('map')} disabled={busy}>
           Atrás
         </button>
-        <button type="button" className="btn btn-charge" onClick={() => void finish()} disabled={busy}>
-          <CheckCircle2 size={16} /> {busy ? 'Cargando...' : 'Cargar a la compra'}
+        <button
+          type="button"
+          className="btn btn-charge"
+          onClick={() => void finish()}
+          disabled={busy}
+          title="Crea los productos nuevos, registra la compra y suma el stock"
+        >
+          <CheckCircle2 size={16} /> {busy ? 'Guardando...' : 'Guardar compra'}
         </button>
       </>
     );

@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { logoMain } from '@/assets/logos';
 import { InstallAppButton } from '@/components/InstallAppButton';
+import { getLeaveGuard, setLeaveGuard } from '@/lib/leaveGuard';
 import {
   AlertTriangle,
   Award,
@@ -322,11 +323,14 @@ export function AppShell({ children }: { children: ReactNode }) {
     return acc;
   }, []);
 
+  // Aviso de salida registrado por la página actual (p. ej. compra sin guardar)
+  const leaveGuard = pendingLeaveTarget ? getLeaveGuard() : null;
+
   const requestNavigate = (to: string) => {
     setDrawerMenuOpen(false);
     setMobileMenuOpen(false);
     if (to === location.pathname) return;
-    if (isPosFocus && cartLines.length > 0) {
+    if ((isPosFocus && cartLines.length > 0) || getLeaveGuard()) {
       setPendingLeaveTarget(to);
       return;
     }
@@ -835,13 +839,15 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-label="Confirmar salida del Punto de Venta"
         >
           <div className="modal-panel w-full max-w-md p-5">
-            <h2 className="text-base font-semibold">Venta en curso sin cobrar</h2>
+            <h2 className="text-base font-semibold">{leaveGuard ? leaveGuard.title : 'Venta en curso sin cobrar'}</h2>
             <p className="mt-1.5 mb-5 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
-              El carrito conserva {cartLines.length} artículo(s) guardados localmente. ¿Desea cambiar de módulo ahora?
+              {leaveGuard
+                ? leaveGuard.message
+                : `El carrito conserva ${cartLines.length} artículo(s) guardados localmente. ¿Desea cambiar de módulo ahora?`}
             </p>
             <div className="flex justify-end gap-2">
               <button type="button" className="btn text-xs" onClick={() => setPendingLeaveTarget(null)}>
-                Seguir en el POS
+                {leaveGuard ? 'Seguir editando' : 'Seguir en el POS'}
               </button>
               <button
                 type="button"
@@ -849,10 +855,11 @@ export function AppShell({ children }: { children: ReactNode }) {
                 onClick={() => {
                   const target = pendingLeaveTarget;
                   setPendingLeaveTarget(null);
+                  setLeaveGuard(null);
                   navigate(target);
                 }}
               >
-                Cambiar de módulo
+                {leaveGuard ? 'Salir y descartar' : 'Cambiar de módulo'}
               </button>
             </div>
           </div>

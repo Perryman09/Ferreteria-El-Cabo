@@ -22,6 +22,7 @@ import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { ProductFormModal } from '@/components/ProductFormModal';
+import { setLeaveGuard } from '@/lib/leaveGuard';
 import { PurchaseImportModal, type ImportedPurchaseLine } from '@/components/PurchaseImportModal';
 import { useApp } from '@/context/AppContext';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
@@ -135,6 +136,29 @@ export function PurchasesPage() {
   useEffect(() => {
     void loadHistory();
   }, [loadHistory]);
+
+  // Aviso al salir con una compra sin guardar (menú lateral, cerrar pestaña o recargar).
+  // Salir no guarda nada: los productos nuevos importados solo se crean al registrar la compra.
+  const hasDraft = lines.some((l) => l.product_id);
+  useEffect(() => {
+    if (!hasDraft) {
+      setLeaveGuard(null);
+      return;
+    }
+    setLeaveGuard({
+      title: 'Tienes una compra sin guardar',
+      message: '¿Salir y descartarla? No se guardará la compra ni se crearán los productos nuevos de la factura.',
+    });
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      setLeaveGuard(null);
+    };
+  }, [hasDraft]);
 
   // Precarga de producto al llegar desde el Dashboard («Comprar»)
   const prefillProductId = (location.state as { prefillProductId?: string } | null)?.prefillProductId ?? null;
@@ -334,29 +358,35 @@ export function PurchasesPage() {
   };
 
   /** Agrega las líneas importadas desde la factura CSV/Excel (reemplaza las filas vacías). */
-  const handleImportedLines = (result: {
+  const handleImportedLines = async (result: {
     supplierId: string;
+    invoiceNumber: string;
+    invoiceDate: string;
     lines: ImportedPurchaseLine[];
     newProducts: number;
     commitNew: (barcodes: Map<string, string>) => Promise<Map<string, string>>;
   }) => {
-    setImportOpen(false);
     pendingCommitsRef.current.push(result.commitNew);
+    const imported: PurchaseDraftLine[] = result.lines.map((l) => ({
+      id: crypto.randomUUID(),
+      ...l,
+      barcode: l.barcode ?? catalog.products.find((p) => p.id === l.product_id)?.barcode ?? '',
+    }));
+    const draft = [...lines.filter((l) => l.product_id), ...imported];
     if (result.supplierId) setSupplierId(result.supplierId);
-    setLines((prev) => [
-      ...prev.filter((l) => l.product_id),
-      ...result.lines.map((l) => ({
-        id: crypto.randomUUID(),
-        ...l,
-        barcode: l.barcode ?? catalog.products.find((p) => p.id === l.product_id)?.barcode ?? '',
-      })),
-    ]);
-    notify(
-      `${result.lines.length} línea(s) cargadas desde la factura${
-        result.newProducts > 0 ? `; ${result.newProducts} producto(s) nuevo(s) se crearán al registrar la compra` : ''
-      }. Revise y registre la compra.`,
-      'ok',
-    );
+    setInvoiceNumber(result.invoiceNumber);
+    setInvoiceDate(result.invoiceDate);
+    setLines(draft);
+    setImportOpen(false);
+    // «Guardar compra» desde Importar Factura: se registra de una vez (productos nuevos + compra + stock)
+    const ok = await savePurchase(draft, {
+      supplierId: result.supplierId || supplierId,
+      invoiceNumber: result.invoiceNumber,
+      invoiceDate: result.invoiceDate,
+    });
+    if (!ok) {
+      notify('La compra no se guardó: las líneas quedaron en Nueva Compra para corregir y registrar.', 'warn');
+    }
   };
 
   const startPurchaseForSupplier = (sup: SupplierRow) => {
@@ -367,11 +397,21 @@ export function PurchasesPage() {
 
   const handleSubmitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    let valid = lines.filter((l) => l.product_id && l.quantity > 0 && l.factor > 0);
+    await savePurchase(lines, { supplierId, invoiceNumber, invoiceDate });
+  };
+
+  /** Registra la compra (crea antes los productos nuevos importados). Usado por Nueva Compra e Importar Factura. */
+  const savePurchase = async (
+    draft: PurchaseDraftLine[],
+    header: { supplierId: string; invoiceNumber: string; invoiceDate: string },
+  ): Promise<boolean> => {
+    let valid = draft.filter((l) => l.product_id && l.quantity > 0 && l.factor > 0);
     if (valid.length === 0) {
       notify('Agregue al menos un producto válido con cantidad mayor a cero.', 'warn');
-      return;
+      return false;
     }
+    const sub = round2(valid.reduce((acc, l) => acc + round2((l.quantity || 0) * (l.unit_cost || 0)), 0));
+    const taxTotal = round2((sub * purchaseTaxRate) / 100);
     setBusy(true);
     try {
       // Productos nuevos de «Importar Factura»: se crean ahora, justo antes de registrar la compra
@@ -395,12 +435,12 @@ export function PurchasesPage() {
         await refreshCatalog();
       }
       const res = await registerPurchase({
-        supplier_id: supplierId || null,
-        invoice_number: invoiceNumber.trim(),
-        invoice_date: invoiceDate,
+        supplier_id: header.supplierId || null,
+        invoice_number: header.invoiceNumber.trim(),
+        invoice_date: header.invoiceDate,
         cost_method: costMethod,
         update_cost: updateCost,
-        tax_total: effectiveTax,
+        tax_total: taxTotal,
         notes: notes.trim(),
         items: valid.map((l) => ({
           product_id: l.product_id,
@@ -439,8 +479,10 @@ export function PurchasesPage() {
           : `Compra registrada (${formatMoney(res.purchase.total)}). Stock incrementado${updateCost ? ' y costos actualizados' : ''}.`,
         res.margin_warnings.length > 0 ? 'warn' : 'ok',
       );
+      return true;
     } catch (err) {
       notify(toErrorMessage(err), 'danger');
+      return false;
     } finally {
       setBusy(false);
     }
@@ -1762,9 +1804,11 @@ export function PurchasesPage() {
       <PurchaseImportModal
         open={importOpen}
         initialSupplierId={supplierId}
+        initialInvoiceNumber={invoiceNumber}
+        initialInvoiceDate={invoiceDate}
         purchaseTaxRate={purchaseTaxRate}
         onClose={() => setImportOpen(false)}
-        onImported={handleImportedLines}
+        onImported={(r) => void handleImportedLines(r)}
       />
     </BentoGrid>
   );
