@@ -145,10 +145,17 @@ function pctChange(current: number, previous: number): number | null {
   return ((current - previous) / Math.abs(previous)) * 100;
 }
 
+/** Fecha local (no UTC) en aaaa-mm-dd: de noche no se adelanta al día siguiente. */
+const localDay = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+// El Dashboard siempre abre en «Hoy» (los filtros no se guardan entre visitas).
 const DEFAULT_FILTERS: DashboardFilters = {
-  datePreset: 'month',
-  customFrom: new Date().toISOString().slice(0, 10),
-  customTo: new Date().toISOString().slice(0, 10),
+  datePreset: 'today',
+  customFrom: localDay(),
+  customTo: localDay(),
   categoryIds: [],
   brandId: 'all',
   paymentFilter: 'all',
@@ -190,7 +197,7 @@ export function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [seeding, setSeeding] = useState(false);
 
-  const [filters, setFilters] = useState<DashboardFilters>(DEFAULT_FILTERS);
+  const [filters, setFilters] = useState<DashboardFilters>(() => ({ ...DEFAULT_FILTERS, customFrom: localDay(), customTo: localDay() }));
   const [opsTab, setOpsTab] = useState<OpsTableTab>('top_products');
   const [topRankBy, setTopRankBy] = useState<'revenue' | 'profit' | 'units'>('revenue');
   const [reorderSubFilter, setReorderSubFilter] = useState<'all' | 'out' | 'low'>('all');
