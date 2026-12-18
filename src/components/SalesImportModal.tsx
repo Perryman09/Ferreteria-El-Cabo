@@ -5,7 +5,16 @@ import { sheetRowsKeepingCodes } from '@/lib/sheetRows';
 import { useApp } from '@/context/AppContext';
 import { formatMoney, round2 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
-import { importHistoricalSales, type ImportSaleInput } from '@/services/posBackend';
+import { importHistoricalSales, saveProductComplete, type ImportSaleInput } from '@/services/posBackend';
+import {
+  SUMMARY_PRODUCT_NAME,
+  SUMMARY_PRODUCT_SKU,
+  isGenericCustomer,
+  isSummaryLineName,
+  isTotalsRow,
+  parseSaleDate as parseDate,
+  toNum,
+} from '@/lib/salesImportParse';
 import { toErrorMessage } from '@/services/syncEngine';
 import type { PaymentMethod } from '@/types/database';
 import { LargeModal } from '@/components/ui/LargeModal';
@@ -28,13 +37,14 @@ type FieldKey =
   | 'producto'
   | 'cantidad'
   | 'precio'
-  | 'descuento';
+  | 'descuento'
+  | 'total';
 
 const FIELDS: Array<{ key: FieldKey; aliases: string[] }> = [
-  { key: 'factura', aliases: ['factura', 'folio', 'nro_factura', 'numero_factura', 'no_factura', 'documento', 'venta', 'ticket'] },
+  { key: 'factura', aliases: ['factura', 'factura_no', 'numero_de_factura', 'no_de_factura', 'invoice', 'folio', 'nro_factura', 'numero_factura', 'no_factura', 'documento', 'venta', 'ticket'] },
   { key: 'fecha', aliases: ['fecha', 'date', 'fecha_venta', 'fecha_factura'] },
-  { key: 'cliente', aliases: ['cliente', 'nombre_cliente', 'customer', 'ruc', 'cedula', 'ruc_cliente'] },
-  { key: 'forma_pago', aliases: ['forma_pago', 'forma_de_pago', 'metodo_pago', 'pago', 'tipo_pago', 'payment'] },
+  { key: 'cliente', aliases: ['cliente', 'nombre_cliente', 'nombre_del_cliente', 'customer', 'ruc', 'cedula', 'ruc_cliente'] },
+  { key: 'forma_pago', aliases: ['forma_pago', 'forma_de_pago', 'metodo_pago', 'metodo_de_pago', 'pago', 'tipo_pago', 'payment'] },
   { key: 'referencia_pago', aliases: ['referencia_pago', 'referencia', 'ref_pago', 'no_transferencia'] },
   { key: 'codigo_barras', aliases: ['codigo_barras', 'cod_barras', 'barcode', 'ean', 'codigo_de_barras'] },
   { key: 'sku', aliases: ['sku', 'codigo', 'cod', 'code', 'item', 'codigo_producto'] },
@@ -42,6 +52,8 @@ const FIELDS: Array<{ key: FieldKey; aliases: string[] }> = [
   { key: 'cantidad', aliases: ['cantidad', 'cant', 'qty', 'unidades'] },
   { key: 'precio', aliases: ['precio', 'precio_unitario', 'p_unitario', 'pu', 'precio_venta', 'unit_price', 'valor_unitario'] },
   { key: 'descuento', aliases: ['descuento', 'desc', 'descuento_c$', 'descuento_cordobas', 'discount'] },
+  // Total de la factura: para reportes que solo traen totales (sin detalle de productos)
+  { key: 'total', aliases: ['total', 'total_pagado', 'total_venta', 'total_factura', 'monto_total', 'importe_total'] },
 ];
 
 const MAX_ROWS = 3000;
@@ -58,6 +70,12 @@ const SALES_COLUMNS: Array<{ key: string; required: boolean; description: string
   { key: 'cantidad', required: true, description: 'Cantidad vendida (acepta «10.00 Unidad»).', example: '2' },
   { key: 'precio', required: false, description: 'Precio unitario final. Vacío = precio actual del producto.', example: '250' },
   { key: 'descuento', required: false, description: 'Descuento en C$ de la línea.', example: '0' },
+  {
+    key: 'total',
+    required: false,
+    description: 'Solo para ventas sin detalle (reporte de totales del sistema anterior): total de la factura. Se registra como «Venta migrada (sin detalle)».',
+    example: '476.70',
+  },
 ];
 
 const METHOD_ALIASES: Array<{ method: PaymentMethod; words: string[] }> = [
@@ -76,16 +94,6 @@ const normHeader = (h: string) =>
     .trim()
     .replace(/[^a-z0-9$]+/g, '_')
     .replace(/^_+|_+$/g, '');
-
-function toNum(v: unknown): number {
-  if (typeof v === 'number') return Number.isFinite(v) ? v : NaN;
-  // Acepta «C$ 1,150.00», «10.00 Unidad», «2,5»: se toma el primer número del texto.
-  const raw = String(v ?? '').replace(/C\$/gi, '').trim();
-  const m = raw.match(/-?\d[\d.,]*/);
-  if (!m) return NaN;
-  const s = m[0].replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.');
-  return Number(s);
-}
 
 /** Todas las variantes de encabezado reconocidas (para ubicar la fila de encabezados). */
 const ALL_ALIASES = new Set(FIELDS.flatMap((f) => f.aliases));
@@ -108,38 +116,10 @@ function findHeaderRow(sheet: XLSX.WorkSheet): number {
   return best;
 }
 
-/** Acepta Date de Excel, ISO (2026-12-31) y dd/mm/aaaa. Devuelve ISO o null si es inválida. */
-function parseDate(v: unknown): string | null {
-  if (v instanceof Date) {
-    if (Number.isNaN(v.getTime())) return null;
-    const d = new Date(v.getFullYear(), v.getMonth(), v.getDate(), 12, 0, 0);
-    return d.toISOString();
-  }
-  const s = String(v ?? '').trim();
-  if (!s) return null;
-  let y: number;
-  let m: number;
-  let d: number;
-  let mt = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
-  if (mt) {
-    y = +mt[1];
-    m = +mt[2];
-    d = +mt[3];
-  } else {
-    mt = s.match(/^(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2,4})/);
-    if (!mt) return null;
-    d = +mt[1];
-    m = +mt[2];
-    y = +mt[3];
-    if (y < 100) y += 2000;
-  }
-  const dt = new Date(y, m - 1, d, 12, 0, 0);
-  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
-  return dt.toISOString();
-}
-
 interface PreviewLine {
   rowNo: number;
+  /** Venta sin detalle de productos: se registra con el producto genérico «Venta migrada (sin detalle)». */
+  summary: boolean;
   productId: string | null;
   productName: string;
   quantity: number;
@@ -161,7 +141,7 @@ interface PreviewSale {
 }
 
 export function SalesImportModal({ open, onClose, onImported }: SalesImportModalProps) {
-  const { catalog, customers, notify, refreshCatalog } = useApp();
+  const { ctx, catalog, customers, notify, refreshCatalog } = useApp();
   const [fileState, setFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -202,14 +182,17 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
     try {
       const isCsv = file.name.toLowerCase().endsWith('.csv');
       const wb = isCsv
-        ? XLSX.read(await file.text(), { type: 'string', cellDates: true })
+        ? // raw: los valores quedan como texto (fechas sin desfase de zona horaria, facturas «0002» con ceros)
+          XLSX.read(await file.text(), { type: 'string', raw: true })
         : XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
       const sheet = wb.Sheets[wb.SheetNames[0]];
       if (!sheet) throw new Error('El archivo no contiene hojas con datos.');
       const headerRow = findHeaderRow(sheet);
       const data = sheetRowsKeepingCodes(sheet, { range: headerRow })
         // Filas totalmente vacías (separadores, pies de página) se ignoran
-        .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''));
+        .filter((r) => Object.values(r).some((v) => String(v ?? '').trim() !== ''))
+        // Fila de totales al pie del reporte («Total: (29 ventas del filtro)»)
+        .filter((r) => !isTotalsRow(Object.values(r)));
       if (data.length === 0) throw new Error('El archivo no tiene filas.');
       if (data.length > MAX_ROWS) throw new Error(`El archivo excede el máximo de ${MAX_ROWS} líneas.`);
 
@@ -221,15 +204,17 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
         col[f.key] = hit ?? '';
         if (hit) used.add(hit);
       }
-      if (!col.cantidad) {
+      if (!col.cantidad && !col.total) {
         throw new Error(
           `Falta la columna "cantidad". Columnas encontradas: ${hdrs.filter((h) => !h.startsWith('__EMPTY')).join(', ') || '(ninguna)'}. ` +
             'El archivo debe tener una fila por producto vendido (use «Descargar plantilla CSV»).',
         );
       }
-      if (!col.producto && !col.sku && !col.codigo_barras) {
-        throw new Error('Falta una columna para identificar el producto (producto, sku o codigo_barras).');
+      if (!col.producto && !col.sku && !col.codigo_barras && !col.total) {
+        throw new Error('Falta una columna para identificar el producto (producto, sku o codigo_barras) o el total de la factura.');
       }
+      // Reporte con solo totales por factura (sin columnas de producto): todas las ventas son resumen
+      const summaryFile = !col.producto && !col.sku && !col.codigo_barras;
 
       const products = catalog.products.filter((p) => p.active && !p.is_kit);
       const byBarcode = new Map<string, (typeof products)[number]>();
@@ -265,7 +250,7 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
           let customerId: string | null = null;
           let customerLabel = 'Consumidor final';
           const errs: string[] = [];
-          if (custRaw) {
+          if (custRaw && !isGenericCustomer(custRaw)) {
             customerId = custByTax.get(custRaw.toLowerCase()) ?? custByName.get(normalizeSearch(custRaw)) ?? null;
             customerLabel = customerId ? custRaw : `${custRaw} (no registrado → consumidor final)`;
           }
@@ -303,6 +288,31 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
         const qty = toNum(get(row, 'cantidad'));
         const priceRaw = toNum(get(row, 'precio'));
         const discRaw = toNum(get(row, 'descuento'));
+        const totalRaw = toNum(get(row, 'total'));
+        // Venta sin detalle: archivo de totales, o línea «Venta migrada…» sin SKU ni código de barras
+        if (!prod && !bc && !sku && (summaryFile || isSummaryLineName(name))) {
+          const amount = !Number.isNaN(totalRaw)
+            ? round2(totalRaw)
+            : !Number.isNaN(priceRaw)
+              ? round2(priceRaw * (qty > 0 ? qty : 1))
+              : NaN;
+          const disc = Number.isNaN(discRaw) ? 0 : round2(Math.max(0, discRaw));
+          let err: string | null = null;
+          if (!(amount > 0)) err = 'Total de la factura inválido';
+          else if (disc > amount) err = 'El descuento supera el total';
+          sale.lines.push({
+            rowNo,
+            summary: true,
+            productId: null,
+            productName: `${SUMMARY_PRODUCT_NAME}${name ? ` · ${name}` : ''}`,
+            quantity: 1,
+            unitPrice: amount > 0 ? amount : 0,
+            discount: disc,
+            error: err,
+          });
+          if (!err) sale.total = round2(sale.total + amount - disc);
+          return;
+        }
         let lineErr: string | null = null;
         if (!prod) lineErr = `Producto no encontrado: "${name || sku || bc || '—'}"`;
         else if (!(qty > 0)) lineErr = 'Cantidad inválida';
@@ -313,6 +323,7 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
         if (!lineErr && discount > gross) lineErr = 'El descuento supera el importe de la línea';
         sale.lines.push({
           rowNo,
+          summary: false,
           productId: prod?.id ?? null,
           productName: prod?.name ?? (name || sku || bc || '—'),
           quantity: qty > 0 ? qty : 0,
@@ -340,25 +351,87 @@ export function SalesImportModal({ open, onClose, onImported }: SalesImportModal
   const invalid = useMemo(() => (sales ?? []).filter((s) => s.errors.length > 0), [sales]);
   const validTotal = useMemo(() => valid.reduce((a, s) => round2(a + s.total), 0), [valid]);
 
+  /** Busca (o crea, inactivo, sin stock ni costo) el producto genérico de las ventas sin detalle. */
+  const ensureSummaryProduct = async (): Promise<string> => {
+    const existing = catalog.products.find((p) => (p.sku ?? '').toUpperCase() === SUMMARY_PRODUCT_SKU);
+    if (existing) return existing.id;
+    if (!ctx) throw new Error('No hay sucursal activa.');
+    const unit =
+      catalog.units.find((u) => /^(und|u|unid|unidad)$/i.test(u.abbreviation ?? '') || /^unidad/i.test(u.name)) ?? catalog.units[0];
+    if (!unit) throw new Error('No hay unidades de medida registradas; cree la unidad «Unidad» antes de importar.');
+    const saved = await saveProductComplete({
+      branch_id: ctx.branch.id,
+      sku: SUMMARY_PRODUCT_SKU,
+      barcode: null,
+      name: SUMMARY_PRODUCT_NAME,
+      specs: null,
+      description: 'Ventas importadas del sistema anterior que solo traen el total de la factura. No se vende en el POS.',
+      brand_id: null,
+      category_id: null,
+      subcategory_id: null,
+      base_unit_id: unit.id,
+      cost: 0,
+      price: 0,
+      is_taxable: false,
+      tax_rate: 0,
+      min_margin_pct: 0,
+      initial_stock: 0,
+      min_stock: 0,
+      reorder_qty: 0,
+      allow_fraction: false,
+      price_locked: true,
+      is_kit: false,
+      aisle: null,
+      shelf: null,
+      bin: null,
+      preferred_supplier_id: null,
+      active: false,
+      presentations: [],
+      aliases: [],
+      kitComponents: [],
+      relations: [],
+    });
+    await refreshCatalog();
+    return saved.id;
+  };
+
   const doImport = async () => {
     if (valid.length === 0) return;
     setBusy(true);
     setError(null);
     try {
-      const payload: ImportSaleInput[] = valid.map((s) => ({
+      // Ventas sin detalle: se usan con un producto genérico inactivo (no aparece en el POS) y nunca
+      // descuentan stock.
+      let summaryProductId: string | null = null;
+      if (valid.some((s) => s.lines.some((l) => l.summary))) {
+        summaryProductId = await ensureSummaryProduct();
+      }
+      const toPayload = (s: PreviewSale): ImportSaleInput => ({
         ref: s.ref,
         date: s.date as string,
         customer_id: s.customerId,
         method: s.method,
         payment_reference: s.paymentRef,
         items: s.lines.map((l) => ({
-          product_id: l.productId as string,
+          product_id: (l.summary ? summaryProductId : l.productId) as string,
           quantity: l.quantity,
           unit_price: l.unitPrice,
           discount: l.discount,
         })),
-      }));
-      const res = await importHistoricalSales(payload, { deductStock });
+      });
+      const summarySales = valid.filter((s) => s.lines.some((l) => l.summary));
+      const detailSales = valid.filter((s) => !s.lines.some((l) => l.summary));
+      const res = { imported: 0, skipped: 0 };
+      if (summarySales.length > 0) {
+        const r = await importHistoricalSales(summarySales.map(toPayload), { deductStock: false });
+        res.imported += r.imported;
+        res.skipped += r.skipped;
+      }
+      if (detailSales.length > 0) {
+        const r = await importHistoricalSales(detailSales.map(toPayload), { deductStock });
+        res.imported += r.imported;
+        res.skipped += r.skipped;
+      }
       notify(
         res.skipped > 0
           ? `${res.imported} ventas importadas; ${res.skipped} ya existían y se omitieron.`
