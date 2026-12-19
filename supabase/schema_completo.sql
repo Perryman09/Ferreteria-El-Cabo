@@ -472,6 +472,10 @@ create table if not exists public.purchases (
   user_id uuid not null references public.profiles(id),
   created_at timestamptz not null default now()
 );
+-- Origen del pago de la compra: caja (salida de efectivo del turno) o fuera de caja (otros fondos)
+alter table public.purchases add column if not exists paid_from_register boolean not null default false;
+alter table public.purchases add column if not exists session_id uuid references public.cash_sessions(id);
+alter table public.purchases add column if not exists cash_movement_id bigint references public.cash_movements(id);
 
 create table if not exists public.purchase_items (
   id bigint generated always as identity primary key,
@@ -1530,14 +1534,29 @@ declare
   v_method text := coalesce(p_payload->>'cost_method', 'average');
   v_update_cost boolean := coalesce((p_payload->>'update_cost')::boolean, true);
   v_warnings jsonb := '[]'::jsonb;
+  v_from_register boolean := coalesce((p_payload->>'paid_from_register')::boolean, false);
+  v_session public.cash_sessions;
+  v_mov public.cash_movements;
 begin
   if jsonb_array_length(coalesce(p_payload->'items', '[]'::jsonb)) = 0 then raise exception 'La compra no tiene artículos'; end if;
   perform public.rpc_write_begin();
 
-  insert into public.purchases(branch_id, supplier_id, invoice_number, invoice_date, cost_method, tax_total, notes, user_id)
+  -- Origen del pago: si sale de la caja, la caja debe estar abierta (se registra una salida de efectivo)
+  if v_from_register then
+    select * into v_session from public.cash_sessions
+     where id = nullif(p_payload->>'session_id', '')::uuid for update;
+    if v_session.id is null or v_session.status <> 'open' then
+      raise exception 'La caja no está abierta: registre la compra como «fuera de caja» o abra la caja';
+    end if;
+    if v_session.branch_id <> v_profile.branch_id then raise exception 'Caja de otra sucursal'; end if;
+  end if;
+
+  insert into public.purchases(branch_id, supplier_id, invoice_number, invoice_date, cost_method, tax_total, notes, user_id,
+                               paid_from_register, session_id)
   values (v_profile.branch_id, nullif(p_payload->>'supplier_id', '')::uuid, p_payload->>'invoice_number',
           coalesce(nullif(p_payload->>'invoice_date', '')::date, current_date), v_method,
-          coalesce((p_payload->>'tax_total')::numeric, 0), p_payload->>'notes', v_profile.id)
+          coalesce((p_payload->>'tax_total')::numeric, 0), p_payload->>'notes', v_profile.id,
+          v_from_register, case when v_from_register then v_session.id end)
   returning * into v_purchase;
 
   for v_item in select * from jsonb_array_elements(p_payload->'items') loop
@@ -1590,8 +1609,17 @@ begin
   update public.purchases set subtotal = v_subtotal, total = v_subtotal + tax_total where id = v_purchase.id
   returning * into v_purchase;
 
+  if v_from_register and v_purchase.total > 0 then
+    insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, user_id)
+    values (v_session.id, v_session.branch_id, v_session.register_id, 'withdrawal', -v_purchase.total, '[]'::jsonb,
+            'Compra' || coalesce(' #' || nullif(btrim(v_purchase.invoice_number), ''), ''), v_profile.id)
+    returning * into v_mov;
+    update public.purchases set cash_movement_id = v_mov.id where id = v_purchase.id returning * into v_purchase;
+  end if;
+
   perform public.write_audit('purchases.create', 'purchases', v_purchase.id::text,
-    jsonb_build_object('invoice', v_purchase.invoice_number, 'total', v_purchase.total), null);
+    jsonb_build_object('invoice', v_purchase.invoice_number, 'total', v_purchase.total, 'from_register', v_from_register),
+    case when v_from_register then v_session.register_id end);
   return jsonb_build_object('purchase', to_jsonb(v_purchase), 'margin_warnings', v_warnings);
 end $$;
 

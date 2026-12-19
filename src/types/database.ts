@@ -358,6 +358,10 @@ export type PurchaseRow = {
   notes: string | null;
   user_id: string;
   created_at: string;
+  /** true: se pagó con el efectivo de la caja (salida en el turno). false/ausente: fuera de caja. */
+  paid_from_register?: boolean;
+  session_id?: string | null;
+  cash_movement_id?: number | null;
 };
 
 export type PurchaseItemRow = {

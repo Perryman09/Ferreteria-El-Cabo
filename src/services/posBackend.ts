@@ -3303,6 +3303,9 @@ export async function registerPurchase(params: {
   update_cost?: boolean;
   tax_total: number;
   notes: string;
+  /** Origen del pago: true = sale del efectivo de la caja abierta; false = fuera de caja (otros fondos). */
+  paid_from_register?: boolean;
+  session_id?: string | null;
   items: Array<{ product_id: string; unit_name: string; quantity: number; factor: number; unit_cost: number }>;
 }): Promise<{
   purchase: PurchaseRow;
@@ -3314,6 +3317,13 @@ export async function registerPurchase(params: {
     const copy = structuredClone(state);
     const profile = assertLocalPerm(copy, 'purchases.manage');
     if (params.items.length === 0) throw new Error('La compra no tiene artículos');
+    const fromRegister = params.paid_from_register === true;
+    const paySession = fromRegister
+      ? copy.sessions.find((s) => s.id === params.session_id && s.status === 'open')
+      : undefined;
+    if (fromRegister && !paySession) {
+      throw new Error('La caja no está abierta: registre la compra como «fuera de caja» o abra la caja');
+    }
     const now = new Date().toISOString();
     const purchaseId = uid();
     let subtotal = 0;
@@ -3392,7 +3402,27 @@ export async function registerPurchase(params: {
       notes: params.notes || null,
       user_id: profile.id,
       created_at: now,
+      paid_from_register: fromRegister,
+      session_id: paySession?.id ?? null,
+      cash_movement_id: null,
     };
+    if (paySession && purchase.total > 0) {
+      const movId = copy.counters.seq++;
+      copy.cashMovements.push({
+        id: movId,
+        session_id: paySession.id,
+        branch_id: paySession.branch_id,
+        register_id: paySession.register_id,
+        movement_type: 'withdrawal',
+        amount: -purchase.total,
+        breakdown: [] as unknown as Json,
+        reason: `Compra${purchase.invoice_number ? ` #${purchase.invoice_number}` : ''}`,
+        sale_id: null,
+        user_id: profile.id,
+        created_at: now,
+      });
+      purchase.cash_movement_id = movId;
+    }
     copy.purchases.unshift(purchase);
     pushLocalAudit(copy, 'purchases.create', 'purchases', purchase.id, {
       invoice: purchase.invoice_number,
@@ -3451,6 +3481,9 @@ export async function registerPurchase(params: {
       notes: params.notes || null,
       user_id: ctx?.profile.id ?? '',
       created_at: new Date().toISOString(),
+      paid_from_register: params.paid_from_register === true,
+      session_id: params.paid_from_register ? (params.session_id ?? null) : null,
+      cash_movement_id: null,
     },
     margin_warnings: [],
   };

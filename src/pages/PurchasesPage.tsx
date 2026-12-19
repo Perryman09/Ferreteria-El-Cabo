@@ -70,7 +70,8 @@ const EMPTY_SUPPLIER_FORM: Partial<SupplierRow> & { name: string } = {
 };
 
 export function PurchasesPage() {
-  const { ctx, catalog, searchIndex, hasPermission, refreshCatalog, notify } = useApp();
+  const { ctx, catalog, searchIndex, hasPermission, refreshCatalog, notify, activeSession } = useApp();
+  const hasOpenSession = Boolean(activeSession && activeSession.status === 'open');
   const qtyAllowsDecimal = (id: string | null | undefined) => {
     const it = id ? searchIndex.getById(id) : null;
     return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
@@ -101,6 +102,8 @@ export function PurchasesPage() {
   const [updateCost, setUpdateCost] = useState(true);
   const [costMethod, setCostMethod] = useState<'average' | 'last'>('average');
   const [notes, setNotes] = useState('');
+  // Origen del pago: 'register' = sale del efectivo de la caja abierta; 'external' = otros fondos (no toca la caja)
+  const [paySource, setPaySource] = useState<'external' | 'register'>('external');
   const [productSearchQ, setProductSearchQ] = useState('');
   // Los productos se agregan con el buscador rápido o importando la factura
   const [lines, setLines] = useState<PurchaseDraftLine[]>([]);
@@ -479,6 +482,11 @@ export function PurchasesPage() {
     }
     const sub = round2(valid.reduce((acc, l) => acc + round2((l.quantity || 0) * (l.unit_cost || 0)), 0));
     const taxTotal = round2((sub * purchaseTaxRate) / 100);
+    const fromRegister = paySource === 'register';
+    if (fromRegister && !hasOpenSession) {
+      notify('No hay caja abierta: abra la caja o elija «Fuera de caja» como origen del pago.', 'warn');
+      return false;
+    }
     setBusy(true);
     try {
       // Productos nuevos de «Importar Factura»: se crean ahora, justo antes de registrar la compra
@@ -509,6 +517,8 @@ export function PurchasesPage() {
         update_cost: updateCost,
         tax_total: taxTotal,
         notes: notes.trim(),
+        paid_from_register: fromRegister,
+        session_id: fromRegister ? (activeSession?.id ?? null) : null,
         items: valid.map((l) => ({
           product_id: l.product_id,
           unit_name: l.unit_name,
@@ -536,6 +546,7 @@ export function PurchasesPage() {
 
       setInvoiceNumber('');
       setNotes('');
+      setPaySource('external');
       setLines([]);
       pendingCommitsRef.current = [];
       await Promise.all([refreshCatalog(), loadHistory()]);
@@ -543,7 +554,7 @@ export function PurchasesPage() {
       notify(
         res.margin_warnings.length > 0
           ? `Compra ingresada (${formatMoney(res.purchase.total)}) con ${res.margin_warnings.length} alerta(s) de margen.`
-          : `Compra registrada (${formatMoney(res.purchase.total)}). Stock incrementado${updateCost ? ' y costos actualizados' : ''}.`,
+          : `Compra registrada (${formatMoney(res.purchase.total)}). Stock incrementado${updateCost ? ' y costos actualizados' : ''}${fromRegister ? '. Salida registrada en caja' : ''}.`,
         res.margin_warnings.length > 0 ? 'warn' : 'ok',
       );
       return true;
@@ -1325,7 +1336,7 @@ export function PurchasesPage() {
             </div>
 
             <div className="grid gap-3 sm:grid-cols-12">
-              <div className="sm:col-span-7">
+              <div className="sm:col-span-5">
                 <label className="mb-1 block text-xs font-bold">Buscador rápido de productos para agregar</label>
                 <AutocompleteSearch
                   inputClassName="text-sm"
@@ -1338,7 +1349,26 @@ export function PurchasesPage() {
                 />
               </div>
 
-              <div className="sm:col-span-5">
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-bold">Origen del pago</label>
+                <select
+                  className="field-input text-sm font-semibold"
+                  value={paySource}
+                  onChange={(e) => setPaySource(e.target.value as 'external' | 'register')}
+                >
+                  <option value="external">Fuera de caja (otros fondos)</option>
+                  <option value="register" disabled={!hasOpenSession}>
+                    Efectivo de caja{hasOpenSession ? '' : ' (caja cerrada)'}
+                  </option>
+                </select>
+                <p className="mt-1 text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
+                  {paySource === 'register'
+                    ? 'Se registra una salida de efectivo en la caja abierta.'
+                    : 'No afecta el efectivo de caja; sí cuenta en el Dashboard.'}
+                </p>
+              </div>
+
+              <div className="sm:col-span-4">
                 <label className="mb-1 block text-xs font-bold">Notas / Observaciones de recepción</label>
                 <input
                   className="field-input text-sm"
@@ -1783,6 +1813,9 @@ export function PurchasesPage() {
             </div>
 
             <div className="flex-1 space-y-3 overflow-y-auto p-5 text-sm">
+              <div className="text-xs font-semibold">
+                Origen del pago: {viewingPurchase.paid_from_register ? 'Efectivo de caja' : 'Fuera de caja'}
+              </div>
               {viewingPurchase.notes && (
                 <div
                   className="rounded-xl border px-3.5 py-2.5 text-xs font-medium"

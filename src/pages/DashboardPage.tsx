@@ -456,9 +456,16 @@ export function DashboardPage() {
         }
       }
 
+      // Las compras pagadas desde la caja generan una salida de efectivo; ya cuentan en «Compras»,
+      // así que esa salida no se suma otra vez en egresos.
+      const purchaseMovementIds = new Set<number>();
+      for (const pur of dataset.purchases) {
+        if (pur.cash_movement_id != null) purchaseMovementIds.add(pur.cash_movement_id);
+      }
       let cashOutflows = 0;
       for (const mov of dataset.cashMovements) {
         if (mov.movement_type !== 'withdrawal') continue;
+        if (purchaseMovementIds.has(mov.id)) continue;
         if (filters.registerId !== 'all' && mov.register_id !== filters.registerId) continue;
         const t = new Date(mov.created_at).getTime();
         if (t >= startMs && t < endMs) {
