@@ -36,6 +36,8 @@ interface SaleDetailModalProps {
   onReturn?: (doc: SaleDocument) => void;
   /** Si se pasa (solo administrador), muestra el botón «Cambiar fecha». */
   onChangeDate?: (doc: SaleDocument, newDateIso: string, reason: string) => Promise<void>;
+  /** Abre el formulario «Cambiar fecha» directamente (desde el menú de acciones del historial). */
+  startWithDateEdit?: boolean;
 }
 
 /** ISO → valor para <input type="datetime-local"> en hora local. */
@@ -46,7 +48,14 @@ function toLocalInput(iso: string): string {
 }
 
 /** Modal grande con toda la información de una venta y la vista previa de la factura. */
-export function SaleDetailModal({ doc, onClose, onReprint, onReturn, onChangeDate }: SaleDetailModalProps) {
+export function SaleDetailModal({
+  doc,
+  onClose,
+  onReprint,
+  onReturn,
+  onChangeDate,
+  startWithDateEdit = false,
+}: SaleDetailModalProps) {
   const unitOf = useSaleUnitResolver();
   const [dateEditOpen, setDateEditOpen] = useState(false);
   const [newDate, setNewDate] = useState('');
@@ -54,11 +63,16 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn, onChangeDat
   const [dateSaving, setDateSaving] = useState(false);
   const [dateError, setDateError] = useState<string | null>(null);
   const saleId = doc?.sale.id;
+  const saleCreatedAt = doc?.sale.created_at;
   useEffect(() => {
-    setDateEditOpen(false);
+    const autoOpen = Boolean(startWithDateEdit && onChangeDate && saleCreatedAt);
+    setDateEditOpen(autoOpen);
+    if (autoOpen && saleCreatedAt) setNewDate(toLocalInput(saleCreatedAt));
     setDateReason('');
     setDateError(null);
-  }, [saleId]);
+    // Solo al cambiar de venta o al pedir abrir el formulario; no al actualizar la fecha guardada.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saleId, startWithDateEdit]);
   if (!doc) return null;
   const { sale, items, payments, customer, cashier_name, register } = doc;
   const folio = `#${String(sale.folio).padStart(6, '0')}`;

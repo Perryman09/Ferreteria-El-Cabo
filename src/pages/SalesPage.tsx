@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Calendar,
+  CalendarClock,
   Check,
   Eye,
   FileCheck2,
@@ -152,6 +153,8 @@ export function SalesPage() {
   const [salePickerQuery, setSalePickerQuery] = useState('');
 
   const [saleDetail, setSaleDetail] = useState<SaleDocument | null>(null);
+  const [saleDetailDateEdit, setSaleDetailDateEdit] = useState(false);
+  const isAdmin = ctx?.profile.role === 'admin';
 
   // Modal de ejecución de devolución
   const [returnDoc, setReturnDoc] = useState<SaleDocument | null>(null);
@@ -524,9 +527,10 @@ export function SalesPage() {
   };
   const salesExportTotal = round2(filteredSales.filter((x) => x.status !== 'voided').reduce((a, x) => a + x.total, 0));
 
-  const handlePreviewDrawer = async (saleId: string) => {
+  const handlePreviewDrawer = async (saleId: string, withDateEdit = false) => {
     try {
       const doc = await fetchSaleDocument(saleId);
+      setSaleDetailDateEdit(withDateEdit);
       setSaleDetail(doc);
     } catch (err) {
       notify(toErrorMessage(err), 'danger');
@@ -1267,6 +1271,12 @@ export function SalesPage() {
                               onClick: () => void handleShareWhatsApp(s.id),
                             },
                             {
+                              label: 'Cambiar fecha',
+                              icon: <CalendarClock size={15} />,
+                              onClick: () => void handlePreviewDrawer(s.id, true),
+                              hidden: !isAdmin,
+                            },
+                            {
                               label: 'Devolución',
                               icon: <RotateCcw size={15} />,
                               onClick: () => void handleOpenReturn(s.id),
@@ -1540,7 +1550,11 @@ export function SalesPage() {
 
       <SaleDetailModal
         doc={saleDetail}
-        onClose={() => setSaleDetail(null)}
+        startWithDateEdit={saleDetailDateEdit}
+        onClose={() => {
+          setSaleDetail(null);
+          setSaleDetailDateEdit(false);
+        }}
         onReprint={(doc) => {
           void logClientAuditEvent('sales.reprint', 'sales', doc.sale.id, { folio: doc.sale.folio }, selectedRegister?.id);
           openReceipt({ ...doc, isReprint: true }, false);
@@ -1554,7 +1568,7 @@ export function SalesPage() {
             : undefined
         }
         onChangeDate={
-          ctx?.profile.role === 'admin'
+          isAdmin
             ? async (doc, newDateIso, reason) => {
                 const updated = await updateSaleDate(doc.sale.id, newDateIso, reason);
                 setSaleDetail(updated);
