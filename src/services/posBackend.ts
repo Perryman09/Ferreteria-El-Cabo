@@ -1235,18 +1235,24 @@ export async function registerCashMovement(
   type: 'deposit' | 'withdrawal',
   breakdown: Breakdown,
   reason: string,
+  directAmount = 0,
 ): Promise<{ drawer: Breakdown; queuedOffline: boolean }> {
   const clean = compactBreakdown(breakdown);
-  const amount = round2(breakdownTotal(clean));
+  const piecesTotal = round2(breakdownTotal(clean));
+  // Sin desglose: se registra solo el monto, sin tocar las piezas de la gaveta.
+  const amountOnly = piecesTotal <= 0;
+  const amount = amountOnly ? round2(Math.max(0, Number(directAmount) || 0)) : piecesTotal;
   if (!reason.trim()) throw new Error('El motivo es obligatorio');
-  if (amount <= 0) throw new Error('Indique las denominaciones del movimiento');
+  if (amount <= 0) throw new Error('Indique el monto del movimiento');
 
   if (useLocalEngine()) {
     const state = await getLocalState();
     const profile = assertLocalPerm(state, 'cash.movements');
     const session = state.sessions.find((s) => s.id === sessionId && s.status === 'open');
     if (!session) throw new Error('La sesión de caja no está abierta');
-    const nextDrawer = mergeBreakdown(state.drawerBySession[sessionId] ?? [], clean, type === 'deposit' ? 1 : -1);
+    const nextDrawer = amountOnly
+      ? state.drawerBySession[sessionId] ?? []
+      : mergeBreakdown(state.drawerBySession[sessionId] ?? [], clean, type === 'deposit' ? 1 : -1);
     state.drawerBySession[sessionId] = nextDrawer;
     const movId = state.counters.seq++;
     state.cashMovements.push({
@@ -1275,6 +1281,7 @@ export async function registerCashMovement(
       p_type: type,
       p_breakdown: clean as unknown as Json,
       p_reason: reason.trim(),
+      ...(amountOnly ? { p_amount: amount } : {}),
     });
     if (error) throw error;
     const active = await fetchActiveCashSession(registerId);
@@ -1284,12 +1291,12 @@ export async function registerCashMovement(
     reportConnectivity(false);
     const cached = await readSessionSnapshot(registerId);
     if (!cached?.session) throw err;
-    const nextDrawer = mergeBreakdown(cached.drawer, clean, type === 'deposit' ? 1 : -1);
+    const nextDrawer = amountOnly ? cached.drawer : mergeBreakdown(cached.drawer, clean, type === 'deposit' ? 1 : -1);
     await writeSnap(SNAP.session(registerId), { session: cached.session, drawer: nextDrawer });
     await enqueueSync({
       entity: 'cash_movement',
       action: 'create',
-      payload: { sessionId, type, breakdown: clean, reason: reason.trim() },
+      payload: { sessionId, type, breakdown: clean, reason: reason.trim(), ...(amountOnly ? { amount } : {}) },
       label: `${type === 'deposit' ? 'Ingreso' : 'Retiro'} de caja · ${money(amount)}`,
     });
     return { drawer: nextDrawer, queuedOffline: true };

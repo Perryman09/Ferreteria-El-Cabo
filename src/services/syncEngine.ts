@@ -251,6 +251,7 @@ const handlers: Record<string, Handler> = {
       p_type: item.payload.type as 'deposit' | 'withdrawal',
       p_breakdown: (item.payload.breakdown ?? []) as Json,
       p_reason: String(item.payload.reason ?? ''),
+      ...(Number(item.payload.amount) > 0 ? { p_amount: Number(item.payload.amount) } : {}),
     });
     if (error) throw error;
   },

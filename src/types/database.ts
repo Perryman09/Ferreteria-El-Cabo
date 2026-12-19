@@ -561,7 +561,7 @@ export type Database = {
       normalize_search: { Args: { p: string }; Returns: string };
       open_cash_session: { Args: { p_register_id: string; p_breakdown: Json }; Returns: CashSessionRow };
       register_cash_movement: {
-        Args: { p_session_id: string; p_type: 'deposit' | 'withdrawal'; p_breakdown: Json; p_reason: string };
+        Args: { p_session_id: string; p_type: 'deposit' | 'withdrawal'; p_breakdown: Json; p_reason: string; p_amount?: number };
         Returns: CashMovementRow;
       };
       cash_session_summary: { Args: { p_session_id: string }; Returns: Json };

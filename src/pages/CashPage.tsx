@@ -390,18 +390,19 @@ export function CashPage() {
       let bd = countsToBreakdown(denominations, movCounts);
       const direct = round2(Math.max(0, Number(movDirectAmount) || 0));
       if (direct > 0) {
-        // Monto directo: se arma el desglose automáticamente
+        // Monto directo: se intenta armar el desglose automáticamente; si no es posible
+        // (caja sin denominaciones registradas o sin piezas exactas) se registra solo el monto.
+        const isRegistered = (b: Breakdown) =>
+          b.every((e) => denominations.some((d) => Math.abs(d.value - e.value) < 0.001));
         if (movType === 'deposit') {
-          bd = greedyCashBreakdown(direct, denominations);
+          const auto = greedyCashBreakdown(direct, denominations);
+          bd = isRegistered(auto) && Math.abs(breakdownTotal(auto) - direct) < 0.001 ? auto : [];
         } else {
           const plan = planChange(direct, drawer);
-          if (!plan.exact) {
-            throw new Error(`No hay piezas en la gaveta para retirar exactamente ${formatMoney(direct)}. Indique el desglose manualmente.`);
-          }
-          bd = plan.exact.breakdown;
+          bd = plan.exact ? plan.exact.breakdown : [];
         }
       }
-      await registerCashMovement(activeSession.id, selectedRegister.id, movType, bd, movReason);
+      await registerCashMovement(activeSession.id, selectedRegister.id, movType, bd, movReason, direct);
       await refreshSession();
       setMovCounts(emptyDenominationCounts(denominations));
       setMovDirectAmount('');
