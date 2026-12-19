@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import {
   Building2,
   CheckCircle2,
+  Cpu,
   Edit3,
   Eye,
   EyeOff,
@@ -20,6 +21,7 @@ import {
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { OPEN_SCANNER_TEST_EVENT } from '@/components/ScannerTestModal';
+import { HardwareSettingsModal } from '@/components/HardwareSettingsModal';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs, type PillTabOption } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
@@ -138,6 +140,7 @@ export function SettingsPage() {
   const [regCode, setRegCode] = useState('');
   const [regPin, setRegPin] = useState<2 | 5>(2);
   const [busy, setBusy] = useState(false);
+  const [hardwareModalOpen, setHardwareModalOpen] = useState(false);
 
   useEffect(() => {
     setTab(isUsersRoute ? 'users' : 'branch');
@@ -374,6 +377,14 @@ export function SettingsPage() {
             title="Ver qué manda el lector de códigos y qué producto encuentra (atajo Ctrl+Alt+B)"
           >
             Probar escáner
+          </button>
+          <button
+            type="button"
+            className="btn px-3 py-2 text-sm font-bold"
+            onClick={() => setHardwareModalOpen(true)}
+            title="Configurar impresora 3nStar RPT004 y gaveta de dinero"
+          >
+            <Cpu size={16} /> Impresora y gaveta
           </button>
           {tabOptions.length > 1 && (
             <PillTabs layoutId="settings-users-tabs" value={tab} onChange={setTab} options={tabOptions} />
@@ -849,6 +860,8 @@ export function SettingsPage() {
           </BentoCard>
         </div>
       )}
+
+      <HardwareSettingsModal open={hardwareModalOpen} onClose={() => setHardwareModalOpen(false)} />
 
       {/* =====================================================================
           MODAL: CREAR / EDITAR USUARIO DEL SISTEMA
