@@ -27,6 +27,7 @@ import { breakdownTotal, greedyCashBreakdown, planChange, type Breakdown } from 
 import { exportToPdf } from '@/lib/exportUtils';
 import { formatMoney, round2 } from '@/lib/money';
 import {
+  fetchCashMovementsHistory,
   fetchCashSessionsHistory,
   fetchSessionCashPayments,
   filterSupportedDenominations,
@@ -34,11 +35,17 @@ import {
   openCashSession,
   registerCashMovement,
 } from '@/services/posBackend';
-import type { CashSessionRow, PaymentMethod } from '@/types/database';
+import type { CashMovementRow, CashSessionRow, PaymentMethod } from '@/types/database';
 import type { CashSessionSummary } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
 
 type CashTab = 'drawer' | 'movement' | 'x_cut' | 'z_close';
+
+/** Fecha local YYYY-MM-DD (para filtros de fecha). */
+function localDateKey(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 export function CashPage() {
   const {
@@ -83,6 +90,19 @@ export function CashPage() {
   const [sessionHistory, setSessionHistory] = useState<CashSessionRow[]>([]);
   const [historyNames, setHistoryNames] = useState<Record<string, string>>({});
   const [loadingHistory, setLoadingHistory] = useState(false);
+
+  // Historial de entradas y retiros manuales de efectivo
+  const [movHistory, setMovHistory] = useState<CashMovementRow[]>([]);
+  const [movHistoryNames, setMovHistoryNames] = useState<Record<string, string>>({});
+  const [movHistorySessions, setMovHistorySessions] = useState<Record<string, string>>({});
+  const [movHistoryFrom, setMovHistoryFrom] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 30);
+    return localDateKey(d);
+  });
+  const [movHistoryTo, setMovHistoryTo] = useState(() => localDateKey(new Date()));
+  const [movHistoryType, setMovHistoryType] = useState<'all' | 'deposit' | 'withdrawal'>('all');
+  const [loadingMovHistory, setLoadingMovHistory] = useState(false);
 
   const [xSummary, setXSummary] = useState<CashSessionSummary | null>(null);
   const [closeSummary, setCloseSummary] = useState<CashSessionSummary | null>(null);
@@ -151,6 +171,53 @@ export function CashPage() {
   useEffect(() => {
     void loadSessionHistory();
   }, [loadSessionHistory, activeSession?.id]);
+
+  const loadMovHistory = useCallback(async () => {
+    setLoadingMovHistory(true);
+    try {
+      const res = await fetchCashMovementsHistory({
+        from: movHistoryFrom || undefined,
+        to: movHistoryTo || undefined,
+        type: movHistoryType,
+      });
+      setMovHistory(res.movements);
+      setMovHistoryNames(res.names);
+      setMovHistorySessions(res.sessionOpenedAt);
+    } catch (err) {
+      notify(toErrorMessage(err), 'danger');
+    } finally {
+      setLoadingMovHistory(false);
+    }
+  }, [notify, movHistoryFrom, movHistoryTo, movHistoryType]);
+
+  // Recarga al cambiar filtros, al abrir/cerrar turno y tras cada movimiento (cambia la gaveta)
+  useEffect(() => {
+    void loadMovHistory();
+  }, [loadMovHistory, activeSession?.id, drawer]);
+
+  const movHistoryTotals = useMemo(() => {
+    let deposits = 0;
+    let withdrawals = 0;
+    let depositsCount = 0;
+    let withdrawalsCount = 0;
+    for (const m of movHistory) {
+      const abs = Math.abs(Number(m.amount));
+      if (m.movement_type === 'deposit') {
+        deposits += abs;
+        depositsCount++;
+      } else {
+        withdrawals += abs;
+        withdrawalsCount++;
+      }
+    }
+    return {
+      deposits: round2(deposits),
+      withdrawals: round2(withdrawals),
+      net: round2(deposits - withdrawals),
+      depositsCount,
+      withdrawalsCount,
+    };
+  }, [movHistory]);
 
   // Recalcula el efectivo del turno cada vez que cambia la gaveta (ventas, entradas, retiros)
   useEffect(() => {
@@ -1513,6 +1580,143 @@ export function CashPage() {
           )}
         </div>
       )}
+
+      {/* Historial de entradas y retiros manuales de efectivo */}
+      <BentoCard largeRadius className="overflow-hidden">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b px-5 py-4" style={{ borderColor: 'var(--border)' }}>
+          <h2 className="form-section-title">
+            <ArrowUpDown size={16} /> Historial de Entradas y Retiros de Caja
+          </h2>
+          <div className="flex flex-wrap items-end gap-2">
+            <label className="flex flex-col gap-1 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              Desde
+              <input
+                type="date"
+                className="field-input w-40 text-base font-semibold"
+                value={movHistoryFrom}
+                max={movHistoryTo || undefined}
+                onChange={(e) => setMovHistoryFrom(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              Hasta
+              <input
+                type="date"
+                className="field-input w-40 text-base font-semibold"
+                value={movHistoryTo}
+                min={movHistoryFrom || undefined}
+                onChange={(e) => setMovHistoryTo(e.target.value)}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              Tipo
+              <select
+                className="field-input w-40 text-base font-semibold"
+                value={movHistoryType}
+                onChange={(e) => setMovHistoryType(e.target.value as 'all' | 'deposit' | 'withdrawal')}
+              >
+                <option value="all">Todos</option>
+                <option value="deposit">Entradas</option>
+                <option value="withdrawal">Retiros</option>
+              </select>
+            </label>
+            <button type="button" className="btn text-sm font-semibold" onClick={() => void loadMovHistory()} disabled={loadingMovHistory}>
+              <RefreshCw size={15} /> Actualizar
+            </button>
+          </div>
+        </div>
+
+        {/* Totales del período filtrado */}
+        <div className="grid grid-cols-2 gap-3 border-b px-5 py-4 md:grid-cols-4" style={{ borderColor: 'var(--border)' }}>
+          <div>
+            <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>Entradas</p>
+            <p className="text-xl font-bold tabular-nums" style={{ color: 'var(--ok-ink)' }}>
+              +{formatMoney(movHistoryTotals.deposits)}
+            </p>
+            <p className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>{movHistoryTotals.depositsCount} movimiento(s)</p>
+          </div>
+          <div>
+            <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>Retiros</p>
+            <p className="text-xl font-bold tabular-nums" style={{ color: 'var(--danger-ink)' }}>
+              -{formatMoney(movHistoryTotals.withdrawals)}
+            </p>
+            <p className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>{movHistoryTotals.withdrawalsCount} movimiento(s)</p>
+          </div>
+          <div>
+            <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>Balance neto</p>
+            <p
+              className="text-xl font-bold tabular-nums"
+              style={{ color: movHistoryTotals.net >= 0 ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+            >
+              {movHistoryTotals.net >= 0 ? '+' : '-'}
+              {formatMoney(Math.abs(movHistoryTotals.net))}
+            </p>
+          </div>
+          <div>
+            <p className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>Total de movimientos</p>
+            <p className="text-xl font-bold tabular-nums">{movHistory.length}</p>
+          </div>
+        </div>
+
+        {movHistory.length === 0 ? (
+          <p className="p-6 text-center text-base font-medium" style={{ color: 'var(--ink-muted)' }}>
+            {loadingMovHistory ? 'Cargando movimientos...' : 'No hay entradas ni retiros en el período seleccionado.'}
+          </p>
+        ) : (
+          <div className="max-h-[480px] overflow-auto">
+            <table className="data-table w-full text-base">
+              <thead>
+                <tr className="text-left">
+                  <th>Fecha y hora</th>
+                  <th>Tipo</th>
+                  <th className="text-right">Monto</th>
+                  <th>Motivo</th>
+                  <th>Usuario</th>
+                  <th>Sesión de caja</th>
+                </tr>
+              </thead>
+              <tbody>
+                {movHistory.map((m) => {
+                  const isDeposit = m.movement_type === 'deposit';
+                  const reg = ctx.registers.find((r) => r.id === m.register_id);
+                  const openedAt = movHistorySessions[m.session_id];
+                  return (
+                    <tr key={m.id}>
+                      <td className="tabular-nums font-medium">{new Date(m.created_at).toLocaleString('es-NI')}</td>
+                      <td>
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-sm font-bold"
+                          style={{
+                            backgroundColor: isDeposit ? 'var(--ok-bg)' : 'var(--danger-bg)',
+                            borderColor: isDeposit ? 'var(--ok-border)' : 'var(--danger-border)',
+                            color: isDeposit ? 'var(--ok-ink)' : 'var(--danger-ink)',
+                          }}
+                        >
+                          {isDeposit ? <ArrowDownCircle size={14} /> : <ArrowUpCircle size={14} />}
+                          {isDeposit ? 'Entrada' : 'Retiro'}
+                        </span>
+                      </td>
+                      <td
+                        className="text-right font-bold tabular-nums"
+                        style={{ color: isDeposit ? 'var(--ok-ink)' : 'var(--danger-ink)' }}
+                      >
+                        {isDeposit ? '+' : '-'}
+                        {formatMoney(Math.abs(Number(m.amount)))}
+                      </td>
+                      <td className="font-medium">{m.reason || (isDeposit ? 'Ingreso manual' : 'Retiro manual')}</td>
+                      <td className="font-semibold">{(m.user_id && movHistoryNames[m.user_id]) || '—'}</td>
+                      <td className="text-sm font-medium">
+                        {reg ? `${reg.name} (${reg.code})` : 'Caja'}
+                        {openedAt ? ` · turno del ${new Date(openedAt).toLocaleString('es-NI')}` : ''}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </BentoCard>
 
       {/* Historial de cierres / turnos de caja */}
       <BentoCard largeRadius className="overflow-hidden">

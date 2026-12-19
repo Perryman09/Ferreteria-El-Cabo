@@ -5264,6 +5264,76 @@ export async function fetchCashSessionsHistory(
   return { sessions: sessRes.data ?? [], names };
 }
 
+/**
+ * Historial de entradas y retiros manuales de efectivo (cash_movements deposit/withdrawal),
+ * más recientes primero, con nombres de usuario y fecha de apertura del turno.
+ * `from` / `to` son fechas locales YYYY-MM-DD (inclusive).
+ */
+export async function fetchCashMovementsHistory(filters: {
+  from?: string;
+  to?: string;
+  type?: 'deposit' | 'withdrawal' | 'all';
+  limit?: number;
+}): Promise<{
+  movements: CashMovementRow[];
+  names: Record<string, string>;
+  sessionOpenedAt: Record<string, string>;
+}> {
+  const limit = filters.limit ?? 1000;
+  const fromIso = filters.from ? new Date(`${filters.from}T00:00:00`).toISOString() : null;
+  const toIso = filters.to ? new Date(`${filters.to}T23:59:59.999`).toISOString() : null;
+  const types: ('deposit' | 'withdrawal')[] =
+    !filters.type || filters.type === 'all' ? ['deposit', 'withdrawal'] : [filters.type];
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const movements = structuredClone(
+      state.cashMovements
+        .filter(
+          (m) =>
+            (types as string[]).includes(m.movement_type) &&
+            (!fromIso || m.created_at >= fromIso) &&
+            (!toIso || m.created_at <= toIso),
+        )
+        .sort((a, b) => (a.created_at < b.created_at ? 1 : -1))
+        .slice(0, limit),
+    );
+    const names: Record<string, string> = {};
+    for (const pr of state.profiles) names[pr.id] = pr.full_name;
+    const sessionOpenedAt: Record<string, string> = {};
+    for (const s of state.sessions) sessionOpenedAt[s.id] = s.opened_at;
+    return { movements, names, sessionOpenedAt };
+  }
+
+  let query = supabase
+    .from('cash_movements')
+    .select('*')
+    .in('movement_type', types)
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (fromIso) query = query.gte('created_at', fromIso);
+  if (toIso) query = query.lte('created_at', toIso);
+
+  const [movRes, profRes] = await Promise.all([query, supabase.from('profiles').select('id, full_name')]);
+  if (movRes.error) throw movRes.error;
+  if (profRes.error) throw profRes.error;
+  const movements = (movRes.data ?? []) as CashMovementRow[];
+  const names: Record<string, string> = {};
+  for (const pr of profRes.data ?? []) names[pr.id] = pr.full_name;
+
+  const sessionOpenedAt: Record<string, string> = {};
+  const sessionIds = [...new Set(movements.map((m) => m.session_id))];
+  if (sessionIds.length > 0) {
+    const { data: sess, error: sErr } = await supabase
+      .from('cash_sessions')
+      .select('id, opened_at')
+      .in('id', sessionIds);
+    if (sErr) throw sErr;
+    for (const s of sess ?? []) sessionOpenedAt[s.id] = s.opened_at;
+  }
+  return { movements, names, sessionOpenedAt };
+}
+
 /** Montos cobrados en efectivo (por pago) dentro de un turno, para estimar billetes vs. monedas. */
 export async function fetchSessionCashPayments(sessionId: string): Promise<number[]> {
   if (useLocalEngine()) {
