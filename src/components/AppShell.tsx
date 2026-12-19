@@ -263,32 +263,7 @@ export function AppShell({ children }: { children: ReactNode }) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [ctx]);
-  // Seguridad: cierra la sesión tras 30 min sin actividad (solo con cuentas reales, no en modo local)
-  const isLocalSession = Boolean(ctx?.isLocalMode);
-  useEffect(() => {
-    if (isLocalSession) return undefined;
-    const IDLE_MS = 30 * 60 * 1000;
-    let timer = window.setTimeout(onIdle, IDLE_MS);
-    function onIdle() {
-      // Sin internet no se cierra la sesión: no se podría volver a entrar hasta recuperar la señal.
-      if (!navigator.onLine) {
-        reset();
-        return;
-      }
-      notify('Sesión cerrada por inactividad.', 'warn');
-      void signOut();
-    }
-    const reset = () => {
-      window.clearTimeout(timer);
-      timer = window.setTimeout(onIdle, IDLE_MS);
-    };
-    const events: Array<keyof WindowEventMap> = ['mousedown', 'keydown', 'touchstart', 'scroll'];
-    events.forEach((ev) => window.addEventListener(ev, reset, { passive: true }));
-    return () => {
-      window.clearTimeout(timer);
-      events.forEach((ev) => window.removeEventListener(ev, reset));
-    };
-  }, [isLocalSession, notify, signOut]);
+  // La sesión permanece abierta hasta que el usuario pulse «Cerrar sesión» (sin cierre por inactividad).
 
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
     const initial: Record<string, boolean> = {};

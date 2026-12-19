@@ -196,7 +196,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const pendingSyncCount = syncState.pending + syncState.failed;
   const isSyncing = syncState.syncing;
   const lastSyncError = syncState.lastError;
-  /** Solo un clic explícito en «Cerrar sesión» (o el cierre por inactividad con red) cierra la sesión. */
+  /** Solo un clic explícito en «Cerrar sesión» cierra la sesión. */
   const explicitSignOutRef = useRef(false);
   const ctxRef = useRef<AppContextData | null>(null);
 
