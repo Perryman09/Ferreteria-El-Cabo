@@ -2344,6 +2344,47 @@ export async function fetchSaleDocument(saleId: string): Promise<SaleDocument> {
   }
 }
 
+/**
+ * Cambia la fecha de una venta ya registrada (solo administrador). Mueve la venta y sus pagos a la nueva
+ * fecha para reportes, dashboard e historial; NO la cambia de sesión de caja (el cierre no se altera).
+ */
+export async function updateSaleDate(saleId: string, newDateIso: string, reason: string): Promise<SaleDocument> {
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new Error('El motivo es obligatorio');
+  const newTs = new Date(newDateIso);
+  if (Number.isNaN(newTs.getTime())) throw new Error('Fecha inválida');
+  if (newTs.getTime() > Date.now() + 5 * 60_000) throw new Error('La fecha no puede ser futura');
+  const iso = newTs.toISOString();
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    if (copy.activeRole !== 'admin') throw new Error('Solo el administrador puede cambiar la fecha de una venta');
+    const sale = copy.sales.find((s) => s.id === saleId);
+    if (!sale) throw new Error('Venta no encontrada');
+    const oldDate = sale.created_at;
+    sale.created_at = iso;
+    for (const p of copy.salePayments) if (p.sale_id === saleId) p.created_at = iso;
+    copy.sales.sort((a, b) => b.created_at.localeCompare(a.created_at));
+    pushLocalAudit(
+      copy,
+      'sales.date_changed',
+      'sales',
+      saleId,
+      { folio: sale.folio, old_date: oldDate, new_date: iso, reason: cleanReason },
+      sale.register_id,
+    );
+    await saveLocalState(copy);
+    return buildLocalSaleDoc(copy, saleId);
+  }
+  const { data, error } = await supabase.rpc('update_sale_date', {
+    p_sale_id: saleId,
+    p_new_date: iso,
+    p_reason: cleanReason,
+  });
+  if (error) throw error;
+  return data as unknown as SaleDocument;
+}
+
 export async function processSaleReturn(params: {
   sale_id: string;
   session_id?: string;

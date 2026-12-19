@@ -40,6 +40,7 @@ import {
   fetchSalesHistoryBundle,
   logClientAuditEvent,
   processSaleReturn,
+  updateSaleDate,
   type SalesHistoryBundle,
 } from '@/services/posBackend';
 import type { PaymentMethod, SaleItemRow, SalePaymentRow, SaleReturnRow } from '@/types/database';
@@ -1549,6 +1550,16 @@ export function SalesPage() {
             ? (doc) => {
                 setSaleDetail(null);
                 void handleOpenReturn(doc.sale.id);
+              }
+            : undefined
+        }
+        onChangeDate={
+          ctx?.profile.role === 'admin'
+            ? async (doc, newDateIso, reason) => {
+                const updated = await updateSaleDate(doc.sale.id, newDateIso, reason);
+                setSaleDetail(updated);
+                notify('Fecha de la venta actualizada', 'ok');
+                void loadSalesBundle();
               }
             : undefined
         }

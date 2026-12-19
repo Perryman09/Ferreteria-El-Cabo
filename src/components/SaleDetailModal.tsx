@@ -1,7 +1,9 @@
-import { FileDown, Printer, RotateCcw } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { CalendarClock, FileDown, Printer, RotateCcw } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
+import { toErrorMessage } from '@/services/syncEngine';
 import { InfoCell, LargeModal } from './ui/LargeModal';
 import {
   ReceiptPaper,
@@ -32,11 +34,31 @@ interface SaleDetailModalProps {
   onReprint?: (doc: SaleDocument) => void;
   /** Si se pasa, muestra el botón «Devolución». */
   onReturn?: (doc: SaleDocument) => void;
+  /** Si se pasa (solo administrador), muestra el botón «Cambiar fecha». */
+  onChangeDate?: (doc: SaleDocument, newDateIso: string, reason: string) => Promise<void>;
+}
+
+/** ISO → valor para <input type="datetime-local"> en hora local. */
+function toLocalInput(iso: string): string {
+  const d = new Date(iso);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
 /** Modal grande con toda la información de una venta y la vista previa de la factura. */
-export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetailModalProps) {
+export function SaleDetailModal({ doc, onClose, onReprint, onReturn, onChangeDate }: SaleDetailModalProps) {
   const unitOf = useSaleUnitResolver();
+  const [dateEditOpen, setDateEditOpen] = useState(false);
+  const [newDate, setNewDate] = useState('');
+  const [dateReason, setDateReason] = useState('');
+  const [dateSaving, setDateSaving] = useState(false);
+  const [dateError, setDateError] = useState<string | null>(null);
+  const saleId = doc?.sale.id;
+  useEffect(() => {
+    setDateEditOpen(false);
+    setDateReason('');
+    setDateError(null);
+  }, [saleId]);
   if (!doc) return null;
   const { sale, items, payments, customer, cashier_name, register } = doc;
   const folio = `#${String(sale.folio).padStart(6, '0')}`;
@@ -49,6 +71,45 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
   });
   const canReturn = onReturn && sale.status !== 'returned' && sale.status !== 'voided';
   const itemsCount = items.reduce((a, it) => a + it.quantity, 0);
+  const maxDate = toLocalInput(new Date().toISOString());
+
+  const openDateEdit = () => {
+    setNewDate(toLocalInput(sale.created_at));
+    setDateReason('');
+    setDateError(null);
+    setDateEditOpen(true);
+  };
+
+  const saveDate = async () => {
+    if (!onChangeDate) return;
+    if (!newDate) {
+      setDateError('Selecciona la nueva fecha y hora.');
+      return;
+    }
+    if (!dateReason.trim()) {
+      setDateError('Escribe el motivo del cambio.');
+      return;
+    }
+    const parsed = new Date(newDate);
+    if (Number.isNaN(parsed.getTime())) {
+      setDateError('Fecha inválida.');
+      return;
+    }
+    if (parsed.getTime() > Date.now()) {
+      setDateError('La fecha no puede ser futura.');
+      return;
+    }
+    setDateSaving(true);
+    setDateError(null);
+    try {
+      await onChangeDate(doc, parsed.toISOString(), dateReason.trim());
+      setDateEditOpen(false);
+    } catch (err) {
+      setDateError(toErrorMessage(err));
+    } finally {
+      setDateSaving(false);
+    }
+  };
 
   return (
     <LargeModal
@@ -67,6 +128,11 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
               <Printer size={16} /> Copia 80 mm
             </button>
           )}
+          {onChangeDate && (
+            <button type="button" className="btn font-semibold" onClick={openDateEdit}>
+              <CalendarClock size={16} /> Cambiar fecha
+            </button>
+          )}
           {canReturn && (
             <button type="button" className="btn" onClick={() => onReturn(doc)}>
               <RotateCcw size={16} /> Devolución
@@ -77,6 +143,55 @@ export function SaleDetailModal({ doc, onClose, onReprint, onReturn }: SaleDetai
     >
       <div className="grid gap-5 lg:grid-cols-12">
         <div className="space-y-4 lg:col-span-8">
+          {onChangeDate && dateEditOpen && (
+            <div
+              className="space-y-3 rounded-xl border p-4"
+              style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface-muted)' }}
+            >
+              <h3 className="text-base font-bold">Cambiar fecha de la venta</h3>
+              <p className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+                Fecha actual: <span className="font-semibold">{dateStr}</span>. La venta se contará en la nueva fecha en
+                reportes, dashboard e historial. El cierre de caja donde se cobró no cambia.
+              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm font-semibold">
+                  Nueva fecha y hora
+                  <input
+                    type="datetime-local"
+                    className="field-input mt-1 w-full text-base font-semibold"
+                    value={newDate}
+                    max={maxDate}
+                    onChange={(e) => setNewDate(e.target.value)}
+                    disabled={dateSaving}
+                  />
+                </label>
+                <label className="block text-sm font-semibold">
+                  Motivo
+                  <input
+                    type="text"
+                    className="field-input mt-1 w-full text-base"
+                    value={dateReason}
+                    placeholder="Ej.: venta olvidada del día anterior"
+                    onChange={(e) => setDateReason(e.target.value)}
+                    disabled={dateSaving}
+                  />
+                </label>
+              </div>
+              {dateError && (
+                <div className="text-sm font-semibold" role="alert" style={{ color: 'var(--danger-ink)' }}>
+                  {dateError}
+                </div>
+              )}
+              <div className="flex justify-end gap-2">
+                <button type="button" className="btn" onClick={() => setDateEditOpen(false)} disabled={dateSaving}>
+                  Cancelar
+                </button>
+                <button type="button" className="btn btn-primary font-semibold" onClick={() => void saveDate()} disabled={dateSaving}>
+                  {dateSaving ? 'Guardando…' : 'Guardar fecha'}
+                </button>
+              </div>
+            </div>
+          )}
           <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             <InfoCell label="Cliente">{customer?.name ?? 'Consumidor final'}</InfoCell>
             <InfoCell label="RUC / Cédula">{customer?.tax_id?.trim() || '—'}</InfoCell>

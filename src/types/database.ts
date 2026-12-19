@@ -591,6 +591,10 @@ export type Database = {
         Args: { p_payload: Json; p_deduct_stock?: boolean };
         Returns: Json;
       };
+      update_sale_date: {
+        Args: { p_sale_id: string; p_new_date: string; p_reason: string };
+        Returns: Json;
+      };
     };
     Enums: {
       app_role: AppRole;

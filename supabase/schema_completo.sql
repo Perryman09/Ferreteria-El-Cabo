@@ -2497,6 +2497,39 @@ end $$;
 grant execute on function public.register_expense(jsonb) to authenticated;
 grant execute on function public.void_expense(uuid, text) to authenticated;
 
+-- ===================== EDITAR FECHA DE VENTA (también en supabase/editar_fecha_venta.sql) =====================
+create or replace function public.update_sale_date(p_sale_id uuid, p_new_date timestamptz, p_reason text)
+returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  v_profile public.profiles := public.require_permission(null);
+  v_sale public.sales;
+begin
+  if v_profile.role <> 'admin' then
+    raise exception 'Solo el administrador puede cambiar la fecha de una venta' using errcode = '42501';
+  end if;
+  if coalesce(btrim(p_reason), '') = '' then raise exception 'El motivo es obligatorio'; end if;
+  if p_new_date is null then raise exception 'Fecha inválida'; end if;
+  if p_new_date > now() + interval '5 minutes' then raise exception 'La fecha no puede ser futura'; end if;
+
+  select * into v_sale from public.sales where id = p_sale_id and branch_id = v_profile.branch_id for update;
+  if v_sale.id is null then raise exception 'Venta no encontrada'; end if;
+
+  perform public.rpc_write_begin();
+  update public.sales set created_at = p_new_date where id = v_sale.id;
+  update public.sale_payments set created_at = p_new_date where sale_id = v_sale.id;
+
+  perform public.write_audit('sales.date_changed', 'sales', v_sale.id::text,
+    jsonb_build_object('folio', v_sale.folio, 'old_date', v_sale.created_at, 'new_date', p_new_date,
+                       'reason', btrim(p_reason)),
+    v_sale.register_id);
+
+  return public.sale_document(v_sale.id);
+end $$;
+
+grant execute on function public.update_sale_date(uuid, timestamptz, text) to authenticated;
+
+
 -- Para que la API vea las tablas y funciones nuevas de inmediato
 notify pgrst, 'reload schema';
 

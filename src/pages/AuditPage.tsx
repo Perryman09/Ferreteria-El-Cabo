@@ -24,6 +24,7 @@ const ACTION_LABELS: Record<string, string> = {
   'sales.return': 'Devolución / nota de crédito',
   'sales.void': 'Anulación completa de factura',
   'sales.reprint': 'Reimpresión de copia histórica',
+  'sales.date_changed': 'Cambio de fecha de una venta',
   'product.price_change': 'Cambio de precio de venta en catálogo',
   'purchases.create': 'Registro de factura de compra',
   'inventory.adjust': 'Ajuste manual / merma de inventario',
@@ -38,6 +39,7 @@ const SENSITIVE_ACTIONS = new Set([
   'pos.discount_over_cap',
   'pos.drawer_failed',
   'sales.void',
+  'sales.date_changed',
   'sales.return',
   'inventory.adjust',
 ]);
