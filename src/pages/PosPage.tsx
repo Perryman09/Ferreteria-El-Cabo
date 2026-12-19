@@ -506,7 +506,7 @@ export function PosPage() {
     }
 
     // Construimos desglose compatible con la arquitectura y el RPC de Supabase sin bloquear por piezas en gaveta
-    const receivedBd: Breakdown =
+    let receivedBd: Breakdown =
       cashPaymentAmount > 0 ? greedyCashBreakdown(cashReceivedAmount, denominations) : [];
 
     let changeBd: Breakdown = [];
@@ -529,18 +529,14 @@ export function PosPage() {
             mergedDrawer = drawer;
           }
           const planned = planChange(integerChangeToDeliver, mergedDrawer);
-          if (!planned.exact) {
-            // Sin piezas suficientes para el vuelto: se avisa con claridad y el carrito queda intacto.
-            const covered = planned.below?.amount ?? 0;
-            const missing = round2(Math.max(0, integerChangeToDeliver - covered));
-            const msg = changeShortageMessage(integerChangeToDeliver, missing);
-            triggerSaleFeedback('error', 'Sin cambio suficiente en gaveta', msg);
-            notify(msg, 'danger');
-            cashInputRef.current?.focus();
-            cashInputRef.current?.select();
-            return;
+          if (planned.exact) {
+            changeBd = planned.exact.breakdown;
+          } else {
+            // Caja abierta sin desglose de denominaciones (o sin sencillo registrado): no se bloquea la venta.
+            // Se registra solo el efectivo neto (recibido - vuelto) como ingreso, sin descontar piezas de la gaveta.
+            receivedBd = greedyCashBreakdown(round2(cashReceivedAmount - integerChangeToDeliver), denominations);
+            changeBd = [];
           }
-          changeBd = planned.exact.breakdown;
         }
       }
     }
