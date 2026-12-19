@@ -2,7 +2,6 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { logoMain } from '@/assets/logos';
-import { InstallAppButton } from '@/components/InstallAppButton';
 import { ScannerTestModal } from '@/components/ScannerTestModal';
 import { ConfirmHost } from '@/components/ConfirmDialog';
 import { getLeaveGuard, setLeaveGuard } from '@/lib/leaveGuard';
@@ -14,7 +13,6 @@ import {
   CheckCircle2,
   ChevronDown,
   Contact,
-  Cpu,
   FileText,
   FolderTree,
   History,
@@ -48,13 +46,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { useGlobalBarcodeScanner } from '@/hooks/useGlobalBarcodeScanner';
-import { getHardwareConfig } from '@/services/hardwareService';
 import type { SyncEngineState } from '@/services/syncEngine';
 import type { BarcodeHit } from '@/lib/search';
 import type { AppRole } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { GlobalScannerModal } from './GlobalScannerModal';
-import { HardwareSettingsModal } from './HardwareSettingsModal';
 import { CloseCashModal } from './CloseCashModal';
 import { ManualDrawerModal } from './ManualDrawerModal';
 import { ProductFormModal } from './ProductFormModal';
@@ -229,7 +225,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [drawerMenuOpen, setDrawerMenuOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [manualDrawerOpen, setManualDrawerOpen] = useState(false);
-  const [hardwareModalOpen, setHardwareModalOpen] = useState(false);
   const [scannedCode, setScannedCode] = useState<string | null>(null);
   const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState<string | null>(null);
@@ -384,7 +379,6 @@ export function AppShell({ children }: { children: ReactNode }) {
   if (!ctx) return null;
 
   const scannedHit: BarcodeHit | null = scannedCode ? searchIndex.findByBarcode(scannedCode) : null;
-  const hwCfg = getHardwareConfig();
 
   const renderBrandHeader = () => (
     <div className="flex items-center gap-2.5">
@@ -546,24 +540,6 @@ export function AppShell({ children }: { children: ReactNode }) {
       <div className="flex gap-1.5">
         <button
           type="button"
-          className="btn flex-1 px-2.5 py-1.5 text-xs"
-          onClick={() => setHardwareModalOpen(true)}
-          title="Configurar 3nStar RPT004 y gaveta CAJA 3"
-        >
-          <Cpu size={14} /> 3nStar
-        </button>
-        {hasPermission('cash.open_drawer_manual') && (
-          <button
-            type="button"
-            className="btn flex-1 px-2.5 py-1.5 text-xs"
-            onClick={() => setManualDrawerOpen(true)}
-            title="Abrir gaveta CAJA 3 (Alt + G)"
-          >
-            <LockOpen size={14} /> CAJA 3
-          </button>
-        )}
-        <button
-          type="button"
           className="btn px-2.5 py-1.5 text-xs"
           onClick={toggleTheme}
           aria-label={theme === 'light' ? 'Cambiar a tema oscuro' : 'Cambiar a tema claro'}
@@ -683,7 +659,6 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <InstallAppButton />
               {!ctx.isLocalMode && (
                 <SyncStatusIndicator
                   state={syncState}
@@ -728,31 +703,6 @@ export function AppShell({ children }: { children: ReactNode }) {
                   {ctx.profile.full_name}
                 </span>
               </div>
-
-              <button
-                type="button"
-                className={`btn min-h-0 px-2.5 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
-                onClick={() => setHardwareModalOpen(true)}
-                title="Periféricos 3nStar y CAJA 3"
-              >
-                <Cpu size={15} />
-                <span className="hidden md:inline">
-                  3nStar · {hwCfg.transport === 'none' ? 'Web' : hwCfg.transport}
-                </span>
-              </button>
-
-              {hasPermission('cash.open_drawer_manual') && (
-                <button
-                  type="button"
-                  className={`btn min-h-0 px-2.5 py-1.5 text-xs ${isPosFocus ? '' : 'lg:hidden'}`}
-                  onClick={() => setManualDrawerOpen(true)}
-                  title="Apertura manual auditada de gaveta CAJA 3 (Alt + G)"
-                >
-                  <LockOpen size={15} />
-                  <span className="hidden md:inline">CAJA 3</span>
-                  <span className="kbd-hint hidden lg:inline-flex">Alt+G</span>
-                </button>
-              )}
 
               <button
                 type="button"
@@ -911,7 +861,6 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <CloseCashModal open={closeCashOpen} onClose={() => setCloseCashOpen(false)} />
 
-      <HardwareSettingsModal open={hardwareModalOpen} onClose={() => setHardwareModalOpen(false)} />
 
       <ReceiptModal doc={activeReceipt} autoPrint={receiptAutoPrint} onClose={closeReceipt} />
 
