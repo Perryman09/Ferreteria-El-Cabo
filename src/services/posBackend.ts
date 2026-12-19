@@ -3522,6 +3522,304 @@ export async function fetchPurchasesBundle(limit = 200): Promise<{ purchases: Pu
 }
 
 /* ------------------------------------------------------------------ */
+/* Editar / eliminar compras (solo administrador)                      */
+/* ------------------------------------------------------------------ */
+
+export interface PurchaseStockImpact {
+  product_id: string;
+  name: string;
+  /** Eliminar: cantidad comprada en base. */
+  purchased?: number;
+  /** Eliminar: cantidad realmente descontada del stock. */
+  removed?: number;
+  stock_after?: number;
+  is_new?: boolean;
+  /** Editar: cantidades base anterior/nueva y movimiento aplicado. */
+  old_qty?: number;
+  new_qty?: number;
+  stock_delta?: number;
+  /** true si no se pudo descontar todo porque el stock habría quedado negativo (se dejó en 0). */
+  clamped: boolean;
+}
+
+export interface PurchaseEditPayload {
+  supplier_id: string | null;
+  invoice_number: string;
+  invoice_date: string;
+  tax_total: number;
+  notes: string;
+  update_cost: boolean;
+  reason: string;
+  items: Array<{ product_id: string; unit_name: string; quantity: number; factor: number; unit_cost: number }>;
+}
+
+/** Producto sin movimientos de stock ni compras antes de esta compra (se creó con ella). */
+function localIsNewInPurchase(state: LocalStoreState, productId: string, purchase: PurchaseRow): boolean {
+  const hasPriorKardex = state.kardex.some(
+    (k) => k.product_id === productId && k.quantity !== 0 && k.reference_id !== purchase.id && k.created_at < purchase.created_at,
+  );
+  if (hasPriorKardex) return false;
+  const priorIds = new Set(state.purchases.filter((p) => p.id !== purchase.id && p.created_at < purchase.created_at).map((p) => p.id));
+  return !state.purchaseItems.some((i) => i.product_id === productId && priorIds.has(i.purchase_id));
+}
+
+function localHasLaterPurchase(state: LocalStoreState, productId: string, purchase: PurchaseRow): boolean {
+  const laterIds = new Set(state.purchases.filter((p) => p.id !== purchase.id && p.created_at > purchase.created_at).map((p) => p.id));
+  return state.purchaseItems.some((i) => i.product_id === productId && laterIds.has(i.purchase_id));
+}
+
+/** Movimiento de caja por eliminar/corregir una compra pagada desde caja (solo si ese turno sigue abierto). */
+function localPurchaseCashMove(state: LocalStoreState, purchase: PurchaseRow, amount: number, reason: string): boolean {
+  if (!purchase.paid_from_register || !purchase.session_id || amount === 0) return false;
+  const session = state.sessions.find((x) => x.id === purchase.session_id && x.status === 'open');
+  if (!session) return false;
+  state.cashMovements.push({
+    id: state.counters.seq++,
+    session_id: session.id,
+    branch_id: session.branch_id,
+    register_id: session.register_id,
+    movement_type: amount > 0 ? 'deposit' : 'withdrawal',
+    amount: round2(amount),
+    breakdown: [] as unknown as Json,
+    reason: `${reason}${purchase.invoice_number ? ` #${purchase.invoice_number}` : ''}`,
+    sale_id: null,
+    user_id: activeLocalProfile(state).id,
+    created_at: new Date().toISOString(),
+  });
+  return true;
+}
+
+function groupPurchaseItems(items: PurchaseItemRow[]) {
+  const map = new Map<string, { qty: number; prevCost: number; newCost: number }>();
+  for (const it of [...items].sort((a, b) => a.id - b.id)) {
+    const cur = map.get(it.product_id);
+    if (cur) {
+      cur.qty = round3(cur.qty + it.base_quantity);
+      cur.newCost = it.new_cost;
+    } else {
+      map.set(it.product_id, { qty: it.base_quantity, prevCost: it.previous_cost, newCost: it.new_cost });
+    }
+  }
+  return map;
+}
+
+/**
+ * Elimina una compra: descuenta del stock lo que ingresó (sin bajar de 0) y deja en 0 los productos
+ * que se crearon con esa compra. Revierte el costo si esta compra fue la última en cambiarlo.
+ */
+export async function deletePurchase(
+  purchaseId: string,
+  reason: string,
+): Promise<{ products: PurchaseStockImpact[]; paid_from_register: boolean; cash_returned: boolean }> {
+  const cleanReason = reason.trim();
+  if (!cleanReason) throw new Error('Indique el motivo de la eliminación');
+  if (purchaseId.startsWith('offline-')) throw new Error('Esta compra aún no se ha sincronizado; espere a que suba al servidor.');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    if (copy.activeRole !== 'admin') throw new Error('Solo el administrador puede eliminar compras');
+    const purchase = copy.purchases.find((p) => p.id === purchaseId);
+    if (!purchase) throw new Error('Compra no encontrada');
+    const items = copy.purchaseItems.filter((i) => i.purchase_id === purchaseId);
+    const note = `Compra eliminada ${purchase.invoice_number || 's/n'}: ${cleanReason}`;
+    const products: PurchaseStockImpact[] = [];
+    for (const [productId, g] of groupPurchaseItems(items)) {
+      const prod = copy.catalog.products.find((p) => p.id === productId);
+      if (!prod) continue;
+      const isNew = localIsNewInPurchase(copy, productId, purchase);
+      const target = isNew ? 0 : Math.max(round3(prod.stock - g.qty), Math.min(prod.stock, 0));
+      const delta = round3(target - prod.stock);
+      if (delta !== 0) localMoveStock(copy, productId, delta, 'purchase', 'purchase_void', purchaseId, note, false);
+      if (!isNew && g.prevCost !== g.newCost && prod.cost === g.newCost && !localHasLaterPurchase(copy, productId, purchase)) {
+        prod.cost = g.prevCost;
+      }
+      products.push({
+        product_id: productId,
+        name: prod.name,
+        purchased: g.qty,
+        removed: -delta,
+        stock_after: prod.stock,
+        is_new: isNew,
+        clamped: !isNew && -delta < g.qty,
+      });
+    }
+    const cashReturned = purchase.total > 0 && localPurchaseCashMove(copy, purchase, purchase.total, 'Compra eliminada');
+    copy.purchases = copy.purchases.filter((p) => p.id !== purchaseId);
+    copy.purchaseItems = copy.purchaseItems.filter((i) => i.purchase_id !== purchaseId);
+    pushLocalAudit(copy, 'purchases.delete', 'purchases', purchaseId, {
+      invoice: purchase.invoice_number,
+      invoice_date: purchase.invoice_date,
+      supplier_id: purchase.supplier_id,
+      total: purchase.total,
+      paid_from_register: Boolean(purchase.paid_from_register),
+      cash_returned: cashReturned,
+      reason: cleanReason,
+      items: items as unknown as Json,
+      stock: products as unknown as Json,
+    });
+    await saveLocalState(copy);
+    return { products, paid_from_register: Boolean(purchase.paid_from_register), cash_returned: cashReturned };
+  }
+  const { data, error } = await supabase.rpc('delete_purchase', { p_purchase_id: purchaseId, p_reason: cleanReason });
+  if (error) throw error;
+  const res = data as unknown as { products?: PurchaseStockImpact[]; paid_from_register?: boolean; cash_returned?: boolean };
+  return {
+    products: res?.products ?? [],
+    paid_from_register: Boolean(res?.paid_from_register),
+    cash_returned: Boolean(res?.cash_returned),
+  };
+}
+
+/** Corrige una compra: encabezado y renglones. La diferencia de cantidades se refleja en el stock y el costo. */
+export async function updatePurchase(
+  purchaseId: string,
+  payload: PurchaseEditPayload,
+): Promise<{
+  purchase: PurchaseRow;
+  items: PurchaseItemRow[];
+  products: PurchaseStockImpact[];
+  paid_from_register: boolean;
+  cash_diff: number;
+  cash_adjusted: boolean;
+}> {
+  const reason = payload.reason.trim();
+  if (!reason) throw new Error('Indique el motivo de la corrección');
+  if (payload.items.length === 0) throw new Error('La compra debe tener al menos un artículo (para quitarla completa use Eliminar compra)');
+  if (purchaseId.startsWith('offline-')) throw new Error('Esta compra aún no se ha sincronizado; espere a que suba al servidor.');
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const copy = structuredClone(state);
+    if (copy.activeRole !== 'admin') throw new Error('Solo el administrador puede editar compras');
+    const purchase = copy.purchases.find((p) => p.id === purchaseId);
+    if (!purchase) throw new Error('Compra no encontrada');
+    for (const it of payload.items) {
+      const prod = copy.catalog.products.find((p) => p.id === it.product_id);
+      if (!prod) throw new Error('Producto no encontrado');
+      if (prod.is_kit) throw new Error(`Los kits no se compran (${prod.name})`);
+      if (!(it.quantity > 0) || !(it.factor > 0) || !(it.unit_cost >= 0)) throw new Error(`Datos inválidos en la línea de ${prod.name}`);
+    }
+    const before = structuredClone(purchase);
+    const oldItems = copy.purchaseItems.filter((i) => i.purchase_id === purchaseId);
+    const oldGroups = groupPurchaseItems(oldItems);
+    const newQty = new Map<string, number>();
+    for (const it of payload.items) newQty.set(it.product_id, round3((newQty.get(it.product_id) ?? 0) + it.quantity * it.factor));
+    const note = `Compra corregida ${payload.invoice_number || purchase.invoice_number || 's/n'}: ${reason}`;
+    const run = new Map<string, { applyCost: boolean; cost: number; stock: number }>();
+    const products: PurchaseStockImpact[] = [];
+    for (const productId of new Set([...oldGroups.keys(), ...newQty.keys()])) {
+      const prod = copy.catalog.products.find((p) => p.id === productId);
+      if (!prod) continue;
+      const old = oldGroups.get(productId);
+      const oldQ = old?.qty ?? 0;
+      const newQ = newQty.get(productId) ?? 0;
+      const wanted = round3(newQ - oldQ);
+      let delta = wanted;
+      if (delta < 0) delta = round3(Math.max(prod.stock + delta, Math.min(prod.stock, 0)) - prod.stock);
+      if (delta !== 0) localMoveStock(copy, productId, delta, 'purchase', 'purchase_edit', purchaseId, note, false);
+      const applyCost =
+        payload.update_cost && !localHasLaterPurchase(copy, productId, purchase) && (oldQ === 0 || prod.cost === old?.newCost);
+      run.set(productId, {
+        applyCost,
+        cost: old ? old.prevCost : prod.cost,
+        stock: Math.max(round3(prod.stock - newQ), 0),
+      });
+      if (newQ === 0 && applyCost && old && old.prevCost !== old.newCost) prod.cost = old.prevCost;
+      if (oldQ !== newQ) {
+        products.push({
+          product_id: productId,
+          name: prod.name,
+          old_qty: oldQ,
+          new_qty: newQ,
+          stock_delta: delta,
+          clamped: wanted < 0 && delta > wanted,
+        });
+      }
+    }
+    copy.purchaseItems = copy.purchaseItems.filter((i) => i.purchase_id !== purchaseId);
+    let subtotal = 0;
+    for (const it of payload.items) {
+      const prod = copy.catalog.products.find((p) => p.id === it.product_id)!;
+      const r = run.get(it.product_id)!;
+      const baseQty = round3(it.quantity * it.factor);
+      const baseCost = Number((it.unit_cost / it.factor).toFixed(4));
+      const lineTotal = round2(it.quantity * it.unit_cost);
+      const newCost = !r.applyCost
+        ? prod.cost
+        : purchase.cost_method === 'last' || r.stock + baseQty === 0
+          ? baseCost
+          : Number(((r.stock * r.cost + baseQty * baseCost) / (r.stock + baseQty)).toFixed(4));
+      copy.purchaseItems.push({
+        id: copy.counters.seq++,
+        purchase_id: purchaseId,
+        product_id: it.product_id,
+        unit_name: it.unit_name || 'Unidad',
+        quantity: it.quantity,
+        factor: it.factor,
+        base_quantity: baseQty,
+        unit_cost: it.unit_cost,
+        base_unit_cost: baseCost,
+        total: lineTotal,
+        previous_cost: r.cost,
+        new_cost: newCost,
+      });
+      if (r.applyCost) prod.cost = newCost;
+      r.cost = newCost;
+      r.stock = round3(r.stock + baseQty);
+      subtotal = round2(subtotal + lineTotal);
+    }
+    purchase.supplier_id = payload.supplier_id || null;
+    purchase.invoice_number = payload.invoice_number.trim() || null;
+    purchase.invoice_date = payload.invoice_date || purchase.invoice_date;
+    purchase.tax_total = round2(payload.tax_total);
+    purchase.notes = payload.notes.trim() || null;
+    purchase.subtotal = subtotal;
+    purchase.total = round2(subtotal + purchase.tax_total);
+    const cashDiff = round2(purchase.total - before.total);
+    const cashAdjusted = localPurchaseCashMove(copy, purchase, -cashDiff, 'Corrección de compra');
+    pushLocalAudit(copy, 'purchases.update', 'purchases', purchaseId, {
+      cash_diff: cashDiff,
+      cash_adjusted: cashAdjusted,
+      invoice: purchase.invoice_number,
+      reason,
+      before: before as unknown as Json,
+      old_items: oldItems as unknown as Json,
+      after: purchase as unknown as Json,
+      stock: products as unknown as Json,
+    });
+    await saveLocalState(copy);
+    return {
+      purchase: structuredClone(purchase),
+      items: structuredClone(copy.purchaseItems.filter((i) => i.purchase_id === purchaseId)),
+      products,
+      paid_from_register: Boolean(purchase.paid_from_register),
+      cash_diff: cashDiff,
+      cash_adjusted: cashAdjusted,
+    };
+  }
+  const { data, error } = await supabase.rpc('update_purchase', {
+    p_purchase_id: purchaseId,
+    p_payload: { ...payload, reason } as unknown as Json,
+  });
+  if (error) throw error;
+  const res = data as unknown as {
+    purchase: PurchaseRow;
+    items: PurchaseItemRow[];
+    products?: PurchaseStockImpact[];
+    paid_from_register?: boolean;
+    cash_diff?: number;
+    cash_adjusted?: boolean;
+  };
+  return {
+    purchase: res.purchase,
+    items: res.items ?? [],
+    products: res.products ?? [],
+    paid_from_register: Boolean(res.paid_from_register),
+    cash_diff: Number(res.cash_diff ?? 0),
+    cash_adjusted: Boolean(res.cash_adjusted),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* Equivalencias de productos por proveedor (importación de facturas)  */
 /* ------------------------------------------------------------------ */
 

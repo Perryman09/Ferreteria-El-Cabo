@@ -599,6 +599,14 @@ export type Database = {
         Args: { p_sale_id: string; p_new_date: string; p_reason: string };
         Returns: Json;
       };
+      delete_purchase: {
+        Args: { p_purchase_id: string; p_reason: string };
+        Returns: Json;
+      };
+      update_purchase: {
+        Args: { p_purchase_id: string; p_payload: Json };
+        Returns: Json;
+      };
     };
     Enums: {
       app_role: AppRole;

@@ -41,6 +41,7 @@ import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { InfoCell, LargeModal } from '@/components/ui/LargeModal';
+import { PurchaseDeleteModal, PurchaseEditModal } from '@/components/PurchaseEditModal';
 import { toErrorMessage } from '@/services/syncEngine';
 
 type PurchasesViewTab = 'history' | 'new';
@@ -94,6 +95,9 @@ export function PurchasesPage() {
   const [dateTo, setDateTo] = useState('');
   const [methodFilter, setMethodFilter] = useState<'all' | 'average' | 'last'>('all');
   const [viewingPurchase, setViewingPurchase] = useState<PurchaseRow | null>(null);
+  const [editingPurchase, setEditingPurchase] = useState<PurchaseRow | null>(null);
+  const [deletingPurchase, setDeletingPurchase] = useState<PurchaseRow | null>(null);
+  const isAdmin = ctx?.profile.role === 'admin';
 
   // Formulario de Nueva Compra
   const [supplierId, setSupplierId] = useState('');
@@ -1771,6 +1775,23 @@ export function PurchasesPage() {
                               items={[
                                 { label: 'Ver detalle', icon: <Eye size={15} />, onClick: () => setViewingPurchase(p) },
                                 { label: 'Exportar PDF', icon: <Download size={15} />, onClick: () => handleExportPurchasePdf(p) },
+                                {
+                                  label: 'Editar compra',
+                                  icon: <Edit3 size={15} />,
+                                  onClick: () => setEditingPurchase(p),
+                                  hidden: !isAdmin,
+                                  disabled: p.id.startsWith('offline-'),
+                                  title: p.id.startsWith('offline-') ? 'Pendiente de sincronizar' : undefined,
+                                },
+                                {
+                                  label: 'Eliminar compra',
+                                  icon: <Trash2 size={15} />,
+                                  onClick: () => setDeletingPurchase(p),
+                                  danger: true,
+                                  hidden: !isAdmin,
+                                  disabled: p.id.startsWith('offline-'),
+                                  title: p.id.startsWith('offline-') ? 'Pendiente de sincronizar' : undefined,
+                                },
                               ]}
                             />
                           </td>
@@ -1892,6 +1913,35 @@ export function PurchasesPage() {
       )}
 
       {renderSupplierModal()}
+
+      <PurchaseEditModal
+        purchase={editingPurchase}
+        items={editingPurchase ? (itemsByPurchaseId.get(editingPurchase.id) ?? []) : []}
+        products={catalog.products}
+        suppliers={catalog.suppliers}
+        taxRate={purchaseTaxRate}
+        onClose={() => setEditingPurchase(null)}
+        onSaved={(msg) => {
+          setEditingPurchase(null);
+          notify(msg, 'ok');
+          void loadHistory();
+          void refreshCatalog();
+        }}
+      />
+
+      <PurchaseDeleteModal
+        purchase={deletingPurchase}
+        items={deletingPurchase ? (itemsByPurchaseId.get(deletingPurchase.id) ?? []) : []}
+        products={catalog.products}
+        onClose={() => setDeletingPurchase(null)}
+        onDeleted={(msg, impacts) => {
+          if (viewingPurchase?.id === deletingPurchase?.id) setViewingPurchase(null);
+          setDeletingPurchase(null);
+          notify(msg, impacts.some((i) => i.clamped) ? 'warn' : 'ok');
+          void loadHistory();
+          void refreshCatalog();
+        }}
+      />
 
       <ProductFormModal
         open={Boolean(editingProduct)}
