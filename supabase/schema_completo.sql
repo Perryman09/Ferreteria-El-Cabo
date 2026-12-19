@@ -2698,8 +2698,13 @@ declare
   v_result jsonb := '[]'::jsonb;
   v_old_total numeric;
   v_cash_diff numeric := 0;
-  v_cash_adjusted boolean := false;
+  v_cash_amount numeric := 0;      -- efecto neto en la caja: + depósito / − salida
+  v_cash_skipped boolean := false; -- había que mover caja pero ese turno ya está cerrado
+  v_was_reg boolean;
+  v_now_reg boolean;
   v_session public.cash_sessions;
+  v_mov public.cash_movements;
+  v_ref text;
 begin
   if v_profile.role <> 'admin' then
     raise exception 'Solo el administrador puede editar compras' using errcode = '42501';
@@ -2714,6 +2719,14 @@ begin
   if v_purchase.id is null then raise exception 'Compra no encontrada'; end if;
   v_before := to_jsonb(v_purchase);
   v_old_total := v_purchase.total;
+  v_was_reg := coalesce(v_purchase.paid_from_register, false);
+  v_now_reg := coalesce((p_payload->>'paid_from_register')::boolean, v_was_reg);
+  if v_now_reg and not v_was_reg then
+    select * into v_session from public.cash_sessions where id = nullif(p_payload->>'session_id', '')::uuid for update;
+    if v_session.id is null or v_session.status <> 'open' or v_session.branch_id <> v_profile.branch_id then
+      raise exception 'La caja no está abierta: deje la compra como «fuera de caja» o abra la caja';
+    end if;
+  end if;
   select coalesce(jsonb_agg(to_jsonb(pi) order by pi.id), '[]'::jsonb) into v_old_items
   from public.purchase_items pi where pi.purchase_id = v_purchase.id;
 
@@ -2834,31 +2847,62 @@ begin
   where id = v_purchase.id
   returning * into v_purchase;
 
-  -- Compra pagada desde caja: registrar la diferencia del total si el turno sigue abierto
+  -- Caja: diferencia del total y/o cambio del origen del pago
   v_cash_diff := round(v_purchase.total - v_old_total, 2);
-  if coalesce(v_purchase.paid_from_register, false) and v_purchase.session_id is not null and v_cash_diff <> 0 then
-    select * into v_session from public.cash_sessions where id = v_purchase.session_id for update;
-    if v_session.status = 'open' then
-      insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, user_id)
-      values (v_session.id, v_session.branch_id, v_session.register_id,
-              case when v_cash_diff > 0 then 'withdrawal' else 'deposit' end::public.cash_movement_type,
-              -v_cash_diff, '[]'::jsonb,
-              'Corrección de compra' || coalesce(' #' || nullif(btrim(v_purchase.invoice_number), ''), ''), v_profile.id);
-      v_cash_adjusted := true;
+  v_ref := coalesce(' #' || nullif(btrim(v_purchase.invoice_number), ''), '');
+  if v_was_reg and v_now_reg then
+    if v_cash_diff <> 0 then
+      select * into v_session from public.cash_sessions where id = v_purchase.session_id for update;
+      if v_session.id is not null and v_session.status = 'open' then
+        insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, user_id)
+        values (v_session.id, v_session.branch_id, v_session.register_id,
+                case when v_cash_diff > 0 then 'withdrawal' else 'deposit' end::public.cash_movement_type,
+                -v_cash_diff, '[]'::jsonb, 'Corrección de compra' || v_ref, v_profile.id);
+        v_cash_amount := -v_cash_diff;
+      else
+        v_cash_skipped := true;
+      end if;
     end if;
+  elsif v_now_reg and not v_was_reg then
+    -- Fuera de caja → caja: sale el total del turno abierto (v_session validado arriba)
+    if v_purchase.total > 0 then
+      insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, user_id)
+      values (v_session.id, v_session.branch_id, v_session.register_id, 'withdrawal', -v_purchase.total, '[]'::jsonb,
+              'Compra' || v_ref || ' (pagada desde caja)', v_profile.id)
+      returning * into v_mov;
+      v_cash_amount := -v_purchase.total;
+    end if;
+    update public.purchases set paid_from_register = true, session_id = v_session.id, cash_movement_id = v_mov.id
+    where id = v_purchase.id returning * into v_purchase;
+  elsif v_was_reg and not v_now_reg then
+    -- Caja → fuera de caja: vuelve a la caja lo que salió, si ese turno sigue abierto
+    if v_old_total > 0 then
+      select * into v_session from public.cash_sessions where id = v_purchase.session_id for update;
+      if v_session.id is not null and v_session.status = 'open' then
+        insert into public.cash_movements(session_id, branch_id, register_id, movement_type, amount, breakdown, reason, user_id)
+        values (v_session.id, v_session.branch_id, v_session.register_id, 'deposit', v_old_total, '[]'::jsonb,
+                'Compra' || v_ref || ' pasada a fuera de caja', v_profile.id);
+        v_cash_amount := v_old_total;
+      else
+        v_cash_skipped := true;
+      end if;
+    end if;
+    update public.purchases set paid_from_register = false, session_id = null, cash_movement_id = null
+    where id = v_purchase.id returning * into v_purchase;
   end if;
 
   perform public.write_audit('purchases.update', 'purchases', v_purchase.id::text,
     jsonb_build_object('invoice', v_purchase.invoice_number, 'reason', v_reason,
                        'before', v_before, 'old_items', v_old_items,
                        'after', to_jsonb(v_purchase), 'stock', v_result,
-                       'cash_diff', v_cash_diff, 'cash_adjusted', v_cash_adjusted),
-    case when v_cash_adjusted then v_session.register_id end);
+                       'paid_from_register_before', v_was_reg, 'paid_from_register_after', v_now_reg,
+                       'cash_amount', v_cash_amount, 'cash_skipped', v_cash_skipped),
+    case when v_cash_amount <> 0 then v_session.register_id end);
 
   return jsonb_build_object(
-    'cash_diff', v_cash_diff,
-    'cash_adjusted', v_cash_adjusted,
-    'paid_from_register', coalesce(v_purchase.paid_from_register, false),
+    'cash_amount', v_cash_amount,
+    'cash_skipped', v_cash_skipped,
+    'paid_from_register', v_now_reg,
     'purchase', to_jsonb(v_purchase),
     'items', (select coalesce(jsonb_agg(to_jsonb(pi) order by pi.id), '[]'::jsonb)
               from public.purchase_items pi where pi.purchase_id = v_purchase.id),

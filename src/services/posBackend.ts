@@ -3556,6 +3556,10 @@ export interface PurchaseEditPayload {
   tax_total: number;
   notes: string;
   update_cost: boolean;
+  /** Origen del pago: true = efectivo de caja; false = fuera de caja. */
+  paid_from_register: boolean;
+  /** Turno abierto donde se registra la salida si la compra pasa de «fuera de caja» a «caja». */
+  session_id: string | null;
   reason: string;
   items: Array<{ product_id: string; unit_name: string; quantity: number; factor: number; unit_cost: number }>;
 }
@@ -3576,12 +3580,19 @@ function localHasLaterPurchase(state: LocalStoreState, productId: string, purcha
 }
 
 /** Movimiento de caja por eliminar/corregir una compra pagada desde caja (solo si ese turno sigue abierto). */
-function localPurchaseCashMove(state: LocalStoreState, purchase: PurchaseRow, amount: number, reason: string): boolean {
-  if (!purchase.paid_from_register || !purchase.session_id || amount === 0) return false;
-  const session = state.sessions.find((x) => x.id === purchase.session_id && x.status === 'open');
-  if (!session) return false;
+function localPurchaseCashMove(
+  state: LocalStoreState,
+  purchase: PurchaseRow,
+  amount: number,
+  reason: string,
+  sessionId: string | null | undefined = purchase.paid_from_register ? purchase.session_id : null,
+): number | null {
+  if (!sessionId || amount === 0) return null;
+  const session = state.sessions.find((x) => x.id === sessionId && x.status === 'open');
+  if (!session) return null;
+  const id = state.counters.seq++;
   state.cashMovements.push({
-    id: state.counters.seq++,
+    id,
     session_id: session.id,
     branch_id: session.branch_id,
     register_id: session.register_id,
@@ -3593,7 +3604,7 @@ function localPurchaseCashMove(state: LocalStoreState, purchase: PurchaseRow, am
     user_id: activeLocalProfile(state).id,
     created_at: new Date().toISOString(),
   });
-  return true;
+  return id;
 }
 
 function groupPurchaseItems(items: PurchaseItemRow[]) {
@@ -3650,7 +3661,7 @@ export async function deletePurchase(
         clamped: !isNew && -delta < g.qty,
       });
     }
-    const cashReturned = purchase.total > 0 && localPurchaseCashMove(copy, purchase, purchase.total, 'Compra eliminada');
+    const cashReturned = purchase.total > 0 && localPurchaseCashMove(copy, purchase, purchase.total, 'Compra eliminada') !== null;
     copy.purchases = copy.purchases.filter((p) => p.id !== purchaseId);
     copy.purchaseItems = copy.purchaseItems.filter((i) => i.purchase_id !== purchaseId);
     pushLocalAudit(copy, 'purchases.delete', 'purchases', purchaseId, {
@@ -3686,8 +3697,10 @@ export async function updatePurchase(
   items: PurchaseItemRow[];
   products: PurchaseStockImpact[];
   paid_from_register: boolean;
-  cash_diff: number;
-  cash_adjusted: boolean;
+  /** Efecto neto en la caja: + depósito / − salida (0 si no se movió). */
+  cash_amount: number;
+  /** Había que mover la caja pero el turno donde se pagó ya está cerrado. */
+  cash_skipped: boolean;
 }> {
   const reason = payload.reason.trim();
   if (!reason) throw new Error('Indique el motivo de la corrección');
@@ -3704,6 +3717,11 @@ export async function updatePurchase(
       if (!prod) throw new Error('Producto no encontrado');
       if (prod.is_kit) throw new Error(`Los kits no se compran (${prod.name})`);
       if (!(it.quantity > 0) || !(it.factor > 0) || !(it.unit_cost >= 0)) throw new Error(`Datos inválidos en la línea de ${prod.name}`);
+    }
+    const wasReg = Boolean(purchase.paid_from_register);
+    const nowReg = payload.paid_from_register;
+    if (nowReg && !wasReg && !copy.sessions.some((x) => x.id === payload.session_id && x.status === 'open')) {
+      throw new Error('La caja no está abierta: deje la compra como «fuera de caja» o abra la caja');
     }
     const before = structuredClone(purchase);
     const oldItems = copy.purchaseItems.filter((i) => i.purchase_id === purchaseId);
@@ -3782,10 +3800,33 @@ export async function updatePurchase(
     purchase.subtotal = subtotal;
     purchase.total = round2(subtotal + purchase.tax_total);
     const cashDiff = round2(purchase.total - before.total);
-    const cashAdjusted = localPurchaseCashMove(copy, purchase, -cashDiff, 'Corrección de compra');
+    let cashAmount = 0;
+    let cashSkipped = false;
+    if (wasReg && nowReg) {
+      if (cashDiff !== 0) {
+        if (localPurchaseCashMove(copy, purchase, -cashDiff, 'Corrección de compra') !== null) cashAmount = -cashDiff;
+        else cashSkipped = true;
+      }
+    } else if (nowReg && !wasReg) {
+      const movId = purchase.total > 0 ? localPurchaseCashMove(copy, purchase, -purchase.total, 'Compra pagada desde caja', payload.session_id) : null;
+      if (movId !== null) cashAmount = -purchase.total;
+      purchase.paid_from_register = true;
+      purchase.session_id = payload.session_id;
+      purchase.cash_movement_id = movId;
+    } else if (wasReg && !nowReg) {
+      if (before.total > 0) {
+        if (localPurchaseCashMove(copy, purchase, before.total, 'Compra pasada a fuera de caja') !== null) cashAmount = before.total;
+        else cashSkipped = true;
+      }
+      purchase.paid_from_register = false;
+      purchase.session_id = null;
+      purchase.cash_movement_id = null;
+    }
     pushLocalAudit(copy, 'purchases.update', 'purchases', purchaseId, {
-      cash_diff: cashDiff,
-      cash_adjusted: cashAdjusted,
+      paid_from_register_before: wasReg,
+      paid_from_register_after: nowReg,
+      cash_amount: cashAmount,
+      cash_skipped: cashSkipped,
       invoice: purchase.invoice_number,
       reason,
       before: before as unknown as Json,
@@ -3798,9 +3839,9 @@ export async function updatePurchase(
       purchase: structuredClone(purchase),
       items: structuredClone(copy.purchaseItems.filter((i) => i.purchase_id === purchaseId)),
       products,
-      paid_from_register: Boolean(purchase.paid_from_register),
-      cash_diff: cashDiff,
-      cash_adjusted: cashAdjusted,
+      paid_from_register: nowReg,
+      cash_amount: cashAmount,
+      cash_skipped: cashSkipped,
     };
   }
   const { data, error } = await supabase.rpc('update_purchase', {
@@ -3813,16 +3854,16 @@ export async function updatePurchase(
     items: PurchaseItemRow[];
     products?: PurchaseStockImpact[];
     paid_from_register?: boolean;
-    cash_diff?: number;
-    cash_adjusted?: boolean;
+    cash_amount?: number;
+    cash_skipped?: boolean;
   };
   return {
     purchase: res.purchase,
     items: res.items ?? [],
     products: res.products ?? [],
     paid_from_register: Boolean(res.paid_from_register),
-    cash_diff: Number(res.cash_diff ?? 0),
-    cash_adjusted: Boolean(res.cash_adjusted),
+    cash_amount: Number(res.cash_amount ?? 0),
+    cash_skipped: Boolean(res.cash_skipped),
   };
 }
 

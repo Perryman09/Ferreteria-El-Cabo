@@ -1920,6 +1920,7 @@ export function PurchasesPage() {
         products={catalog.products}
         suppliers={catalog.suppliers}
         taxRate={purchaseTaxRate}
+        openSessionId={hasOpenSession ? (activeSession?.id ?? null) : null}
         onClose={() => setEditingPurchase(null)}
         onSaved={(msg) => {
           setEditingPurchase(null);

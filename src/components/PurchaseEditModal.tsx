@@ -30,6 +30,7 @@ export function PurchaseEditModal({
   products,
   suppliers,
   taxRate,
+  openSessionId,
   onClose,
   onSaved,
 }: {
@@ -38,6 +39,8 @@ export function PurchaseEditModal({
   products: ProductRow[];
   suppliers: SupplierRow[];
   taxRate: number;
+  /** Turno de caja abierto (para pasar la compra a «efectivo de caja»). */
+  openSessionId: string | null;
   onClose: () => void;
   onSaved: (msg: string, impacts: PurchaseStockImpact[]) => void;
 }) {
@@ -47,6 +50,7 @@ export function PurchaseEditModal({
   const [taxTotal, setTaxTotal] = useState(0);
   const [notes, setNotes] = useState('');
   const [updateCost, setUpdateCost] = useState(true);
+  const [paySource, setPaySource] = useState<'external' | 'register'>('external');
   const [reason, setReason] = useState('');
   const [lines, setLines] = useState<EditLine[]>([]);
   const [busy, setBusy] = useState(false);
@@ -60,6 +64,7 @@ export function PurchaseEditModal({
     setTaxTotal(purchase.tax_total);
     setNotes(purchase.notes ?? '');
     setUpdateCost(true);
+    setPaySource(purchase.paid_from_register ? 'register' : 'external');
     setReason('');
     setError('');
     setLines(
@@ -94,6 +99,19 @@ export function PurchaseEditModal({
 
   const subtotal = round2(lines.reduce((a, l) => a + round2(l.quantity * l.unit_cost), 0));
   const total = round2(subtotal + taxTotal);
+
+  const wasRegister = Boolean(purchase.paid_from_register);
+  const totalDiff = round2(total - purchase.total);
+  const payHint =
+    paySource === 'register' && !wasRegister
+      ? `Se registrará una salida de ${formatMoney(total)} en la caja abierta.`
+      : paySource === 'external' && wasRegister
+        ? `Se devolverán ${formatMoney(purchase.total)} a la caja como depósito (si el turno donde se pagó sigue abierto).`
+        : paySource === 'register' && totalDiff !== 0
+          ? `Pagada desde caja: la diferencia de ${formatMoney(Math.abs(totalDiff))} se registrará como ${totalDiff > 0 ? 'salida' : 'depósito'} (si el turno sigue abierto).`
+          : paySource === 'register'
+            ? 'Pagada con el efectivo de la caja.'
+            : 'No afecta el efectivo de caja; sí cuenta en el Dashboard.';
 
   // Productos cuya reducción dejaría el stock en negativo (se tope en 0)
   const negativeRisk = [...oldQtyByProduct.keys(), ...newQtyByProduct.keys()].filter((pid, i, arr) => {
@@ -138,6 +156,8 @@ export function PurchaseEditModal({
         tax_total: round2(taxTotal),
         notes,
         update_cost: updateCost,
+        paid_from_register: paySource === 'register',
+        session_id: openSessionId,
         reason,
         items: lines.map((l) => ({
           product_id: l.product_id,
@@ -148,11 +168,10 @@ export function PurchaseEditModal({
         })),
       });
       let msg = 'Compra corregida. Stock y costos actualizados.';
-      if (res.paid_from_register && res.cash_diff !== 0) {
-        msg += res.cash_adjusted
-          ? ` Se registró ${res.cash_diff > 0 ? 'una salida' : 'un depósito'} de ${formatMoney(Math.abs(res.cash_diff))} en la caja.`
-          : ' El turno donde se pagó ya está cerrado: la caja no se ajustó.';
+      if (res.cash_amount !== 0) {
+        msg += ` Se registró ${res.cash_amount < 0 ? 'una salida' : 'un depósito'} de ${formatMoney(Math.abs(res.cash_amount))} en la caja.`;
       }
+      if (res.cash_skipped) msg += ' El turno donde se pagó ya está cerrado: la caja no se ajustó.';
       onSaved(msg, res.products);
     } catch (err) {
       setError(toErrorMessage(err));
@@ -210,6 +229,20 @@ export function PurchaseEditModal({
             value={invoiceDate}
             onChange={(e) => setInvoiceDate(e.target.value)}
           />
+        </div>
+        <div className="sm:col-span-2 lg:col-span-4">
+          <label className="mb-1 block text-sm font-bold">Origen del pago</label>
+          <select
+            className="field-input text-sm font-semibold"
+            value={paySource}
+            onChange={(e) => setPaySource(e.target.value as 'external' | 'register')}
+          >
+            <option value="external">Fuera de caja (otros fondos)</option>
+            <option value="register" disabled={!wasRegister && !openSessionId}>
+              Efectivo de caja{!wasRegister && !openSessionId ? ' (caja cerrada)' : ''}
+            </option>
+          </select>
+          <p className="mt-1 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>{payHint}</p>
         </div>
       </div>
 
