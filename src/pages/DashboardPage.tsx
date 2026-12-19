@@ -448,11 +448,14 @@ export function DashboardPage() {
       // Compras y egresos del período
       let purchasesTotal = 0;
       let purchasesCount = 0;
+      // Solo las compras pagadas con el efectivo de la caja restan en el Balance Operativo
+      let cashPurchasesTotal = 0;
       for (const pur of dataset.purchases) {
         const t = new Date(pur.created_at).getTime();
         if (t >= startMs && t < endMs) {
           purchasesTotal = round2(purchasesTotal + pur.total);
           purchasesCount++;
+          if (pur.paid_from_register) cashPurchasesTotal = round2(cashPurchasesTotal + pur.total);
         }
       }
 
@@ -489,6 +492,7 @@ export function DashboardPage() {
         cashCollected,
         purchasesTotal,
         purchasesCount,
+        cashPurchasesTotal,
         cashOutflows,
         totalOutflows: round2(purchasesTotal + cashOutflows),
         matchedSales,
@@ -795,7 +799,10 @@ export function DashboardPage() {
   }, [analytics.current.byPayment, analytics.current.billedTotal]);
 
   // Flujo neto del período: ingresos cobrados por ventas menos compras y egresos
-  const operatingBalance = round2(analytics.current.cashCollected - analytics.current.totalOutflows);
+  // Balance Operativo: cobrado − compras pagadas desde caja − retiros (las compras fuera de caja no restan)
+  const operatingBalance = round2(
+    analytics.current.cashCollected - analytics.current.cashPurchasesTotal - analytics.current.cashOutflows,
+  );
 
   const stagnantTotals = useMemo(
     () => ({
@@ -1122,13 +1129,19 @@ export function DashboardPage() {
                 <span style={{ color: 'var(--ok-ink)' }}>+{formatMoney(analytics.current.cashCollected)}</span>
               </div>
               <div className="flex justify-between gap-2">
-                <span>Compras a proveedores</span>
-                <span style={{ color: 'var(--danger-ink)' }}>−{formatMoney(analytics.current.purchasesTotal)}</span>
+                <span>Compras pagadas desde caja</span>
+                <span style={{ color: 'var(--danger-ink)' }}>−{formatMoney(analytics.current.cashPurchasesTotal)}</span>
               </div>
               <div className="flex justify-between gap-2">
                 <span>Retiros de caja</span>
                 <span style={{ color: 'var(--danger-ink)' }}>−{formatMoney(analytics.current.cashOutflows)}</span>
               </div>
+              {analytics.current.purchasesTotal > analytics.current.cashPurchasesTotal && (
+                <div className="flex justify-between gap-2 font-medium">
+                  <span>Compras fuera de caja (no restan)</span>
+                  <span>{formatMoney(round2(analytics.current.purchasesTotal - analytics.current.cashPurchasesTotal))}</span>
+                </div>
+              )}
             </div>
           </BentoCard>
 
