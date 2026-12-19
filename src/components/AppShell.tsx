@@ -334,6 +334,13 @@ export function AppShell({ children }: { children: ReactNode }) {
         window.dispatchEvent(new CustomEvent<string>('catalog:barcode-scan', { detail: code }));
         return;
       }
+      // Nueva Compra: si el código existe, la página lo agrega directo a la compra (sin modal de detalle).
+      if (location.pathname === '/purchases/new') {
+        const handled = !window.dispatchEvent(
+          new CustomEvent<string>('purchases:barcode-scan', { detail: code, cancelable: true }),
+        );
+        if (handled) return;
+      }
       const hit = searchIndex.findByBarcode(code);
       if (isPosFocus && directPosScan && hit) {
         // Solo confirmar «Agregado» si realmente se agregó (si supera el stock, queda solo la advertencia)
@@ -350,6 +357,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       setScannedCode(code);
     },
   });
+
+  // Código escrito a mano en un buscador que no existe: mostrar el aviso «no registrado» del escáner.
+  useEffect(() => {
+    const onShowCode = (e: Event) => {
+      const code = (e as CustomEvent<string>).detail;
+      if (typeof code === 'string' && code.trim()) setScannedCode(code.trim());
+    };
+    window.addEventListener('scanner:show-code', onShowCode);
+    return () => window.removeEventListener('scanner:show-code', onShowCode);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {

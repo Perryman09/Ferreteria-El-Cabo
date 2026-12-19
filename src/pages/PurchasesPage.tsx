@@ -36,7 +36,7 @@ import {
   saveSupplier,
   updateProductBarcodes,
 } from '@/services/posBackend';
-import type { ProductRow, PurchaseItemRow, PurchaseRow, SupplierRow } from '@/types/database';
+import type { ProductPresentationRow, ProductRow, PurchaseItemRow, PurchaseRow, SupplierRow } from '@/types/database';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
@@ -343,12 +343,16 @@ export function PurchasesPage() {
     goTab('history');
   };
 
-  const handleQuickAddProductToPurchase = (prodId: string) => {
+  const handleQuickAddProductToPurchase = (prodId: string, presentation?: ProductPresentationRow | null) => {
     const prod = catalog.products.find((p) => p.id === prodId);
     if (!prod) return;
     const unit = catalog.units.find((u) => u.id === prod.base_unit_id);
+    const factor = presentation?.factor || 1;
+    const unitName = presentation ? presentation.name : (unit?.name ?? 'Unidad');
     setLines((prev) => {
-      const existingIdx = prev.findIndex((l) => l.product_id === prodId && l.factor === 1);
+      const existingIdx = prev.findIndex(
+        (l) => l.product_id === prodId && l.factor === factor && (!presentation || l.unit_name === unitName),
+      );
       if (existingIdx >= 0) {
         const copy = [...prev];
         copy[existingIdx] = { ...copy[existingIdx], quantity: round3(copy[existingIdx].quantity + 1) };
@@ -358,10 +362,10 @@ export function PurchasesPage() {
       const newLine: PurchaseDraftLine = {
         id: crypto.randomUUID(),
         product_id: prodId,
-        unit_name: unit?.name ?? 'Unidad',
+        unit_name: unitName,
         quantity: 1,
-        factor: 1,
-        unit_cost: prod.cost,
+        factor,
+        unit_cost: round2(prod.cost * factor),
         barcode: prod.barcode ?? '',
       };
       if (emptyIdx >= 0) {
@@ -372,6 +376,52 @@ export function PurchasesPage() {
       return [...prev, newLine];
     });
     setProductSearchQ('');
+  };
+
+  /**
+   * Código de barras leído o escrito en Nueva Compra: si coincide exactamente con un producto activo, se agrega
+   * directo a la compra. Devuelve false si no se encontró (el aviso «no registrado» lo muestra el escáner global).
+   */
+  const addPurchaseProductByBarcode = (code: string): boolean => {
+    const hit = searchIndex.findByBarcode(code);
+    if (!hit || !hit.item.product.active) return false;
+    const prod = hit.item.product;
+    if (prod.is_kit) {
+      notify(`${prod.name} es un kit / combo: no se registra en compras.`, 'warn');
+      return true;
+    }
+    handleQuickAddProductToPurchase(prod.id, hit.presentation);
+    notify(`Agregado a la compra: ${prod.name}${hit.presentation ? ` (${hit.presentation.name})` : ''}`, 'ok');
+    return true;
+  };
+  const addByBarcodeRef = useRef(addPurchaseProductByBarcode);
+  addByBarcodeRef.current = addPurchaseProductByBarcode;
+
+  // Lecturas del escáner 3nStar en Nueva Compra (las reenvía AppShell): agregar sin abrir el modal de detalle.
+  useEffect(() => {
+    if (tab !== 'new') return;
+    const onScan = (e: Event) => {
+      const code = (e as CustomEvent<string>).detail;
+      if (typeof code === 'string' && addByBarcodeRef.current(code)) e.preventDefault();
+    };
+    window.addEventListener('purchases:barcode-scan', onScan);
+    return () => window.removeEventListener('purchases:barcode-scan', onScan);
+  }, [tab]);
+
+  /** Enter en el buscador sin sugerencias: código escrito a mano que no coincide con nada. */
+  const handleProductSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    const code = productSearchQ.trim();
+    if (code.length < 4 || /\s/.test(code)) return;
+    e.preventDefault();
+    if (addPurchaseProductByBarcode(code)) return;
+    const inactive = searchIndex.findInactiveByBarcode(code);
+    if (inactive) {
+      notify(`Producto desactivado: ${inactive.product.name}. Escanéelo en Productos para reactivarlo y poder usarlo.`, 'warn');
+      return;
+    }
+    setProductSearchQ('');
+    window.dispatchEvent(new CustomEvent<string>('scanner:show-code', { detail: code }));
   };
 
   /** Agrega las líneas importadas desde la factura CSV/Excel (reemplaza las filas vacías). */
@@ -1284,6 +1334,7 @@ export function PurchasesPage() {
                   onChange={setProductSearchQ}
                   suggestions={productSearchHits.map((h) => productSuggestion(h.product))}
                   onSelect={(sug) => handleQuickAddProductToPurchase(sug.key)}
+                  onKeyDown={handleProductSearchKeyDown}
                 />
               </div>
 
