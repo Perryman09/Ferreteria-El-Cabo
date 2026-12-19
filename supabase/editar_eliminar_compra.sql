@@ -197,7 +197,7 @@ begin
     product_id uuid primary key, old_qty numeric, new_qty numeric,
     old_prev_cost numeric, old_new_cost numeric, apply_cost boolean, run_cost numeric, run_stock numeric
   ) on commit drop;
-  delete from _purchase_edit;
+  delete from _purchase_edit where true; -- Supabase exige WHERE en DELETE
 
   insert into _purchase_edit(product_id, old_qty, new_qty, old_prev_cost, old_new_cost)
   select pi.product_id, sum(pi.base_quantity), 0,
