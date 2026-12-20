@@ -24,6 +24,7 @@ import {
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { SaleDetailModal } from '@/components/SaleDetailModal';
+import { ReturnDetailModal, type ReturnRecord } from '@/components/ReturnDetailModal';
 import {
   downloadSaleInvoicePdf,
   shareSaleInvoiceWhatsApp,
@@ -44,7 +45,7 @@ import {
   updateSaleDate,
   type SalesHistoryBundle,
 } from '@/services/posBackend';
-import type { PaymentMethod, SaleItemRow, SalePaymentRow, SaleReturnRow } from '@/types/database';
+import type { PaymentMethod, SaleItemRow, SalePaymentRow } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
@@ -155,6 +156,8 @@ export function SalesPage() {
   const [saleDetail, setSaleDetail] = useState<SaleDocument | null>(null);
   const [saleDetailDateEdit, setSaleDetailDateEdit] = useState(false);
   const isAdmin = ctx?.profile.role === 'admin';
+  // Detalle de devolución(es) de una factura
+  const [returnDetail, setReturnDetail] = useState<{ records: ReturnRecord[]; saleTotal?: number } | null>(null);
 
   // Modal de ejecución de devolución
   const [returnDoc, setReturnDoc] = useState<SaleDocument | null>(null);
@@ -270,7 +273,7 @@ export function SalesPage() {
 
   // Construcción unificada de registros de devolución
   const unifiedReturns = useMemo(() => {
-    const returnItemsByReturnId = new Map<string, Array<{ description: string; quantity: number; amount: number }>>();
+    const returnItemsByReturnId = new Map<string, ReturnRecord['items']>();
     for (const ri of bundle.returnItems) {
       const sItem = saleItemById.get(ri.sale_item_id);
       const entry = {
@@ -284,32 +287,24 @@ export function SalesPage() {
     }
 
     const coveredSaleIds = new Set<string>();
-    const rows: Array<{
-      id: string;
-      sale_id: string;
-      folio: number;
-      customer_name: string;
-      created_at: string;
-      reason: string;
-      is_void: boolean;
-      refund_method: SaleReturnRow['refund_method'];
-      amount: number;
-      applied_to_balance: number;
-      items_summary: string;
-    }> = [];
+    const rows: ReturnRecord[] = [];
+    // Artículos devueltos de una venta según sale_items (respaldo cuando no hay sale_return_items)
+    const returnedItemsOfSale = (saleId: string): ReturnRecord['items'] =>
+      (itemsBySaleId.get(saleId) ?? [])
+        .filter((x) => x.returned_quantity > 0)
+        .map((x) => ({
+          description: x.description,
+          quantity: x.returned_quantity,
+          amount: round2(x.quantity > 0 ? (x.total * x.returned_quantity) / x.quantity : 0),
+        }));
 
     for (const ret of bundle.returns) {
       coveredSaleIds.add(ret.sale_id);
       const sale = saleById.get(ret.sale_id);
       const cust = sale?.customer_id ? customerMap.get(sale.customer_id) : undefined;
-      const rItems = returnItemsByReturnId.get(ret.id) ?? [];
-      const summary =
-        rItems.length > 0
-          ? rItems.map((x) => `${formatQty(x.quantity)}× ${x.description}`).join(', ')
-          : (itemsBySaleId.get(ret.sale_id) ?? [])
-              .filter((x) => x.returned_quantity > 0)
-              .map((x) => `${formatQty(x.returned_quantity)}× ${x.description}`)
-              .join(', ') || 'Comprobante completo';
+      const ownItems = returnItemsByReturnId.get(ret.id) ?? [];
+      const rItems = ownItems.length > 0 ? ownItems : returnedItemsOfSale(ret.sale_id);
+      const summary = rItems.map((x) => `${formatQty(x.quantity)}× ${x.description}`).join(', ') || 'Comprobante completo';
 
       rows.push({
         id: ret.id,
@@ -323,6 +318,7 @@ export function SalesPage() {
         amount: ret.amount,
         applied_to_balance: ret.applied_to_balance,
         items_summary: summary,
+        items: rItems,
       });
     }
 
@@ -330,10 +326,8 @@ export function SalesPage() {
     for (const s of bundle.sales) {
       if (s.status === 'completed' || coveredSaleIds.has(s.id)) continue;
       const cust = s.customer_id ? customerMap.get(s.customer_id) : undefined;
-      const sItems = (itemsBySaleId.get(s.id) ?? []).filter((i) => i.returned_quantity > 0);
-      const calcAmt = round2(
-        sItems.reduce((acc, i) => acc + (i.total * i.returned_quantity) / i.quantity, 0) || s.total,
-      );
+      const sItems = returnedItemsOfSale(s.id);
+      const calcAmt = round2(sItems.reduce((acc, i) => acc + i.amount, 0) || s.total);
       rows.push({
         id: `legacy-${s.id}`,
         sale_id: s.id,
@@ -345,13 +339,51 @@ export function SalesPage() {
         refund_method: s.customer_id ? 'store_credit' : 'cash',
         amount: calcAmt,
         applied_to_balance: 0,
-        items_summary:
-          sItems.map((x) => `${formatQty(x.returned_quantity)}× ${x.description}`).join(', ') || 'Artículos de la venta',
+        items_summary: sItems.map((x) => `${formatQty(x.quantity)}× ${x.description}`).join(', ') || 'Artículos de la venta',
+        items: sItems,
       });
     }
 
     return rows.sort((a, b) => b.created_at.localeCompare(a.created_at));
   }, [bundle.returns, bundle.returnItems, bundle.sales, saleItemById, saleById, customerMap, itemsBySaleId]);
+
+  const returnsBySaleId = useMemo(() => {
+    const map = new Map<string, ReturnRecord[]>();
+    for (const r of unifiedReturns) {
+      const list = map.get(r.sale_id);
+      if (list) list.push(r);
+      else map.set(r.sale_id, [r]);
+    }
+    return map;
+  }, [unifiedReturns]);
+
+  /** Monto devuelto y neto de cada venta. En devolución total el neto es 0. */
+  const returnInfoOf = useCallback(
+    (s: SaleRow): { returned: number; net: number } => {
+      const byItems = (itemsBySaleId.get(s.id) ?? []).reduce(
+        (acc, i) => acc + (i.quantity > 0 ? (i.total * i.returned_quantity) / i.quantity : 0),
+        0,
+      );
+      const byReturns = (returnsBySaleId.get(s.id) ?? [])
+        .filter((r) => !r.id.startsWith('legacy-'))
+        .reduce((acc, r) => acc + r.amount, 0);
+      let returned = round2(Math.min(s.total, Math.max(byItems, byReturns)));
+      if (s.status === 'returned') returned = s.total;
+      return { returned, net: round2(Math.max(0, s.total - returned)) };
+    },
+    [itemsBySaleId, returnsBySaleId],
+  );
+
+  const openReturnDetailForSale = (saleId: string) => {
+    const records = returnsBySaleId.get(saleId) ?? [];
+    if (records.length === 0) {
+      notify('Esta venta no tiene devoluciones registradas.', 'warn');
+      return;
+    }
+    const sale = saleById.get(saleId);
+    setSaleDetail(null);
+    setReturnDetail({ records: [...records].reverse(), saleTotal: sale?.total });
+  };
 
   const filteredReturns = useMemo(() => {
     const q = returnSearch.trim().toLowerCase();
@@ -397,13 +429,14 @@ export function SalesPage() {
 
   const kpiStats = useMemo(() => {
     const valid = filteredSales.filter((s) => s.status !== 'voided');
-    const billedTotal = valid.reduce((acc, s) => acc + s.total, 0);
+    // Facturación neta: resta lo devuelto (devolución total = 0)
+    const billedTotal = round2(valid.reduce((acc, s) => acc + returnInfoOf(s).net, 0));
     const completedCount = filteredSales.filter((s) => s.status === 'completed').length;
     const avgTicket = valid.length > 0 ? billedTotal / valid.length : 0;
     const creditPending = valid.reduce((acc, s) => acc + s.balance_due, 0);
     const returnedOrVoided = filteredSales.filter((s) => s.status !== 'completed').length;
     return { billedTotal, completedCount, avgTicket, creditPending, returnedOrVoided };
-  }, [filteredSales]);
+  }, [filteredSales, returnInfoOf]);
 
   const returnKpis = useMemo(() => {
     const totalAmount = filteredReturns.reduce((acc, r) => acc + r.amount, 0);
@@ -530,6 +563,8 @@ export function SalesPage() {
   const handlePreviewDrawer = async (saleId: string, withDateEdit = false) => {
     try {
       const doc = await fetchSaleDocument(saleId);
+      if (!doc || !doc.sale) throw new Error('No se encontró el detalle de esta venta.');
+      setReturnDetail(null);
       setSaleDetailDateEdit(withDateEdit);
       setSaleDetail(doc);
     } catch (err) {
@@ -1081,17 +1116,26 @@ export function SalesPage() {
                       <td>
                         <button
                           type="button"
-                          onClick={() => void handlePreviewDrawer(r.sale_id)}
+                          onClick={() => setReturnDetail({ records: [r], saleTotal: saleById.get(r.sale_id)?.total })}
                           className="cursor-pointer border-0 bg-transparent p-0 font-bold tabular-nums hover:underline"
                           style={{ color: 'var(--ink)' }}
+                          title="Ver detalle de la devolución"
                         >
                           #{String(r.folio).padStart(6, '0')}
                         </button>
                       </td>
                       <td className="tabular-nums">{new Date(r.created_at).toLocaleString('es-NI')}</td>
                       <td className="font-semibold">{r.customer_name}</td>
-                      <td className="max-w-xs truncate font-medium" title={r.items_summary}>
-                        {r.items_summary}
+                      <td className="max-w-xs truncate font-medium">
+                        <button
+                          type="button"
+                          onClick={() => setReturnDetail({ records: [r], saleTotal: saleById.get(r.sale_id)?.total })}
+                          className="max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-left font-semibold hover:underline"
+                          style={{ color: 'var(--ink)' }}
+                          title={r.items_summary}
+                        >
+                          {r.items_summary}
+                        </button>
                       </td>
                       <td className="max-w-xs truncate" title={r.reason}>
                         {r.reason}
@@ -1115,6 +1159,11 @@ export function SalesPage() {
                       <td className="text-right">
                         <ActionsMenu
                           items={[
+                            {
+                              label: 'Ver devolución',
+                              icon: <RotateCcw size={15} />,
+                              onClick: () => setReturnDetail({ records: [r], saleTotal: saleById.get(r.sale_id)?.total }),
+                            },
                             { label: 'Ver venta', icon: <Eye size={15} />, onClick: () => void handlePreviewDrawer(r.sale_id) },
                             { label: 'Copia 80 mm', icon: <Printer size={15} />, onClick: () => void handleReprint(r.sale_id) },
                           ]}
@@ -1188,6 +1237,8 @@ export function SalesPage() {
                   const sItems = itemsBySaleId.get(s.id) ?? [];
                   const sPayments = paymentsBySaleId.get(s.id) ?? [];
                   const methodsUsed = [...new Set(sPayments.map((p) => p.method))];
+                  const { returned: returnedAmt, net: netAmt } = returnInfoOf(s);
+                  const hasReturns = returnedAmt > 0 || (returnsBySaleId.get(s.id)?.length ?? 0) > 0;
                   const focusItem = productFilter ? sItems.find((it) => it.product_id === productFilter.id) : undefined;
                   const itemsPreview = focusItem
                     ? `${formatQty(focusItem.quantity)}× ${focusItem.description}${sItems.length > 1 ? ` (+${sItems.length - 1} más)` : ''}`
@@ -1258,11 +1309,34 @@ export function SalesPage() {
                                 : 'Anulada'}
                         </span>
                       </td>
-                      <td className="text-right font-bold tabular-nums">{formatMoney(s.total)}</td>
+                      <td className="text-right font-bold tabular-nums">
+                        <div>{formatMoney(s.total)}</div>
+                        {returnedAmt > 0 && s.status !== 'voided' && (
+                          <button
+                            type="button"
+                            onClick={() => openReturnDetailForSale(s.id)}
+                            className="mt-0.5 block w-full cursor-pointer border-0 bg-transparent p-0 text-right text-xs leading-tight hover:underline"
+                            title="Ver detalle de la devolución"
+                          >
+                            <span className="block font-semibold" style={{ color: 'var(--danger-ink)' }}>
+                              Devuelto: -{formatMoney(returnedAmt)}
+                            </span>
+                            <span className="block font-bold" style={{ color: 'var(--ink)' }}>
+                              Neto: {formatMoney(netAmt)}
+                            </span>
+                          </button>
+                        )}
+                      </td>
                       <td className="text-right">
                         <ActionsMenu
                           items={[
                             { label: 'Ver', icon: <Eye size={15} />, onClick: () => void handlePreviewDrawer(s.id) },
+                            {
+                              label: 'Ver devolución',
+                              icon: <RotateCcw size={15} />,
+                              onClick: () => openReturnDetailForSale(s.id),
+                              hidden: !hasReturns,
+                            },
                             { label: 'Copia 80 mm', icon: <Printer size={15} />, onClick: () => void handleReprint(s.id) },
                             { label: 'Descargar PDF', icon: <FileDown size={15} />, onClick: () => void handleDownloadPdf(s.id) },
                             {
@@ -1555,6 +1629,12 @@ export function SalesPage() {
           setSaleDetail(null);
           setSaleDetailDateEdit(false);
         }}
+        returnedAmount={saleDetail && saleById.has(saleDetail.sale.id) ? returnInfoOf(saleDetail.sale).returned : undefined}
+        onViewReturns={
+          saleDetail && (returnsBySaleId.get(saleDetail.sale.id)?.length ?? 0) > 0
+            ? (doc) => openReturnDetailForSale(doc.sale.id)
+            : undefined
+        }
         onReprint={(doc) => {
           void logClientAuditEvent('sales.reprint', 'sales', doc.sale.id, { folio: doc.sale.folio }, selectedRegister?.id);
           openReceipt({ ...doc, isReprint: true }, false);
@@ -1577,6 +1657,14 @@ export function SalesPage() {
               }
             : undefined
         }
+      />
+
+      <ReturnDetailModal
+        records={returnDetail?.records ?? null}
+        saleTotal={returnDetail?.saleTotal}
+        onClose={() => setReturnDetail(null)}
+        onViewSale={(saleId) => void handlePreviewDrawer(saleId)}
+        onReprint={(saleId) => void handleReprint(saleId)}
       />
     </BentoGrid>
   );

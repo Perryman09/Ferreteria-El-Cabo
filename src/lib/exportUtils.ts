@@ -59,6 +59,8 @@ export interface PdfExportParams<T> {
   footerNote?: string;
   /** Bloque de totales fijado al final de la hoja (pie de página). */
   bottomTotals?: Array<{ label: string; value: string; bold?: boolean }>;
+  /** Tamaño de letra de la tabla (por defecto 8.5). */
+  fontSize?: number;
 }
 
 export function pdfFileName(filename: string): string {
@@ -95,7 +97,7 @@ function buildPdfDoc<T>(params: PdfExportParams<T>): jsPDF {
     startY,
     head: [params.columns.map((c) => c.header)],
     body: params.rows.map((r) => params.columns.map((c) => String(c.value(r) ?? ''))),
-    styles: { fontSize: 8.5, cellPadding: 2 },
+    styles: { fontSize: params.fontSize ?? 8.5, cellPadding: 2 },
     headStyles: { fillColor: [24, 24, 27], textColor: [255, 255, 255] },
     alternateRowStyles: { fillColor: [247, 247, 248] },
   });

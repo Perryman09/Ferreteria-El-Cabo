@@ -8,6 +8,7 @@ import {
   Layers,
   Plus,
   Sliders,
+  Truck,
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
@@ -32,8 +33,10 @@ import type {
   ReorderRow,
 } from '@/types/database';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { SupplierOrderModal, type SupplierOrderDraft } from '@/components/supplierOrders/SupplierOrderModal';
+import { SupplierOrdersHistory } from '@/components/supplierOrders/SupplierOrdersHistory';
 
-type InventoryTab = 'kardex' | 'reorder' | 'adjust' | 'counts';
+type InventoryTab = 'kardex' | 'reorder' | 'orders' | 'adjust' | 'counts';
 
 const KARDEX_LABELS: Record<KardexType, string> = {
   initial: 'Saldo inicial',
@@ -71,8 +74,19 @@ export function InventoryPage() {
   const [newCountNotes, setNewCountNotes] = useState('');
   const [busy, setBusy] = useState(false);
 
+  // Pedido a proveedor
+  const [orderModalOpen, setOrderModalOpen] = useState(false);
+  const [orderDraft, setOrderDraft] = useState<SupplierOrderDraft | null>(null);
+  const [ordersReload, setOrdersReload] = useState(0);
+
   const canAdjust = hasPermission('inventory.adjust');
   const canCount = hasPermission('inventory.count');
+  const canOrder = hasPermission('purchases.manage') || hasPermission('inventory.adjust');
+
+  const openSupplierOrder = (draft: SupplierOrderDraft | null = null) => {
+    setOrderDraft(draft);
+    setOrderModalOpen(true);
+  };
 
   const productMap = useMemo(() => new Map(catalog.products.map((p) => [p.id, p])), [catalog.products]);
 
@@ -202,6 +216,7 @@ export function InventoryPage() {
   const tabOptions: PillTabOption<InventoryTab>[] = [
     { value: 'kardex', label: 'Kardex inmutable', icon: <ArrowDownUp size={13} />, count: kardexRows.length },
     { value: 'reorder', label: 'Punto de reorden', icon: <AlertTriangle size={13} />, count: reorderRows.length },
+    { value: 'orders', label: 'Pedidos a proveedor', icon: <Truck size={13} /> },
     ...(canAdjust ? [{ value: 'adjust' as const, label: 'Ajuste / Merma', icon: <Sliders size={13} /> }] : []),
     ...(canCount
       ? [{ value: 'counts' as const, label: 'Conteo físico', icon: <ClipboardList size={13} />, count: counts.length }]
@@ -221,7 +236,18 @@ export function InventoryPage() {
           </p>
         </div>
 
-        <PillTabs layoutId="inventory-module-tabs" value={tab} onChange={setTab} options={tabOptions} />
+        <div className="flex flex-wrap items-center gap-2.5">
+          {canOrder && (
+            <button
+              type="button"
+              className="btn btn-charge px-4 py-2.5 text-sm font-bold"
+              onClick={() => openSupplierOrder()}
+            >
+              <Truck size={17} strokeWidth={2.4} /> Pedido a proveedor
+            </button>
+          )}
+          <PillTabs layoutId="inventory-module-tabs" value={tab} onChange={setTab} options={tabOptions} />
+        </div>
       </div>
 
       {/* Franja ejecutiva Bento de 4 tarjetas */}
@@ -509,6 +535,15 @@ export function InventoryPage() {
             </div>
           )}
 
+          {tab === 'orders' && (
+            <SupplierOrdersHistory
+              reloadToken={ordersReload}
+              canManage={canOrder}
+              onNew={() => openSupplierOrder()}
+              onDuplicate={(draft) => openSupplierOrder(draft)}
+            />
+          )}
+
           {tab === 'adjust' && canAdjust && (
             <BentoCard largeRadius className="max-w-xl p-5">
               <form onSubmit={handleAdjust} className="space-y-3.5">
@@ -761,6 +796,17 @@ export function InventoryPage() {
           )}
         </>
       )}
+
+      <SupplierOrderModal
+        open={orderModalOpen}
+        initial={orderDraft}
+        onClose={() => setOrderModalOpen(false)}
+        onSaved={() => {
+          setOrderModalOpen(false);
+          setOrdersReload((n) => n + 1);
+          setTab('orders');
+        }}
+      />
     </BentoGrid>
   );
 }

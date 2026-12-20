@@ -32,6 +32,8 @@ import type {
   SaleReturnRow,
   SaleRow,
   SubcategoryRow,
+  SupplierOrderItemRow,
+  SupplierOrderRow,
   SupplierRow,
   SupplierProductCodeRow,
   UnitRow,
@@ -204,12 +206,15 @@ export interface LocalStoreState {
   kardex: KardexMovementRow[];
   quotes: QuoteRow[];
   quoteItems: QuoteItemRow[];
+  supplierOrders?: SupplierOrderRow[];
+  supplierOrderItems?: SupplierOrderItemRow[];
   counts: InventoryCountRow[];
   countItems: InventoryCountItemRow[];
   audits: AuditLogRow[];
   counters: {
     folio: number;
     quoteFolio: number;
+    supplierOrderFolio?: number;
     seq: number;
   };
 }

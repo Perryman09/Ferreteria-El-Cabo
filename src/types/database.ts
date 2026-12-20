@@ -18,6 +18,7 @@ export type SessionStatus = 'open' | 'closed';
 export type CashMovementType = 'opening' | 'sale' | 'change' | 'deposit' | 'withdrawal' | 'refund' | 'credit_payment';
 export type KardexType = 'initial' | 'sale' | 'purchase' | 'return' | 'adjustment_in' | 'adjustment_out' | 'shrinkage' | 'count';
 export type QuoteStatus = 'open' | 'converted' | 'expired' | 'cancelled';
+export type SupplierOrderStatus = 'pending' | 'received';
 export type RelationType = 'similar' | 'complement';
 export type DenominationKind = 'bill' | 'coin';
 export type CountStatus = 'open' | 'applied' | 'cancelled';
@@ -234,6 +235,32 @@ export type QuoteRow = {
   notes: string | null;
   converted_sale_id: string | null;
   created_at: string;
+};
+
+export type SupplierOrderRow = {
+  id: string;
+  folio: number;
+  branch_id: string;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  order_date: string;
+  status: SupplierOrderStatus;
+  notes: string | null;
+  user_id: string | null;
+  received_at: string | null;
+  created_at: string;
+};
+
+export type SupplierOrderItemRow = {
+  id: string;
+  order_id: string;
+  product_id: string | null;
+  sku: string | null;
+  description: string;
+  brand_name: string | null;
+  category_name: string | null;
+  unit_name: string | null;
+  quantity: number;
 };
 
 export type QuoteItemRow = {
@@ -537,6 +564,8 @@ export type Database = {
       customers: Table<CustomerRow, 'branch_id' | 'name'>;
       quotes: Table<QuoteRow, 'branch_id'>;
       quote_items: Table<QuoteItemRow, 'quote_id' | 'description' | 'quantity' | 'unit_price'>;
+      supplier_orders: Table<SupplierOrderRow, 'branch_id'>;
+      supplier_order_items: Table<SupplierOrderItemRow, 'order_id' | 'description' | 'quantity'>;
       sales: Table<SaleRow, 'branch_id' | 'register_id' | 'session_id' | 'user_id'>;
       sale_items: Table<SaleItemRow, 'sale_id' | 'product_id' | 'description' | 'quantity' | 'base_quantity' | 'unit_price' | 'subtotal' | 'total'>;
       sale_payments: Table<SalePaymentRow, 'sale_id' | 'method' | 'amount'>;

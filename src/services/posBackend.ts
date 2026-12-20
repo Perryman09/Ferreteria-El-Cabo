@@ -53,6 +53,9 @@ import type {
   SaleReturnRow,
   SaleRow,
   SubcategoryRow,
+  SupplierOrderItemRow,
+  SupplierOrderRow,
+  SupplierOrderStatus,
   SupplierRow,
   SupplierProductCodeRow,
   UnitRow,
@@ -4624,6 +4627,134 @@ export async function cancelQuote(quoteId: string): Promise<void> {
     return;
   }
   const { error } = await supabase.from('quotes').update({ status: 'cancelled' }).eq('id', quoteId);
+  if (error) throw error;
+}
+
+// ---------------------------------------------------------------------
+// Pedidos a proveedor (solo cantidades; nunca guarda ni expone costo/precio)
+// ---------------------------------------------------------------------
+
+export interface SupplierOrderItemInput {
+  product_id: string | null;
+  sku: string | null;
+  description: string;
+  brand_name: string | null;
+  category_name: string | null;
+  unit_name: string | null;
+  quantity: number;
+}
+
+export async function fetchSupplierOrders(): Promise<{ orders: SupplierOrderRow[]; items: SupplierOrderItemRow[] }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    return {
+      orders: structuredClone(state.supplierOrders ?? []),
+      items: structuredClone(state.supplierOrderItems ?? []),
+    };
+  }
+  const { data: orders, error } = await supabase
+    .from('supplier_orders')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(200);
+  if (error) throw error;
+  const ids = (orders ?? []).map((o) => o.id);
+  if (ids.length === 0) return { orders: [], items: [] };
+  const { data: items, error: iErr } = await supabase.from('supplier_order_items').select('*').in('order_id', ids);
+  if (iErr) throw iErr;
+  return { orders: orders ?? [], items: items ?? [] };
+}
+
+export async function createSupplierOrder(params: {
+  branch_id: string;
+  user_id: string | null;
+  supplier_id: string | null;
+  supplier_name: string | null;
+  order_date: string;
+  notes: string;
+  items: SupplierOrderItemInput[];
+}): Promise<{ order: SupplierOrderRow; items: SupplierOrderItemRow[] }> {
+  const validItems = params.items.filter((i) => Number.isFinite(i.quantity) && i.quantity > 0);
+  if (validItems.length === 0) throw new Error('El pedido no tiene productos con cantidad a pedir');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const nextFolio = (state.counters.supplierOrderFolio ?? 0) + 1;
+    state.counters.supplierOrderFolio = nextFolio;
+    const order: SupplierOrderRow = {
+      id: uid(),
+      folio: nextFolio,
+      branch_id: params.branch_id,
+      supplier_id: params.supplier_id,
+      supplier_name: params.supplier_name,
+      order_date: params.order_date,
+      status: 'pending',
+      notes: params.notes || null,
+      user_id: params.user_id,
+      received_at: null,
+      created_at: new Date().toISOString(),
+    };
+    const items: SupplierOrderItemRow[] = validItems.map((i) => ({ ...i, id: uid(), order_id: order.id }));
+    state.supplierOrders = [order, ...(state.supplierOrders ?? [])];
+    state.supplierOrderItems = [...(state.supplierOrderItems ?? []), ...items];
+    await saveLocalState(state);
+    return { order, items };
+  }
+
+  const { data: order, error } = await supabase
+    .from('supplier_orders')
+    .insert({
+      branch_id: params.branch_id,
+      user_id: params.user_id,
+      supplier_id: params.supplier_id,
+      supplier_name: params.supplier_name,
+      order_date: params.order_date,
+      notes: params.notes || null,
+    })
+    .select('*')
+    .single();
+  if (error) throw error;
+
+  const { data: items, error: iErr } = await supabase
+    .from('supplier_order_items')
+    .insert(validItems.map((i) => ({ ...i, order_id: order.id })))
+    .select('*');
+  if (iErr) {
+    // Evita dejar un pedido vacío si falla el detalle
+    await supabase.from('supplier_orders').delete().eq('id', order.id);
+    throw iErr;
+  }
+  return { order, items: items ?? [] };
+}
+
+export async function setSupplierOrderStatus(orderId: string, status: SupplierOrderStatus): Promise<void> {
+  const receivedAt = status === 'received' ? new Date().toISOString() : null;
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const o = (state.supplierOrders ?? []).find((x) => x.id === orderId);
+    if (!o) throw new Error('Pedido no encontrado');
+    o.status = status;
+    o.received_at = receivedAt;
+    await saveLocalState(state);
+    return;
+  }
+  const { error } = await supabase
+    .from('supplier_orders')
+    .update({ status, received_at: receivedAt })
+    .eq('id', orderId);
+  if (error) throw error;
+}
+
+export async function deleteSupplierOrder(orderId: string): Promise<void> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    state.supplierOrders = (state.supplierOrders ?? []).filter((x) => x.id !== orderId);
+    state.supplierOrderItems = (state.supplierOrderItems ?? []).filter((x) => x.order_id !== orderId);
+    await saveLocalState(state);
+    return;
+  }
+  // Los artículos se eliminan en cascada (on delete cascade)
+  const { error } = await supabase.from('supplier_orders').delete().eq('id', orderId);
   if (error) throw error;
 }
 

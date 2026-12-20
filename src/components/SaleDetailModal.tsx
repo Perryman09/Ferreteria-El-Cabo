@@ -38,6 +38,10 @@ interface SaleDetailModalProps {
   onChangeDate?: (doc: SaleDocument, newDateIso: string, reason: string) => Promise<void>;
   /** Abre el formulario «Cambiar fecha» directamente (desde el menú de acciones del historial). */
   startWithDateEdit?: boolean;
+  /** Monto ya devuelto de la venta (muestra «Devuelto» y «Neto» en Totales). */
+  returnedAmount?: number;
+  /** Si se pasa, muestra el botón «Ver devolución». */
+  onViewReturns?: (doc: SaleDocument) => void;
 }
 
 /** ISO → valor para <input type="datetime-local"> en hora local. */
@@ -55,6 +59,8 @@ export function SaleDetailModal({
   onReturn,
   onChangeDate,
   startWithDateEdit = false,
+  returnedAmount,
+  onViewReturns,
 }: SaleDetailModalProps) {
   const unitOf = useSaleUnitResolver();
   const [dateEditOpen, setDateEditOpen] = useState(false);
@@ -125,6 +131,15 @@ export function SaleDetailModal({
     }
   };
 
+  // Devuelto: el monto recibido o, si no se pasa, el calculado por las cantidades devueltas
+  const returned =
+    sale.status === 'returned'
+      ? sale.total
+      : (returnedAmount ??
+        items.reduce((a, it) => a + (it.quantity > 0 ? (it.total * it.returned_quantity) / it.quantity : 0), 0));
+  const showNet = sale.status !== 'voided' && returned > 0.004;
+  const net = Math.max(0, sale.total - returned);
+
   return (
     <LargeModal
       open
@@ -145,6 +160,11 @@ export function SaleDetailModal({
           {onChangeDate && (
             <button type="button" className="btn font-semibold" onClick={openDateEdit}>
               <CalendarClock size={16} /> Cambiar fecha
+            </button>
+          )}
+          {onViewReturns && (
+            <button type="button" className="btn font-semibold" onClick={() => onViewReturns(doc)}>
+              <RotateCcw size={16} /> Ver devolución
             </button>
           )}
           {canReturn && (
@@ -299,6 +319,18 @@ export function SaleDetailModal({
                   <span>Total</span>
                   <span>{formatMoney(sale.total)}</span>
                 </div>
+                {showNet && (
+                  <>
+                    <div className="flex justify-between font-semibold" style={{ color: 'var(--danger-ink)' }}>
+                      <span>Devuelto</span>
+                      <span>-{formatMoney(returned)}</span>
+                    </div>
+                    <div className="flex justify-between text-base font-extrabold">
+                      <span>Neto</span>
+                      <span>{formatMoney(net)}</span>
+                    </div>
+                  </>
+                )}
               </div>
             </div>
           </div>
