@@ -131,6 +131,7 @@ const NAV_ITEMS: NavNode[] = [
     children: [
       { to: '/purchases/new', label: 'Nueva Compra', icon: PlusCircle, permission: 'purchases.manage' },
       { to: '/purchases', label: 'Historial de Compras', icon: History, permission: 'purchases.manage' },
+      { to: '/inventory/orders', label: 'Pedidos a Proveedor', icon: Truck, permission: 'purchases.manage' },
     ],
   },
   {

@@ -45,6 +45,7 @@ function AuthenticatedRoutes() {
         <Route path="/catalog/categories" element={<CatalogTaxonPage kind="category" />} />
         <Route path="/catalog/units" element={<CatalogTaxonPage kind="unit" />} />
         <Route path="/inventory" element={<InventoryPage />} />
+        <Route path="/inventory/orders" element={<InventoryPage />} />
         <Route path="/purchases" element={<PurchasesPage />} />
         <Route path="/purchases/new" element={<PurchasesPage />} />
         <Route path="/suppliers" element={<PurchasesPage />} />
