@@ -6,6 +6,8 @@ import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { ExportMenu, amount2, exportStamp } from '@/components/ui/ExportMenu';
 import { LargeModal } from '@/components/ui/LargeModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
+import { DateRangeFilter } from '@/components/ui/DateRangeFilter';
+import { makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
 import { useApp } from '@/context/AppContext';
 import { EXPENSE_METHOD_LABEL, expenseTotals, filterExpenses, paysFromRegister, validateExpense, type ExpenseFilter } from '@/lib/expenseLogic';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
@@ -21,7 +23,6 @@ import { toErrorMessage } from '@/services/syncEngine';
 import type { ExpenseCategoryRow, ExpensePaymentMethod, ExpenseRow } from '@/types/database';
 
 type Tab = 'new' | 'history' | 'categories';
-type RangePreset = 'today' | '7d' | 'month' | 'custom';
 
 const PAGE_SIZE = 50;
 
@@ -29,26 +30,13 @@ const pad = (n: number) => String(n).padStart(2, '0');
 const localDay = (d = new Date()) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const localDateTime = (d = new Date()) => `${localDay(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
-/** Rango [desde, hasta) en hora local, como ISO. */
-function rangeOf(preset: RangePreset, from: string, to: string): { fromIso: string; toIso: string; label: string } {
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const end = new Date(start.getTime() + 86_400_000);
-  if (preset === 'today') return { fromIso: start.toISOString(), toIso: end.toISOString(), label: 'Hoy' };
-  if (preset === '7d') {
-    return { fromIso: new Date(start.getTime() - 6 * 86_400_000).toISOString(), toIso: end.toISOString(), label: 'Últimos 7 días' };
-  }
-  if (preset === 'month') {
-    const m = new Date(start.getFullYear(), start.getMonth(), 1);
-    return { fromIso: m.toISOString(), toIso: end.toISOString(), label: 'Este mes' };
-  }
-  const f = new Date(`${from}T00:00:00`);
-  const t = new Date(`${to}T00:00:00`);
-  return {
-    fromIso: f.toISOString(),
-    toIso: new Date(t.getTime() + 86_400_000).toISOString(),
-    label: `${f.toLocaleDateString('es-NI')} – ${t.toLocaleDateString('es-NI')}`,
-  };
+/** Rango [desde, hasta) en hora local, como ISO. Personalizado incompleto se toma como un solo día. */
+function rangeOf(value: DateRangeValue): { fromIso: string; toIso: string; label: string } {
+  const r = resolveDateRange(value);
+  const today = resolveDateRange(makeDateRange('today'));
+  const start = r.start ?? (r.end ? new Date(r.end.getTime() - 86_400_000) : (today.start as Date));
+  const end = r.end ?? new Date(start.getFullYear(), start.getMonth(), start.getDate() + 1);
+  return { fromIso: start.toISOString(), toIso: end.toISOString(), label: r.label };
 }
 
 const EMPTY_FORM = () => ({
@@ -81,9 +69,7 @@ export function ExpensesPage() {
   const [busy, setBusy] = useState(false);
 
   // Historial
-  const [preset, setPreset] = useState<RangePreset>('today');
-  const [customFrom, setCustomFrom] = useState(localDay());
-  const [customTo, setCustomTo] = useState(localDay());
+  const [dateRange, setDateRange] = useState<DateRangeValue>(() => makeDateRange('today'));
   const [filter, setFilter] = useState<ExpenseFilter>({ query: '', categoryId: 'all', method: 'all', status: 'all' });
   const [page, setPage] = useState(1);
   const [viewing, setViewing] = useState<ExpenseRow | null>(null);
@@ -96,7 +82,7 @@ export function ExpensesPage() {
   // Categorías
   const [catForm, setCatForm] = useState<{ id?: string; name: string; color: string; active: boolean } | null>(null);
 
-  const range = useMemo(() => rangeOf(preset, customFrom, customTo), [preset, customFrom, customTo]);
+  const range = useMemo(() => rangeOf(dateRange), [dateRange]);
   const canManage = hasPermission('expenses.manage');
 
   const loadCategories = useCallback(async () => {
@@ -491,18 +477,7 @@ export function ExpensesPage() {
                 value={filter.query}
                 onChange={(e) => setFilter((f) => ({ ...f, query: e.target.value }))}
               />
-              <select className="field-input w-40" value={preset} onChange={(e) => setPreset(e.target.value as RangePreset)}>
-                <option value="today">Hoy</option>
-                <option value="7d">Últimos 7 días</option>
-                <option value="month">Este mes</option>
-                <option value="custom">Rango personalizado</option>
-              </select>
-              {preset === 'custom' && (
-                <>
-                  <input type="date" className="field-input w-40" value={customFrom} onChange={(e) => setCustomFrom(e.target.value)} />
-                  <input type="date" className="field-input w-40" value={customTo} onChange={(e) => setCustomTo(e.target.value)} />
-                </>
-              )}
+              <DateRangeFilter value={dateRange} onChange={setDateRange} allowAll={false} />
               <select
                 className="field-input w-48"
                 value={filter.categoryId}
