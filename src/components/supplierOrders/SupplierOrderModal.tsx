@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, MessageCircle, PackagePlus, Save, Trash2, X } from 'lucide-react';
+import { Download, FileSpreadsheet, MessageCircle, PackageX, PackagePlus, Plus, Save, Trash2, X } from 'lucide-react';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { LargeModal } from '@/components/ui/LargeModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
@@ -32,7 +32,6 @@ interface SupplierOrderModalProps {
 }
 
 type SaveAction = 'save' | 'pdf' | 'xlsx' | 'whatsapp';
-type StockFilter = 'all' | 'out' | 'low';
 
 /** Línea del pedido: producto del catálogo (productId) o producto nuevo escrito a mano (productId null). */
 interface DraftLine {
@@ -59,7 +58,8 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
 
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [addQuery, setAddQuery] = useState('');
-  const [stockFilter, setStockFilter] = useState<StockFilter>('all');
+  // Tabla de productos agotados con botón «Agregar» en cada fila
+  const [showOut, setShowOut] = useState(false);
   const [categoryId, setCategoryId] = useState('');
   const [brandId, setBrandId] = useState('');
   const [orderSupplierId, setOrderSupplierId] = useState('');
@@ -73,7 +73,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   useEffect(() => {
     if (!open) return;
     setAddQuery('');
-    setStockFilter('all');
+    setShowOut(false);
     setCategoryId('');
     setBrandId('');
     setOrderDate(new Date().toLocaleDateString('en-CA'));
@@ -101,26 +101,35 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     [lines],
   );
 
-  const hasFilter = stockFilter !== 'all' || Boolean(categoryId) || Boolean(brandId);
+  const hasFilter = Boolean(categoryId) || Boolean(brandId);
 
-  // Sugerencias del buscador: con texto o con algún filtro (Agotados, Categoría, Marca)
+  const matchesFilters = (p: ProductRow, q: string) => {
+    if (categoryId && p.category_id !== categoryId) return false;
+    if (brandId && p.brand_id !== brandId) return false;
+    if (!q) return true;
+    return (
+      p.name.toLowerCase().includes(q) ||
+      (p.sku ?? '').toLowerCase().includes(q) ||
+      (p.barcode ?? '').toLowerCase().includes(q)
+    );
+  };
+
+  // Productos agotados (stock 0) que aún no están en el pedido, con los filtros de Categoría, Marca y texto
+  const outOfStock = useMemo(() => {
+    const q = addQuery.trim().toLowerCase();
+    return catalog.products
+      .filter((p) => p.active && !p.is_kit && p.stock <= 0 && !addedProductIds.has(p.id) && matchesFilters(p, q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog.products, addedProductIds, addQuery, categoryId, brandId]);
+
+  // Sugerencias del buscador: con texto o con algún filtro (Categoría, Marca)
   const suggestions = useMemo<AutocompleteSuggestion[]>(() => {
     const q = addQuery.trim().toLowerCase();
     if (!q && !hasFilter) return [];
     const matches = catalog.products
       .filter((p) => p.active && !p.is_kit && !addedProductIds.has(p.id))
-      .filter((p) => {
-        if (stockFilter === 'out' && p.stock > 0) return false;
-        if (stockFilter === 'low' && !(p.stock <= 0 || (p.min_stock > 0 && p.stock <= p.min_stock))) return false;
-        if (categoryId && p.category_id !== categoryId) return false;
-        if (brandId && p.brand_id !== brandId) return false;
-        if (!q) return true;
-        return (
-          p.name.toLowerCase().includes(q) ||
-          (p.sku ?? '').toLowerCase().includes(q) ||
-          (p.barcode ?? '').toLowerCase().includes(q)
-        );
-      })
+      .filter((p) => matchesFilters(p, q))
       .sort((a, b) => a.name.localeCompare(b.name, 'es'))
       .slice(0, MAX_SUGGESTIONS)
       .map<AutocompleteSuggestion>((p) => ({
@@ -142,7 +151,8 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       });
     }
     return matches;
-  }, [addQuery, hasFilter, catalog.products, addedProductIds, stockFilter, categoryId, brandId, brandName, categoryName]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addQuery, hasFilter, catalog.products, addedProductIds, categoryId, brandId, brandName, categoryName]);
 
   const toItem = (l: DraftLine): SupplierOrderItemInput => {
     const p: ProductRow | undefined = l.productId ? productById.get(l.productId) : undefined;
@@ -173,6 +183,11 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     }
     setAddQuery('');
   };
+
+  const addProduct = (p: ProductRow) =>
+    setLines((prev) =>
+      prev.some((l) => l.productId === p.id) ? prev : [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1' }],
+    );
 
   const updateLine = (key: string, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -227,7 +242,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       open={open}
       onClose={onClose}
       title="Pedido a proveedor"
-      subtitle="Busque y agregue los productos a pedir con su cantidad. Puede filtrar por agotados, Categoría o marca, o agregar un producto nuevo que no está en Productos. No lleva costos ni precios."
+      subtitle="Busque y agregue los productos a pedir con su cantidad, o use «Ver agotados» para agregarlos desde la lista. También puede agregar un producto nuevo que no está en Productos. No lleva costos ni precios."
       maxWidth="max-w-6xl"
       footer={
         <>
@@ -331,18 +346,6 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
           />
         </label>
         <label className="block">
-          <span className="mb-1 block text-sm font-semibold">Mostrar</span>
-          <select
-            className="field-input w-44 text-sm font-semibold"
-            value={stockFilter}
-            onChange={(e) => setStockFilter(e.target.value as StockFilter)}
-          >
-            <option value="all">Todos los productos</option>
-            <option value="out">Solo agotados</option>
-            <option value="low">Agotados y stock bajo</option>
-          </select>
-        </label>
-        <label className="block">
           <span className="mb-1 block text-sm font-semibold">Categoría</span>
           <SearchableSelect
             className="field-input w-52 text-sm font-medium"
@@ -372,11 +375,62 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
             ))}
           </SearchableSelect>
         </label>
+        <button
+          type="button"
+          className={`btn text-sm font-bold ${showOut ? 'btn-primary' : ''}`}
+          aria-pressed={showOut}
+          onClick={() => setShowOut((v) => !v)}
+        >
+          <PackageX size={16} /> {showOut ? 'Ocultar agotados' : 'Ver agotados'}
+        </button>
       </div>
-      {hasFilter && !addQuery.trim() && (
-        <p className="-mt-1 text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
-          Haga clic en el buscador para ver la lista filtrada y elegir los productos.
-        </p>
+
+      {/* Productos agotados para agregar uno por uno */}
+      {showOut && (
+        <div className="rounded-xl border" style={{ borderColor: 'var(--border)' }}>
+          <div className="flex items-center justify-between border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
+            <span className="text-base font-bold">Productos agotados ({outOfStock.length})</span>
+            <span className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
+              Se filtran con el buscador, la Categoría y la marca
+            </span>
+          </div>
+          {outOfStock.length === 0 ? (
+            <p className="p-4 text-center text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+              No hay productos agotados con estos filtros, o ya están todos en el pedido.
+            </p>
+          ) : (
+            <div className="max-h-72 overflow-y-auto">
+              <table className="data-table text-sm">
+                <thead>
+                  <tr className="text-left">
+                    <th>Descripción</th>
+                    <th>Marca</th>
+                    <th>Categoría</th>
+                    <th className="text-right">Stock</th>
+                    <th className="w-28" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {outOfStock.map((p) => (
+                    <tr key={p.id}>
+                      <td className="font-semibold">{p.name}</td>
+                      <td className="font-medium">{p.brand_id ? brandName.get(p.brand_id) ?? '—' : '—'}</td>
+                      <td className="font-medium">{p.category_id ? categoryName.get(p.category_id) ?? '—' : '—'}</td>
+                      <td className="text-right font-bold tabular-nums" style={{ color: 'var(--danger-ink)' }}>
+                        {formatQty(p.stock)}
+                      </td>
+                      <td className="text-right">
+                        <button type="button" className="btn btn-primary min-h-0 px-3 py-1 text-sm font-bold" onClick={() => addProduct(p)}>
+                          <Plus size={14} /> Agregar
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       )}
 
       {/* Productos del pedido */}
