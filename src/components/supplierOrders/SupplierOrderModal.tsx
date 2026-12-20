@@ -11,7 +11,7 @@ import {
   shareSupplierOrderWhatsApp,
   type SupplierOrderLine,
 } from '@/lib/supplierOrderExport';
-import { createSupplierOrder, type SupplierOrderItemInput } from '@/services/posBackend';
+import { createSupplierOrder, updateSupplierOrder, type SupplierOrderItemInput } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
 
 /** Datos para precargar el formulario (p. ej. al duplicar un pedido del historial). */
@@ -23,6 +23,8 @@ export interface SupplierOrderDraft {
   units?: Record<string, string>;
   /** Productos nuevos (que no están en el catálogo), solo con descripción, cantidad y unidad. */
   newItems?: { description: string; quantity: number; unit?: string | null }[];
+  /** Si viene, la ventana edita ese pedido en lugar de crear uno nuevo. */
+  editing?: { id: string; folio: number | null; orderDate: string };
 }
 
 interface SupplierOrderModalProps {
@@ -99,7 +101,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     setShowOut(false);
     setCategoryId('');
     setBrandId('');
-    setOrderDate(new Date().toLocaleDateString('en-CA'));
+    setOrderDate(initial?.editing?.orderDate ?? new Date().toLocaleDateString('en-CA'));
     setOrderSupplierId(initial?.supplierId ?? '');
     setNotes(initial?.notes ?? '');
     const preset: DraftLine[] = [];
@@ -226,15 +228,24 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     setBusy(true);
     try {
       const supplier = orderSupplierId ? supplierName.get(orderSupplierId) ?? null : null;
-      const { order, items } = await createSupplierOrder({
-        branch_id: ctx.branch.id,
-        user_id: ctx.profile.id,
-        supplier_id: orderSupplierId || null,
-        supplier_name: supplier,
-        order_date: orderDate,
-        notes: notes.trim(),
-        items: orderLines,
-      });
+      const editing = initial?.editing;
+      const { order, items } = editing
+        ? await updateSupplierOrder(editing.id, {
+            supplier_id: orderSupplierId || null,
+            supplier_name: supplier,
+            order_date: orderDate,
+            notes: notes.trim(),
+            items: orderLines,
+          })
+        : await createSupplierOrder({
+            branch_id: ctx.branch.id,
+            user_id: ctx.profile.id,
+            supplier_id: orderSupplierId || null,
+            supplier_name: supplier,
+            order_date: orderDate,
+            notes: notes.trim(),
+            items: orderLines,
+          });
       const header = {
         folio: order.folio,
         supplierName: order.supplier_name,
@@ -244,7 +255,10 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       const saved: SupplierOrderLine[] = items;
       if (action === 'pdf') exportSupplierOrderPdf(header, saved);
       if (action === 'xlsx') exportSupplierOrderXlsx(header, saved);
-      notify(`Pedido a proveedor #${String(order.folio).padStart(5, '0')} guardado en el historial.`, 'ok');
+      notify(
+        `Pedido a proveedor #${String(order.folio).padStart(5, '0')} ${editing ? 'actualizado' : 'guardado en el historial'}.`,
+        'ok',
+      );
       if (action === 'whatsapp') {
         const phone = orderSupplierId ? catalog.suppliers.find((s) => s.id === orderSupplierId)?.phone : null;
         const { result, fileName } = await shareSupplierOrderWhatsApp(ctx.branch.name, header, saved, phone);
@@ -262,7 +276,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     <LargeModal
       open={open}
       onClose={onClose}
-      title="Pedido a proveedor"
+      title={initial?.editing ? `Editar pedido a proveedor #${String(initial.editing.folio ?? '').padStart(5, '0')}` : 'Pedido a proveedor'}
       subtitle="Busque y agregue los productos a pedir con su cantidad, o use «Ver agotados» para agregarlos desde la lista. También puede agregar un producto nuevo que no está en Productos. No lleva costos ni precios."
       maxWidth="max-w-6xl"
       footer={
@@ -302,7 +316,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
             disabled={busy || orderLines.length === 0}
             onClick={() => void handleSave('save')}
           >
-            <Save size={16} /> {busy ? 'Guardando...' : 'Guardar pedido'}
+            <Save size={16} /> {busy ? 'Guardando...' : initial?.editing ? 'Guardar cambios' : 'Guardar pedido'}
           </button>
         </>
       }

@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Eye,
+  Pencil,
   FileSpreadsheet,
   MessageCircle,
   Plus,
@@ -38,13 +39,15 @@ interface SupplierOrdersHistoryProps {
   canManage: boolean;
   onNew: () => void;
   onDuplicate: (draft: SupplierOrderDraft) => void;
+  /** Abre el pedido en la ventana de edición. */
+  onEdit: (draft: SupplierOrderDraft) => void;
 }
 
 function headerOf(o: SupplierOrderRow): SupplierOrderHeader {
   return { folio: o.folio, supplierName: o.supplier_name, orderDate: o.order_date, notes: o.notes };
 }
 
-export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplicate }: SupplierOrdersHistoryProps) {
+export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplicate, onEdit }: SupplierOrdersHistoryProps) {
   const { ctx, catalog, notify } = useApp();
 
   const [orders, setOrders] = useState<SupplierOrderRow[]>([]);
@@ -141,7 +144,7 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
     }
   };
 
-  const handleDuplicate = (o: SupplierOrderRow) => {
+  const draftOf = (o: SupplierOrderRow): SupplierOrderDraft => {
     const quantities: Record<string, number> = {};
     const units: Record<string, string> = {};
     const newItems: { description: string; quantity: number; unit: string | null }[] = [];
@@ -154,8 +157,17 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
         newItems.push({ description: it.description, quantity: it.quantity, unit: it.unit_name });
       }
     }
+    return { supplierId: o.supplier_id, notes: o.notes ?? '', quantities, units, newItems };
+  };
+
+  const handleDuplicate = (o: SupplierOrderRow) => {
     setViewing(null);
-    onDuplicate({ supplierId: o.supplier_id, notes: o.notes ?? '', quantities, units, newItems });
+    onDuplicate(draftOf(o));
+  };
+
+  const handleEdit = (o: SupplierOrderRow) => {
+    setViewing(null);
+    onEdit({ ...draftOf(o), editing: { id: o.id, folio: o.folio, orderDate: o.order_date } });
   };
 
   const handleDelete = async (o: SupplierOrderRow) => {
@@ -319,6 +331,7 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
                               onClick: () => void handleToggleStatus(o),
                               hidden: !canManage,
                             },
+                            { label: 'Editar', icon: <Pencil size={15} />, onClick: () => handleEdit(o), hidden: !canManage },
                             { label: 'Duplicar', icon: <Copy size={15} />, onClick: () => handleDuplicate(o), hidden: !canManage },
                             {
                               label: 'Eliminar',
@@ -366,6 +379,9 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
               </button>
               {canManage && (
                 <>
+                  <button type="button" className="btn text-sm font-semibold" onClick={() => handleEdit(viewing)}>
+                    <Pencil size={15} /> Editar
+                  </button>
                   <button type="button" className="btn text-sm font-semibold" onClick={() => handleDuplicate(viewing)}>
                     <Copy size={15} /> Duplicar
                   </button>

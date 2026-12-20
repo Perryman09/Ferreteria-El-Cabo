@@ -547,6 +547,7 @@ export function InventoryPage() {
               canManage={canOrder}
               onNew={() => openSupplierOrder()}
               onDuplicate={(draft) => openSupplierOrder(draft)}
+              onEdit={(draft) => openSupplierOrder(draft)}
             />
           )}
 
