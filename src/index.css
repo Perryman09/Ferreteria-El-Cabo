@@ -626,6 +626,18 @@ input[type="number"],
 
 .receipt-item-row td {
   border-bottom: 1px dotted #000000;
+  padding-bottom: 6px !important;
+}
+
+/* Un artículo (descripción + cantidades) no se parte entre hojas */
+.receipt-item {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.receipt-item-desc-row td {
+  padding-top: 7px !important;
+  padding-bottom: 2px !important;
 }
 
 .receipt-bars {
@@ -693,36 +705,46 @@ input[type="number"],
 }
 
 .receipt-table .col-desc {
-  width: 50%;
   text-align: left;
   word-break: break-word;
-  padding-right: 4px;
+  line-height: 1.35;
 }
 
 .receipt-table .col-qty {
-  width: 14%;
-  text-align: right;
-  padding-right: 6px;
+  width: 28%;
+  text-align: left;
+  padding-left: 2mm;
   white-space: nowrap;
   font-weight: 700;
+}
+
+.receipt-table .col-price {
+  width: 34%;
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 600;
 }
 
 .receipt-table .col-total {
-  width: 36%;
+  width: 38%;
   text-align: right;
   white-space: nowrap;
-  font-weight: 700;
+  font-weight: 800;
+}
+
+.receipt-table th.col-qty {
+  padding-left: 0;
 }
 
 .receipt-qty-unit {
-  display: block;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
 .receipt-item-name {
   font-size: 13.5px;
   font-weight: 700;
+  letter-spacing: 0.01em;
   display: block;
 }
 
@@ -730,6 +752,7 @@ input[type="number"],
   font-weight: 600;
   font-size: 11.5px;
   display: block;
+  margin-top: 1px;
 }
 
 .receipt-totals-row {
