@@ -187,9 +187,42 @@ export async function kickCashDrawer(pinOverride?: DrawerPin): Promise<DrawerKic
   }
 }
 
+const PX_PER_MM = 96 / 25.4;
+const PRINT_PAGE_STYLE_ID = 'thermal-page-size';
+
+/**
+ * Alto real del ticket en mm. «@page { size: 80mm auto }» no lo respeta Chrome y usa el papel
+ * del controlador (p. ej. 80 × 297 mm): un ticket largo se parte en varias hojas y la
+ * impresora corta en medio. Se mide el ticket y se fija una sola hoja de ese alto.
+ */
+function measureReceiptHeightMm(): number | null {
+  const host = document.getElementById('printable-receipt');
+  if (!host) return null;
+  const prev = host.getAttribute('style');
+  host.setAttribute('style', 'display:block;position:absolute;left:-10000px;top:0;width:80mm;visibility:hidden;');
+  const paper = host.querySelector<HTMLElement>('.receipt-printable') ?? host;
+  const heightPx = paper.scrollHeight;
+  if (prev === null) host.removeAttribute('style');
+  else host.setAttribute('style', prev);
+  if (!heightPx) return null;
+  // + 18 mm: al imprimir el margen inferior es 24 mm (en pantalla 6 mm); + 10 mm de holgura.
+  return Math.ceil(heightPx / PX_PER_MM) + 28;
+}
+
 export function triggerThermalPrint(): void {
   if (typeof window === 'undefined') return;
   requestAnimationFrame(() => {
+    const heightMm = measureReceiptHeightMm();
+    let style: HTMLStyleElement | null = null;
+    if (heightMm) {
+      document.getElementById(PRINT_PAGE_STYLE_ID)?.remove();
+      style = document.createElement('style');
+      style.id = PRINT_PAGE_STYLE_ID;
+      style.textContent = `@page { size: 80mm ${Math.max(heightMm, 80)}mm; margin: 0mm; }`;
+      document.head.appendChild(style);
+    }
     window.print();
+    // window.print() bloquea hasta cerrar el diálogo; luego se quita el tamaño fijado.
+    style?.remove();
   });
 }
