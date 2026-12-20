@@ -123,42 +123,22 @@ export function supplierWhatsAppPhone(raw: string | null | undefined): string {
 
 export type SupplierOrderShareResult = 'shared' | 'cancelled' | 'downloaded';
 
-/** Teléfono o tableta: ahí sí se comparte el PDF con la hoja de compartir del sistema. */
-export function isMobileDevice(): boolean {
-  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-}
-
 /**
- * En computadora, abre la pestaña de WhatsApp en el mismo clic (antes de guardar),
- * porque el navegador bloquea las ventanas que se abren después de esperar al servidor.
- */
-export function openWhatsAppPlaceholder(): Window | null {
-  if (isMobileDevice()) return null;
-  const win = window.open('', '_blank');
-  if (win) win.opener = null;
-  return win;
-}
-
-/**
- * Envía el pedido por WhatsApp.
- * - Teléfono/tableta: se adjunta el PDF con la hoja de compartir (si el equipo lo permite).
- * - Computadora (o si lo anterior falla): se descarga el PDF y se abre el chat del proveedor
- *   con el mensaje listo, para adjuntar el archivo.
+ * Envía el pedido por WhatsApp. Si el equipo permite compartir archivos se abre el menú de
+ * compartir con solo el PDF (sin texto); si no, se descarga el PDF y se abre el chat del proveedor.
  */
 export async function shareSupplierOrderWhatsApp(
   branchName: string,
   header: SupplierOrderHeader,
   lines: SupplierOrderLine[],
   supplierPhone: string | null | undefined,
-  preOpened: Window | null = null,
 ): Promise<{ result: SupplierOrderShareResult; fileName: string }> {
-  const message = supplierOrderWhatsAppMessage(branchName, header, lines);
   const file = exportSupplierOrderPdfFile(header, lines);
 
-  if (isMobileDevice() && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+  if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
     try {
-      const folio = supplierOrderFolio(header.folio);
-      await navigator.share({ files: [file], title: folio ? `Pedido a proveedor #${folio}` : 'Pedido a proveedor', text: message });
+      // Solo el archivo: sin título ni texto, para que no se pegue ningún mensaje al compartir.
+      await navigator.share({ files: [file] });
       return { result: 'shared', fileName: file.name };
     } catch (err) {
       if (err instanceof DOMException && err.name === 'AbortError') return { result: 'cancelled', fileName: file.name };
@@ -175,10 +155,10 @@ export async function shareSupplierOrderWhatsApp(
   link.remove();
   setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
 
+  const message = supplierOrderWhatsAppMessage(branchName, header, lines);
   const phone = supplierWhatsAppPhone(supplierPhone);
   const encoded = encodeURIComponent(`${message}\n\nLe adjunto el pedido en PDF.`);
   const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
-  if (preOpened && !preOpened.closed) preOpened.location.href = url;
-  else window.open(url, '_blank', 'noopener,noreferrer');
+  window.open(url, '_blank', 'noopener,noreferrer');
   return { result: 'downloaded', fileName: file.name };
 }

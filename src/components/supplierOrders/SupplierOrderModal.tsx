@@ -8,7 +8,6 @@ import { formatQty } from '@/lib/money';
 import {
   exportSupplierOrderPdf,
   exportSupplierOrderXlsx,
-  openWhatsAppPlaceholder,
   shareSupplierOrderWhatsApp,
   type SupplierOrderLine,
 } from '@/lib/supplierOrderExport';
@@ -199,8 +198,6 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       notify('Agregue al menos un producto con cantidad.', 'warn');
       return;
     }
-    // La pestaña de WhatsApp se abre en el mismo clic; si se abre después de guardar, el navegador la bloquea.
-    const waWindow = action === 'whatsapp' ? openWhatsAppPlaceholder() : null;
     setBusy(true);
     try {
       const supplier = orderSupplierId ? supplierName.get(orderSupplierId) ?? null : null;
@@ -225,12 +222,11 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       notify(`Pedido a proveedor #${String(order.folio).padStart(5, '0')} guardado en el historial.`, 'ok');
       if (action === 'whatsapp') {
         const phone = orderSupplierId ? catalog.suppliers.find((s) => s.id === orderSupplierId)?.phone : null;
-        const { result, fileName } = await shareSupplierOrderWhatsApp(ctx.branch.name, header, saved, phone, waWindow);
+        const { result, fileName } = await shareSupplierOrderWhatsApp(ctx.branch.name, header, saved, phone);
         if (result === 'downloaded') notify(`Se descargó ${fileName}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
       }
       onSaved();
     } catch (err) {
-      waWindow?.close();
       notify(err instanceof Error ? err.message : String(err), 'danger');
     } finally {
       setBusy(false);
