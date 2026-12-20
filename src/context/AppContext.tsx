@@ -48,6 +48,7 @@ import type {
   PermissionKey,
   SaleDocument,
 } from '@/types/domain';
+import { syncThemeToMode, THEME_CHANGE_EVENT } from '@/lib/appTheme';
 
 export interface ToastNotice {
   id: string;
@@ -209,7 +210,19 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     localStorage.setItem(THEME_KEY, theme);
+    // Si el tema de Apariencia es de otro modo (claro/oscuro), se pasa a Claro u Oscuro
+    syncThemeToMode(theme);
   }, [theme]);
+
+  // Al elegir un tema en Configuración › Apariencia se sincroniza el modo claro/oscuro
+  useEffect(() => {
+    const onThemeChange = (e: Event) => {
+      const mode = (e as CustomEvent<'light' | 'dark'>).detail;
+      if (mode === 'light' || mode === 'dark') setTheme(mode);
+    };
+    window.addEventListener(THEME_CHANGE_EVENT, onThemeChange);
+    return () => window.removeEventListener(THEME_CHANGE_EVENT, onThemeChange);
+  }, []);
 
   useEffect(() => {
     const payload: PersistedCartState = {

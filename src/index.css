@@ -14,6 +14,8 @@
   --accent: #0f172a;
   --accent-hover: #1e293b;
   --accent-ink: #ffffff;
+  /* Texto resaltado con el color del tema (los temas con acento muy claro lo oscurecen) */
+  --accent-text: var(--accent);
   --brand-emerald: #10b981;
   --brand-blue: #3b82f6;
   --brand-indigo: #6366f1;
@@ -116,7 +118,8 @@ body {
   padding: 0;
   background-color: var(--bg);
   color: var(--ink);
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  /* --font-sans lo fija el tema elegido en Configuración › Apariencia */
+  font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   font-weight: 500;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
@@ -287,7 +290,7 @@ input[type="number"],
     border-color: var(--charge);
     color: var(--charge-ink);
     font-weight: 700;
-    box-shadow: 0 6px 16px -3px rgba(16, 185, 129, 0.28);
+    box-shadow: 0 6px 16px -3px color-mix(in srgb, var(--charge) 30%, transparent);
   }
 
   .btn-charge:hover:not(:disabled) {
