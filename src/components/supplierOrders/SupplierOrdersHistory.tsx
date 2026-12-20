@@ -16,6 +16,7 @@ import { BentoCard } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { LargeModal } from '@/components/ui/LargeModal';
+import { askConfirm } from '@/components/ConfirmDialog';
 import { useApp } from '@/context/AppContext';
 import { formatQty } from '@/lib/money';
 import {
@@ -156,7 +157,12 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
   };
 
   const handleDelete = async (o: SupplierOrderRow) => {
-    if (!window.confirm(`¿Eliminar el pedido a proveedor #${supplierOrderFolio(o.folio)}? Esta acción no se puede deshacer.`)) return;
+    const ok = await askConfirm({
+      title: 'Eliminar pedido a proveedor',
+      message: `¿Eliminar el pedido a proveedor #${supplierOrderFolio(o.folio)}${o.supplier_name ? ` de ${o.supplier_name}` : ''}? Esta acción no se puede deshacer.`,
+      confirmLabel: 'Eliminar',
+    });
+    if (!ok) return;
     try {
       await deleteSupplierOrder(o.id);
       await loadData();
