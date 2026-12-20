@@ -46,7 +46,7 @@ export interface AppTheme {
   preview: { bg: string; surface: string; ink: string; accent: string; accentInk: string; charge: string };
 }
 
-export type FontId = 'inter' | 'manrope' | 'ibm-plex' | 'nunito' | 'poppins' | 'system';
+export type FontId = 'inter' | 'manrope' | 'ibm-plex' | 'nunito' | 'poppins' | 'roboto' | 'sf' | 'system';
 
 export interface AppFont {
   id: FontId;
@@ -64,6 +64,9 @@ export const APP_FONTS: AppFont[] = [
   { id: 'ibm-plex', label: 'IBM Plex Sans', stack: `"IBM Plex Sans", ${FALLBACK}`, google: 'IBM+Plex+Sans:wght@400;500;600;700' },
   { id: 'nunito', label: 'Nunito Sans', stack: `"Nunito Sans", ${FALLBACK}`, google: 'Nunito+Sans:wght@400;500;600;700;800' },
   { id: 'poppins', label: 'Poppins', stack: `"Poppins", ${FALLBACK}`, google: 'Poppins:wght@400;500;600;700;800' },
+  { id: 'roboto', label: 'Roboto (Android)', stack: `"Roboto", ${FALLBACK}`, google: 'Roboto:wght@400;500;600;700' },
+  // En Apple usa San Francisco; en Windows cae en Inter, que se le parece mucho
+  { id: 'sf', label: 'San Francisco (iOS)', stack: `-apple-system, "SF Pro Text", "SF Pro Display", "Inter", "Segoe UI", sans-serif`, google: null },
   { id: 'system', label: 'Sistema (Segoe UI)', stack: `"Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif`, google: null },
 ];
 
@@ -257,6 +260,108 @@ export const APP_THEMES: AppTheme[] = [
     preview: { bg: '#f6f4fc', surface: '#ffffff', ink: '#1b1233', accent: '#6d28d9', accentInk: '#ffffff', charge: '#0f766e' },
   },
   {
+    id: 'rosa',
+    label: 'Rosa',
+    description: 'Rosado elegante y femenino con letra Nunito Sans.',
+    mode: 'light',
+    font: 'nunito',
+    colors: {
+      bg: '#fdf4f8',
+      surface: '#ffffff',
+      surfaceMuted: '#fbe8f1',
+      surfaceHover: '#f6d6e6',
+      ink: '#2b0d1c',
+      inkMuted: '#5c2e45',
+      inkSubtle: '#6e3d55',
+      border: '#f5d9e7',
+      borderStrong: '#e9bcd2',
+      accent: '#c2185b',
+      accentHover: '#a31550',
+      accentInk: '#ffffff',
+      accentText: '#c2185b',
+      charge: '#9d174d',
+      chargeHover: '#831843',
+      chargeInk: '#ffffff',
+      focusBorder: '#c2185b',
+      focusRing: 'rgba(194, 24, 91, 0.2)',
+      heroFrom: '#831843',
+      heroTo: '#b0155a',
+      heroInk: '#fff5f9',
+      heroMuted: '#fde0ee',
+      chartRevenue: '#c2185b',
+      chartProfit: '#0f766e',
+    },
+    preview: { bg: '#fdf4f8', surface: '#ffffff', ink: '#2b0d1c', accent: '#c2185b', accentInk: '#ffffff', charge: '#9d174d' },
+  },
+  {
+    id: 'ios',
+    label: 'iOS',
+    description: 'Los colores de iPhone: gris claro, blanco y azul.',
+    mode: 'light',
+    font: 'sf',
+    colors: {
+      bg: '#f2f2f7',
+      surface: '#ffffff',
+      surfaceMuted: '#ececf1',
+      surfaceHover: '#e2e2e8',
+      ink: '#000000',
+      inkMuted: '#3c3c43',
+      inkSubtle: '#55555c',
+      border: '#e5e5ea',
+      borderStrong: '#c7c7cc',
+      accent: '#0a64d6',
+      accentHover: '#0855b8',
+      accentInk: '#ffffff',
+      accentText: '#0a64d6',
+      charge: '#1e7a35',
+      chargeHover: '#18672c',
+      chargeInk: '#ffffff',
+      focusBorder: '#0a64d6',
+      focusRing: 'rgba(10, 100, 214, 0.22)',
+      heroFrom: '#1c1c1e',
+      heroTo: '#2c2c2e',
+      heroInk: '#ffffff',
+      heroMuted: '#c7c7cc',
+      chartRevenue: '#0a64d6',
+      chartProfit: '#1e7a35',
+    },
+    preview: { bg: '#f2f2f7', surface: '#ffffff', ink: '#000000', accent: '#0a64d6', accentInk: '#ffffff', charge: '#1e7a35' },
+  },
+  {
+    id: 'android',
+    label: 'Android',
+    description: 'Material You: lila suave y letra Roboto.',
+    mode: 'light',
+    font: 'roboto',
+    colors: {
+      bg: '#fef7ff',
+      surface: '#ffffff',
+      surfaceMuted: '#f3edf7',
+      surfaceHover: '#e8def8',
+      ink: '#1d1b20',
+      inkMuted: '#49454f',
+      inkSubtle: '#58535f',
+      border: '#e7e0ec',
+      borderStrong: '#cac4d0',
+      accent: '#6750a4',
+      accentHover: '#563f91',
+      accentInk: '#ffffff',
+      accentText: '#6750a4',
+      charge: '#386a20',
+      chargeHover: '#2b5216',
+      chargeInk: '#ffffff',
+      focusBorder: '#6750a4',
+      focusRing: 'rgba(103, 80, 164, 0.22)',
+      heroFrom: '#21005d',
+      heroTo: '#4f378b',
+      heroInk: '#ffffff',
+      heroMuted: '#e8def8',
+      chartRevenue: '#6750a4',
+      chartProfit: '#386a20',
+    },
+    preview: { bg: '#fef7ff', surface: '#ffffff', ink: '#1d1b20', accent: '#6750a4', accentInk: '#ffffff', charge: '#386a20' },
+  },
+  {
     id: 'medianoche',
     label: 'Medianoche',
     description: 'Oscuro azul noche con letra IBM Plex Sans.',
@@ -366,6 +471,38 @@ export const THEME_CHANGE_EVENT = 'elcabo-theme-change';
 
 export type FontChoice = FontId | 'theme';
 
+/** Estilo de interfaz: forma de botones, campos, tarjetas y pestañas. */
+export type UiStyle = 'standard' | 'ios' | 'android';
+
+export const UI_STYLES: { id: UiStyle; label: string; description: string; font: FontId | null }[] = [
+  { id: 'standard', label: 'Estándar', description: 'El diseño de siempre del sistema.', font: null },
+  {
+    id: 'ios',
+    label: 'Tipo iOS',
+    description: 'Esquinas suaves, campos rellenos, pestañas segmentadas y letra tipo San Francisco.',
+    font: 'sf',
+  },
+  {
+    id: 'android',
+    label: 'Tipo Android',
+    description: 'Material You: botones de píldora, tarjetas con elevación y letra Roboto.',
+    font: 'roboto',
+  },
+];
+
+const UI_STORAGE = 'elcabo_ui_v1';
+
+export function getStoredUiStyle(): UiStyle {
+  const raw = localStorage.getItem(UI_STORAGE);
+  return UI_STYLES.some((u) => u.id === raw) ? (raw as UiStyle) : 'standard';
+}
+
+/** Letra que se usa: la elegida a mano; si no, la del estilo de interfaz; si no, la del tema. */
+export function resolveFontId(theme: AppTheme, choice: FontChoice, ui: UiStyle): FontId {
+  if (choice !== 'theme') return choice;
+  return UI_STYLES.find((u) => u.id === ui)?.font ?? theme.font;
+}
+
 export function getTheme(id: string): AppTheme {
   return APP_THEMES.find((t) => t.id === id) ?? APP_THEMES[0];
 }
@@ -397,8 +534,8 @@ export function loadAllFonts(): void {
   for (const f of APP_FONTS) loadGoogleFont(f);
 }
 
-function applyFont(theme: AppTheme, choice: FontChoice): void {
-  const fontId = choice === 'theme' ? theme.font : choice;
+function applyFont(theme: AppTheme, choice: FontChoice, ui: UiStyle): void {
+  const fontId = resolveFontId(theme, choice, ui);
   const font = APP_FONTS.find((f) => f.id === fontId) ?? APP_FONTS[0];
   loadGoogleFont(font);
   const root = document.documentElement;
@@ -407,17 +544,24 @@ function applyFont(theme: AppTheme, choice: FontChoice): void {
 }
 
 /** Aplica el tema y la tipografía en <html> y los guarda en este equipo. */
-export function applyAppTheme(themeId: string, fontChoice: FontChoice = getStoredFontChoice()): AppTheme {
+export function applyAppTheme(
+  themeId: string,
+  fontChoice: FontChoice = getStoredFontChoice(),
+  ui: UiStyle = getStoredUiStyle(),
+): AppTheme {
   const theme = getTheme(themeId);
   const root = document.documentElement;
   for (const v of ALL_VARS) root.style.removeProperty(v);
   for (const [k, v] of Object.entries(themeVars(theme))) root.style.setProperty(k, v);
   root.dataset.theme = theme.mode;
   root.dataset.palette = theme.id;
-  applyFont(theme, fontChoice);
+  if (ui === 'standard') delete root.dataset.ui;
+  else root.dataset.ui = ui;
+  applyFont(theme, fontChoice, ui);
 
   localStorage.setItem(THEME_STORAGE, theme.id);
   localStorage.setItem(FONT_STORAGE, fontChoice);
+  localStorage.setItem(UI_STORAGE, ui);
   localStorage.setItem(MODE_STORAGE, theme.mode);
   window.dispatchEvent(new CustomEvent<ThemeMode>(THEME_CHANGE_EVENT, { detail: theme.mode }));
   return theme;
@@ -425,7 +569,7 @@ export function applyAppTheme(themeId: string, fontChoice: FontChoice = getStore
 
 /** Al cargar la app, antes de pintar. */
 export function initAppTheme(): void {
-  applyAppTheme(getStoredThemeId(), getStoredFontChoice());
+  applyAppTheme(getStoredThemeId(), getStoredFontChoice(), getStoredUiStyle());
 }
 
 /**

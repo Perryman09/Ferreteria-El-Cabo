@@ -897,3 +897,225 @@ input[type="number"],
 .flash-highlight {
   animation: flash-highlight 2.4s ease-in-out 1;
 }
+
+/* ─── Estilo de interfaz (Configuración › Apariencia): tipo iOS y tipo Android ───
+   Dentro de la capa components: las clases utilitarias de cada pantalla siguen mandando. */
+@layer components {
+  /* ── Tipo iOS: esquinas suaves, campos rellenos, controles segmentados, sombras mínimas ── */
+  [data-ui="ios"] body {
+    letter-spacing: -0.008em;
+  }
+
+  [data-ui="ios"] .bento-card,
+  [data-ui="ios"] .surface-card {
+    border-radius: 1.15rem;
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px -6px rgba(0, 0, 0, 0.08);
+  }
+
+  [data-ui="ios"] .bento-card-lg {
+    border-radius: 1.4rem;
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px -6px rgba(0, 0, 0, 0.08);
+  }
+
+  [data-ui="ios"][data-theme="dark"] .bento-card,
+  [data-ui="ios"][data-theme="dark"] .bento-card-lg,
+  [data-ui="ios"][data-theme="dark"] .surface-card {
+    border-color: var(--border);
+  }
+
+  [data-ui="ios"] .modal-backdrop {
+    background-color: rgba(0, 0, 0, 0.32);
+    backdrop-filter: blur(12px) saturate(140%);
+  }
+
+  [data-ui="ios"] .modal-panel {
+    border-radius: 1.5rem;
+    border-color: transparent;
+  }
+
+  [data-ui="ios"] .btn {
+    border-radius: 0.8rem;
+    box-shadow: none;
+    background-color: var(--surface-muted);
+    border-color: transparent;
+  }
+
+  [data-ui="ios"] .btn:hover:not(:disabled) {
+    background-color: var(--surface-hover);
+  }
+
+  [data-ui="ios"] .btn:active:not(:disabled) {
+    transform: scale(0.97);
+    opacity: 0.85;
+  }
+
+  [data-ui="ios"] .btn-primary,
+  [data-ui="ios"] .btn-primary:hover:not(:disabled) {
+    background-color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  [data-ui="ios"] .btn-charge,
+  [data-ui="ios"] .btn-charge:hover:not(:disabled) {
+    background-color: var(--charge);
+    border-color: var(--charge);
+  }
+
+  [data-ui="ios"] .field-input {
+    border-radius: 0.7rem;
+    background-color: var(--surface-muted);
+    border-color: transparent;
+  }
+
+  [data-ui="ios"] .field-input:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  [data-ui="ios"] .field-input:focus {
+    background-color: var(--surface);
+    border-color: var(--focus-border);
+  }
+
+  [data-ui="ios"] .pill-track {
+    border-radius: 0.6rem;
+    border-color: transparent;
+    padding: 0.18rem;
+  }
+
+  [data-ui="ios"] .pill-tab {
+    border-radius: 0.48rem;
+  }
+
+  [data-ui="ios"] .pill-tab-active {
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04);
+  }
+
+  [data-ui="ios"] .data-table thead tr {
+    background-color: transparent;
+    border-bottom-color: var(--border);
+  }
+
+  [data-ui="ios"] .data-table th {
+    color: var(--ink-muted);
+    font-size: 0.76rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  /* ── Tipo Android (Material You): píldoras, elevación y campos con contorno ── */
+  [data-ui="android"] .bento-card,
+  [data-ui="android"] .bento-card-lg,
+  [data-ui="android"] .surface-card {
+    border-radius: 0.75rem;
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 1px 3px 1px rgba(0, 0, 0, 0.09);
+  }
+
+  [data-ui="android"][data-theme="dark"] .bento-card,
+  [data-ui="android"][data-theme="dark"] .bento-card-lg,
+  [data-ui="android"][data-theme="dark"] .surface-card {
+    border-color: var(--border);
+  }
+
+  [data-ui="android"] .bento-hero {
+    border-radius: 1.75rem;
+  }
+
+  [data-ui="android"] .modal-panel {
+    border-radius: 1.75rem;
+    border-color: transparent;
+  }
+
+  [data-ui="android"] .btn {
+    border-radius: 9999px;
+    box-shadow: none;
+    letter-spacing: 0.01em;
+    padding-left: 1.1rem;
+    padding-right: 1.1rem;
+  }
+
+  [data-ui="android"] .btn:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  }
+
+  [data-ui="android"] .btn-primary:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 1px 3px 1px rgba(0, 0, 0, 0.1);
+  }
+
+  [data-ui="android"] .btn-charge:hover:not(:disabled) {
+    background-color: var(--charge-hover);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 1px 3px 1px rgba(0, 0, 0, 0.1);
+  }
+
+  [data-ui="android"] .btn-ghost:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+
+  [data-ui="android"] .field-input {
+    border-radius: 0.35rem;
+    border-color: var(--ink-subtle);
+  }
+
+  [data-ui="android"] .field-input:focus {
+    border-color: var(--focus-border);
+    box-shadow: 0 0 0 1px var(--focus-border);
+  }
+
+  [data-ui="android"] .pill-track {
+    border-radius: 9999px;
+    background-color: transparent;
+    border-color: var(--border-strong);
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  [data-ui="android"] .pill-tab {
+    border-radius: 0;
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  [data-ui="android"] .pill-tab-active {
+    background-color: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    box-shadow: none;
+  }
+
+  [data-ui="android"] .status-pill {
+    border-radius: 0.5rem;
+  }
+
+  [data-ui="android"] .data-table thead tr {
+    background-color: transparent;
+  }
+}
+
+/* Pestañas (PillTabs): usan utilidades y estilos en línea, por eso estas reglas van fuera de capa y con !important */
+[data-ui="ios"] .pill-tabs {
+  border-radius: 0.6rem !important;
+  border-color: transparent !important;
+}
+[data-ui="ios"] .pill-tabs-item,
+[data-ui="ios"] .pill-tabs-indicator {
+  border-radius: 0.45rem !important;
+}
+[data-ui="ios"] .pill-tabs-indicator {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04) !important;
+}
+
+[data-ui="android"] .pill-tabs {
+  border-radius: 9999px !important;
+  background-color: transparent !important;
+  border-color: var(--border-strong) !important;
+}
+[data-ui="android"] .pill-tabs-item,
+[data-ui="android"] .pill-tabs-indicator {
+  border-radius: 9999px !important;
+}
+[data-ui="android"] .pill-tabs-indicator {
+  background-color: color-mix(in srgb, var(--accent) 16%, var(--surface)) !important;
+  box-shadow: none !important;
+}
