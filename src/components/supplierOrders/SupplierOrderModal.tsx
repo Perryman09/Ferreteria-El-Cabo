@@ -19,8 +19,10 @@ export interface SupplierOrderDraft {
   supplierId: string | null;
   notes: string;
   quantities: Record<string, number>;
-  /** Productos nuevos (que no están en el catálogo), solo con descripción y cantidad. */
-  newItems?: { description: string; quantity: number }[];
+  /** Unidad elegida por producto del catálogo (nombre de la unidad o presentación). */
+  units?: Record<string, string>;
+  /** Productos nuevos (que no están en el catálogo), solo con descripción, cantidad y unidad. */
+  newItems?: { description: string; quantity: number; unit?: string | null }[];
 }
 
 interface SupplierOrderModalProps {
@@ -38,6 +40,8 @@ interface DraftLine {
   productId: string | null;
   description: string;
   qty: string;
+  /** Unidad a pedir (texto que va al PDF/Excel), p. ej. «pza», «Caja x12». */
+  unit: string;
 }
 
 const NEW_PRODUCT_KEY = '__nuevo__';
@@ -67,6 +71,26 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   const [busy, setBusy] = useState(false);
 
   const productById = useMemo(() => new Map(catalog.products.map((p) => [p.id, p])), [catalog.products]);
+  const unitLabelById = useMemo(
+    () => new Map(catalog.units.map((u) => [u.id, u.abbreviation || u.name])),
+    [catalog.units],
+  );
+  const allUnitLabels = useMemo(
+    () => [...new Set(catalog.units.map((u) => u.abbreviation || u.name))].sort((a, b) => a.localeCompare(b, 'es')),
+    [catalog.units],
+  );
+  const presentationsByProduct = useMemo(() => {
+    const map = new Map<string, string[]>();
+    for (const pr of catalog.presentations) {
+      if (!pr.active) continue;
+      const list = map.get(pr.product_id) ?? [];
+      list.push(pr.name);
+      map.set(pr.product_id, list);
+    }
+    return map;
+  }, [catalog.presentations]);
+
+  const baseUnitOf = (p: ProductRow) => (p.base_unit_id ? unitLabelById.get(p.base_unit_id) ?? '' : '');
 
   // Reinicia el formulario cada vez que se abre (vacío, o con lo del pedido duplicado)
   useEffect(() => {
@@ -81,10 +105,10 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     const preset: DraftLine[] = [];
     for (const [pid, n] of Object.entries(initial?.quantities ?? {})) {
       const p = productById.get(pid);
-      if (p) preset.push({ key: nextKey(), productId: pid, description: p.name, qty: String(n) });
+      if (p) preset.push({ key: nextKey(), productId: pid, description: p.name, qty: String(n), unit: initial?.units?.[pid] ?? baseUnitOf(p) });
     }
     for (const it of initial?.newItems ?? []) {
-      preset.push({ key: nextKey(), productId: null, description: it.description, qty: String(it.quantity) });
+      preset.push({ key: nextKey(), productId: null, description: it.description, qty: String(it.quantity), unit: it.unit ?? '' });
     }
     setLines(preset);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -92,7 +116,6 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
 
   const brandName = useMemo(() => new Map(catalog.brands.map((b) => [b.id, b.name])), [catalog.brands]);
   const categoryName = useMemo(() => new Map(catalog.categories.map((c) => [c.id, c.name])), [catalog.categories]);
-  const unitName = useMemo(() => new Map(catalog.units.map((u) => [u.id, u.abbreviation || u.name])), [catalog.units]);
   const supplierName = useMemo(() => new Map(catalog.suppliers.map((s) => [s.id, s.name])), [catalog.suppliers]);
 
   const addedProductIds = useMemo(
@@ -161,7 +184,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       description: p ? p.name : l.description.trim(),
       brand_name: p?.brand_id ? brandName.get(p.brand_id) ?? null : null,
       category_name: p?.category_id ? categoryName.get(p.category_id) ?? null : null,
-      unit_name: p?.base_unit_id ? unitName.get(p.base_unit_id) ?? null : null,
+      unit_name: l.unit.trim() || null,
       quantity: parseQty(l.qty),
     };
   };
@@ -174,18 +197,20 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     if (sug.key === NEW_PRODUCT_KEY) {
       const description = addQuery.trim();
       if (!description) return;
-      setLines((prev) => [...prev, { key: nextKey(), productId: null, description, qty: '1' }]);
+      setLines((prev) => [...prev, { key: nextKey(), productId: null, description, qty: '1', unit: '' }]);
     } else {
       const p = productById.get(sug.key);
       if (!p) return;
-      setLines((prev) => [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1' }]);
+      setLines((prev) => [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1', unit: baseUnitOf(p) }]);
     }
     setAddQuery('');
   };
 
   const addProduct = (p: ProductRow) =>
     setLines((prev) =>
-      prev.some((l) => l.productId === p.id) ? prev : [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1' }],
+      prev.some((l) => l.productId === p.id)
+        ? prev
+        : [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1', unit: baseUnitOf(p) }],
     );
 
   const updateLine = (key: string, patch: Partial<DraftLine>) =>
@@ -442,6 +467,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                 <th>Descripción</th>
                 <th className="text-right">Stock</th>
                 <th className="w-40 text-right">Cantidad a pedir</th>
+                <th className="w-48">Unidad</th>
                 <th className="w-16" />
               </tr>
             </thead>
@@ -495,6 +521,16 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                         onChange={(e) => updateLine(l.key, { qty: e.target.value.replace(/[^0-9.,]/g, '') })}
                       />
                     </td>
+                    <td>
+                      <UnitSelect
+                        value={l.unit}
+                        base={p ? baseUnitOf(p) : ''}
+                        presentations={p ? presentationsByProduct.get(p.id) ?? [] : []}
+                        allUnits={allUnitLabels}
+                        label={l.description}
+                        onChange={(unit) => updateLine(l.key, { unit })}
+                      />
+                    </td>
                     <td className="text-right">
                       <button
                         type="button"
@@ -514,5 +550,60 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
         </div>
       )}
     </LargeModal>
+  );
+}
+
+/** Unidad a pedir: la unidad base del producto, sus presentaciones (Caja, Rollo…) u otra unidad del catálogo. */
+function UnitSelect({
+  value,
+  base,
+  presentations,
+  allUnits,
+  label,
+  onChange,
+}: {
+  value: string;
+  base: string;
+  presentations: string[];
+  allUnits: string[];
+  label: string;
+  onChange: (unit: string) => void;
+}) {
+  const own = [...new Set([base, ...presentations].filter(Boolean))];
+  const others = allUnits.filter((u) => !own.includes(u));
+  // Si viene una unidad que ya no existe (p. ej. al duplicar), se conserva como opción
+  const extra = value && !own.includes(value) && !others.includes(value) ? [value] : [];
+  return (
+    <select
+      className="field-input w-44 text-sm font-semibold"
+      aria-label={`Unidad a pedir de ${label}`}
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+    >
+      <option value="">Sin unidad</option>
+      {extra.map((u) => (
+        <option key={u} value={u}>
+          {u}
+        </option>
+      ))}
+      {own.length > 0 && (
+        <optgroup label="Del producto">
+          {own.map((u) => (
+            <option key={u} value={u}>
+              {u === base ? `${u} (base)` : u}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {others.length > 0 && (
+        <optgroup label="Otras unidades">
+          {others.map((u) => (
+            <option key={u} value={u}>
+              {u}
+            </option>
+          ))}
+        </optgroup>
+      )}
+    </select>
   );
 }
