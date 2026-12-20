@@ -20,10 +20,9 @@ import { useApp } from '@/context/AppContext';
 import { formatQty } from '@/lib/money';
 import {
   exportSupplierOrderPdf,
-  exportSupplierOrderPdfFile,
   exportSupplierOrderXlsx,
+  shareSupplierOrderWhatsApp,
   supplierOrderFolio,
-  supplierOrderWhatsAppMessage,
   type SupplierOrderHeader,
 } from '@/lib/supplierOrderExport';
 import { deleteSupplierOrder, fetchSupplierOrders, setSupplierOrderStatus } from '@/services/posBackend';
@@ -114,42 +113,16 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
   const handlePdf = (o: SupplierOrderRow) => exportSupplierOrderPdf(headerOf(o), itemsByOrder.get(o.id) ?? []);
   const handleXlsx = (o: SupplierOrderRow) => exportSupplierOrderXlsx(headerOf(o), itemsByOrder.get(o.id) ?? []);
 
-  // WhatsApp: mismo flujo que Cotizaciones. Si el equipo permite compartir archivos se adjunta el PDF;
-  // si no, se descarga el PDF y se abre el chat del proveedor para adjuntarlo.
+  // WhatsApp: mismo flujo que Cotizaciones (PDF adjunto o descargado + chat del proveedor).
   const handleWhatsApp = async (o: SupplierOrderRow) => {
     const supplier = o.supplier_id ? catalog.suppliers.find((s) => s.id === o.supplier_id) : undefined;
-    const digits = (supplier?.phone ?? '').replace(/\D/g, '');
-    const phone = digits.length === 8 ? `505${digits}` : digits;
-    const folio = supplierOrderFolio(o.folio);
-    const items = itemsByOrder.get(o.id) ?? [];
-    const message = supplierOrderWhatsAppMessage(ctx.branch.name, headerOf(o), items);
-    const file = exportSupplierOrderPdfFile(headerOf(o), items);
-
-    if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: `Pedido a proveedor #${folio}`, text: message });
-      } catch (err) {
-        if (!(err instanceof DOMException && err.name === 'AbortError')) {
-          notify('No se pudo compartir el PDF. Intente con el botón PDF.', 'danger');
-        }
-      }
-      return;
-    }
-
-    const blobUrl = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = file.name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
-
-    const text = `${message}\n\nLe adjunto el pedido en PDF.`;
-    const encoded = encodeURIComponent(text);
-    const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
-    notify(`Se descargó ${file.name}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
+    const { result, fileName } = await shareSupplierOrderWhatsApp(
+      ctx.branch.name,
+      headerOf(o),
+      itemsByOrder.get(o.id) ?? [],
+      supplier?.phone,
+    );
+    if (result === 'downloaded') notify(`Se descargó ${fileName}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
   };
 
   const handleToggleStatus = async (o: SupplierOrderRow) => {
