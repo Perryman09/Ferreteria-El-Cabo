@@ -117,3 +117,52 @@ export function supplierOrderWhatsAppMessage(branchName: string, header: Supplie
     `*PRODUCTOS: ${rows.length}*`,
   ].join('\n');
 }
+
+/** Teléfono del proveedor en formato de wa.me: 8 dígitos (Nicaragua) se prefijan con 505. */
+export function supplierWhatsAppPhone(raw: string | null | undefined): string {
+  const digits = (raw ?? '').replace(/\D/g, '');
+  return digits.length === 8 ? `505${digits}` : digits;
+}
+
+export type SupplierOrderShareResult = 'shared' | 'cancelled' | 'downloaded';
+
+/**
+ * Envía el pedido por WhatsApp. Si el equipo permite compartir archivos se adjunta el PDF;
+ * si no (o el navegador lo rechaza), se descarga el PDF y se abre el chat del proveedor
+ * con el mensaje listo para adjuntarlo.
+ */
+export async function shareSupplierOrderWhatsApp(
+  branchName: string,
+  header: SupplierOrderHeader,
+  lines: SupplierOrderLine[],
+  supplierPhone: string | null | undefined,
+): Promise<{ result: SupplierOrderShareResult; fileName: string }> {
+  const message = supplierOrderWhatsAppMessage(branchName, header, lines);
+  const file = exportSupplierOrderPdfFile(header, lines);
+
+  if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+    try {
+      const folio = supplierOrderFolio(header.folio);
+      await navigator.share({ files: [file], title: folio ? `Pedido a proveedor #${folio}` : 'Pedido a proveedor', text: message });
+      return { result: 'shared', fileName: file.name };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return { result: 'cancelled', fileName: file.name };
+      // Otro error (p. ej. el navegador no lo permitió): se sigue con la descarga.
+    }
+  }
+
+  const blobUrl = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+
+  const phone = supplierWhatsAppPhone(supplierPhone);
+  const encoded = encodeURIComponent(`${message}\n\nLe adjunto el pedido en PDF.`);
+  const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return { result: 'downloaded', fileName: file.name };
+}

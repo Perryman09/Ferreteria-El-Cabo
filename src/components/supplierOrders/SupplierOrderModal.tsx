@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, Save, Search, Sparkles, X } from 'lucide-react';
+import { Download, FileSpreadsheet, MessageCircle, PackagePlus, Save, Search, Sparkles, X } from 'lucide-react';
+import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { LargeModal } from '@/components/ui/LargeModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { useApp } from '@/context/AppContext';
@@ -7,6 +8,7 @@ import { formatQty } from '@/lib/money';
 import {
   exportSupplierOrderPdf,
   exportSupplierOrderXlsx,
+  shareSupplierOrderWhatsApp,
   type SupplierOrderLine,
 } from '@/lib/supplierOrderExport';
 import { createSupplierOrder, type SupplierOrderItemInput } from '@/services/posBackend';
@@ -26,7 +28,7 @@ interface SupplierOrderModalProps {
   onSaved: () => void;
 }
 
-type SaveAction = 'save' | 'pdf' | 'xlsx';
+type SaveAction = 'save' | 'pdf' | 'xlsx' | 'whatsapp';
 
 function parseQty(raw: string | undefined): number {
   if (!raw) return 0;
@@ -48,6 +50,9 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   const [filterSupplierId, setFilterSupplierId] = useState('');
   const [query, setQuery] = useState('');
   const [qty, setQty] = useState<Record<string, string>>({});
+  // Productos agregados a mano desde el buscador (cualquier producto del catálogo, tenga o no stock)
+  const [addedIds, setAddedIds] = useState<string[]>([]);
+  const [addQuery, setAddQuery] = useState('');
   const [orderSupplierId, setOrderSupplierId] = useState('');
   const [orderDate, setOrderDate] = useState('');
   const [notes, setNotes] = useState('');
@@ -61,6 +66,8 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     setBrandId('');
     setFilterSupplierId('');
     setQuery('');
+    setAddedIds([]);
+    setAddQuery('');
     setOrderDate(new Date().toLocaleDateString('en-CA'));
     setOrderSupplierId(initial?.supplierId ?? '');
     setNotes(initial?.notes ?? '');
@@ -76,7 +83,9 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
 
   const preloadedIds = useMemo(() => new Set(Object.keys(initial?.quantities ?? {})), [initial]);
 
-  // Candidatos: agotados (stock 0), opcionalmente stock bajo, más los precargados al duplicar
+  const addedSet = useMemo(() => new Set(addedIds), [addedIds]);
+
+  // Candidatos: agotados (stock 0), opcionalmente stock bajo, los precargados al duplicar y los agregados a mano
   const candidates = useMemo(
     () =>
       catalog.products
@@ -85,15 +94,39 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
           (p) =>
             p.stock <= 0 ||
             (includeLow && p.min_stock > 0 && p.stock <= p.min_stock) ||
-            preloadedIds.has(p.id),
+            preloadedIds.has(p.id) ||
+            addedSet.has(p.id),
         )
         .sort((a, b) => a.name.localeCompare(b.name, 'es')),
-    [catalog.products, includeLow, preloadedIds],
+    [catalog.products, includeLow, preloadedIds, addedSet],
   );
+
+  // Sugerencias del buscador "Agregar producto": cualquier producto activo que aún no se haya agregado
+  const addSuggestions = useMemo<AutocompleteSuggestion[]>(() => {
+    const q = addQuery.trim().toLowerCase();
+    if (!q) return [];
+    return catalog.products
+      .filter((p) => p.active && !p.is_kit && !addedSet.has(p.id))
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(q) ||
+          (p.sku ?? '').toLowerCase().includes(q) ||
+          (p.barcode ?? '').toLowerCase().includes(q),
+      )
+      .slice(0, 8)
+      .map((p) => ({
+        key: p.id,
+        label: p.name,
+        sublabel: [p.sku || p.barcode, p.brand_id ? brandName.get(p.brand_id) : null].filter(Boolean).join(' · ') || undefined,
+        meta: `Stock: ${formatQty(p.stock)}`,
+      }));
+  }, [addQuery, catalog.products, addedSet, brandName]);
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase();
     return candidates.filter((p) => {
+      // Los agregados a mano siempre se ven, sin importar los filtros
+      if (addedSet.has(p.id)) return true;
       if (categoryId && p.category_id !== categoryId) return false;
       if (brandId && p.brand_id !== brandId) return false;
       if (filterSupplierId && p.preferred_supplier_id !== filterSupplierId) return false;
@@ -104,7 +137,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
         (p.barcode ?? '').toLowerCase().includes(q)
       );
     });
-  }, [candidates, categoryId, brandId, filterSupplierId, query]);
+  }, [candidates, categoryId, brandId, filterSupplierId, query, addedSet]);
 
   const visibleIds = useMemo(() => new Set(visible.map((p) => p.id)), [visible]);
 
@@ -150,6 +183,21 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     });
   };
 
+  const handleAddProduct = (sug: AutocompleteSuggestion) => {
+    setAddedIds((prev) => (prev.includes(sug.key) ? prev : [...prev, sug.key]));
+    setQty((prev) => (parseQty(prev[sug.key]) > 0 ? prev : { ...prev, [sug.key]: '1' }));
+    setAddQuery('');
+  };
+
+  const removeAdded = (id: string) => {
+    setAddedIds((prev) => prev.filter((x) => x !== id));
+    setQty((prev) => {
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+  };
+
   const handleFilterSupplier = (id: string) => {
     setFilterSupplierId(id);
     if (id) setOrderSupplierId(id);
@@ -182,6 +230,11 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       if (action === 'pdf') exportSupplierOrderPdf(header, lines);
       if (action === 'xlsx') exportSupplierOrderXlsx(header, lines);
       notify(`Pedido a proveedor #${String(order.folio).padStart(5, '0')} guardado en el historial.`, 'ok');
+      if (action === 'whatsapp') {
+        const phone = orderSupplierId ? catalog.suppliers.find((s) => s.id === orderSupplierId)?.phone : null;
+        const { result, fileName } = await shareSupplierOrderWhatsApp(ctx.branch.name, header, lines, phone);
+        if (result === 'downloaded') notify(`Se descargó ${fileName}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
+      }
       onSaved();
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'danger');
@@ -195,7 +248,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       open={open}
       onClose={onClose}
       title="Pedido a proveedor"
-      subtitle="Productos agotados para pedir. Escriba la cantidad a pedir; los productos sin cantidad no se incluyen. No lleva costos ni precios."
+      subtitle="Productos agotados para pedir; con «Agregar producto» puede sumar cualquier artículo del catálogo. Escriba la cantidad a pedir; los productos sin cantidad no se incluyen. No lleva costos ni precios."
       maxWidth="max-w-7xl"
       footer={
         <>
@@ -225,6 +278,15 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
             onClick={() => void handleSave('pdf')}
           >
             <Download size={16} /> Guardar y PDF
+          </button>
+          <button
+            type="button"
+            className="btn text-sm font-semibold"
+            disabled={busy || orderLines.length === 0}
+            onClick={() => void handleSave('whatsapp')}
+            title="Guarda el pedido y lo envía en PDF por WhatsApp al proveedor"
+          >
+            <MessageCircle size={16} /> Guardar y WhatsApp
           </button>
           <button
             type="button"
@@ -274,6 +336,29 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
             onChange={(e) => setNotes(e.target.value)}
           />
         </label>
+      </div>
+
+      {/* Agregar cualquier producto del catálogo */}
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="block min-w-72 flex-1">
+          <span className="mb-1 inline-flex items-center gap-1.5 text-sm font-semibold">
+            <PackagePlus size={16} /> Agregar producto (cualquiera, tenga o no stock)
+          </span>
+          <AutocompleteSearch
+            inputClassName="text-base font-medium"
+            placeholder="Buscar por nombre, código o SKU y presionar Enter..."
+            aria-label="Agregar producto al pedido"
+            value={addQuery}
+            onChange={setAddQuery}
+            suggestions={addSuggestions}
+            onSelect={handleAddProduct}
+          />
+        </label>
+        {addedIds.length > 0 && (
+          <span className="pb-2 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            {addedIds.length} agregado(s) a mano
+          </span>
+        )}
       </div>
 
       {/* Filtros */}
@@ -353,7 +438,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       {/* Tabla */}
       {visible.length === 0 ? (
         <div className="rounded-xl border p-8 text-center text-base font-semibold" style={{ borderColor: 'var(--border)', color: 'var(--ink-muted)' }}>
-          No hay productos agotados con estos filtros.
+          No hay productos agotados con estos filtros. Use «Agregar producto» para pedir cualquier artículo.
         </div>
       ) : (
         <div className="overflow-x-auto rounded-xl border" style={{ borderColor: 'var(--border)' }}>
@@ -375,12 +460,32 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                 return (
                   <tr key={p.id} style={n > 0 ? { backgroundColor: 'var(--ok-bg)' } : undefined}>
                     <td className="font-semibold tabular-nums">{p.sku || p.barcode || '—'}</td>
-                    <td className="font-semibold">{p.name}</td>
+                    <td className="font-semibold">
+                      {p.name}
+                      {addedSet.has(p.id) && (
+                        <button
+                          type="button"
+                          className="ml-2 inline-flex items-center gap-0.5 text-xs font-semibold underline"
+                          style={{ color: 'var(--ink-muted)' }}
+                          onClick={() => removeAdded(p.id)}
+                          title="Quitar este producto del pedido"
+                        >
+                          <X size={12} /> Quitar
+                        </button>
+                      )}
+                    </td>
                     <td className="font-medium">{p.brand_id ? brandName.get(p.brand_id) ?? '—' : '—'}</td>
                     <td className="font-medium">{p.category_id ? categoryName.get(p.category_id) ?? '—' : '—'}</td>
                     <td
                       className="text-right font-bold tabular-nums"
-                      style={{ color: p.stock <= 0 ? 'var(--danger-ink)' : 'var(--warn-ink)' }}
+                      style={{
+                        color:
+                          p.stock <= 0
+                            ? 'var(--danger-ink)'
+                            : p.min_stock > 0 && p.stock <= p.min_stock
+                              ? 'var(--warn-ink)'
+                              : 'var(--ink)',
+                      }}
                     >
                       {formatQty(p.stock)}
                     </td>
