@@ -142,17 +142,17 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
 
   const handleDuplicate = (o: SupplierOrderRow) => {
     const quantities: Record<string, number> = {};
-    let skipped = 0;
+    const newItems: { description: string; quantity: number }[] = [];
     for (const it of itemsByOrder.get(o.id) ?? []) {
       if (it.product_id && catalog.products.some((p) => p.id === it.product_id)) {
         quantities[it.product_id] = (quantities[it.product_id] ?? 0) + it.quantity;
       } else {
-        skipped += 1;
+        // Producto nuevo (o que ya no existe en el catálogo): se copia con su descripción
+        newItems.push({ description: it.description, quantity: it.quantity });
       }
     }
-    if (skipped > 0) notify(`${skipped} producto(s) ya no existen en el catálogo y no se copiaron.`, 'warn');
     setViewing(null);
-    onDuplicate({ supplierId: o.supplier_id, notes: o.notes ?? '', quantities });
+    onDuplicate({ supplierId: o.supplier_id, notes: o.notes ?? '', quantities, newItems });
   };
 
   const handleDelete = async (o: SupplierOrderRow) => {

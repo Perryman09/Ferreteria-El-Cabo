@@ -35,15 +35,12 @@ function fileBase(header: SupplierOrderHeader): string {
   return ['pedido-proveedor', folio, supplier, header.orderDate].filter(Boolean).join('-');
 }
 
+const qtyLabel = (r: SupplierOrderLine) => `${formatQty(r.quantity)}${r.unit_name ? ` ${r.unit_name}` : ''}`;
+
+// Los archivos para el proveedor solo llevan la cantidad a pedir y la descripción.
 const columns: ExportColumn<SupplierOrderLine>[] = [
-  { header: 'Código / SKU', value: (r) => r.sku ?? '' },
+  { header: 'Cantidad a pedir', value: qtyLabel },
   { header: 'Descripción', value: (r) => r.description },
-  { header: 'Marca', value: (r) => r.brand_name ?? '' },
-  { header: 'Categoría', value: (r) => r.category_name ?? '' },
-  {
-    header: 'Cantidad a pedir',
-    value: (r) => `${formatQty(r.quantity)}${r.unit_name ? ` ${r.unit_name}` : ''}`,
-  },
 ];
 
 function onlyWithQty(lines: SupplierOrderLine[]): SupplierOrderLine[] {
@@ -88,13 +85,13 @@ export function exportSupplierOrderXlsx(header: SupplierOrderHeader, lines: Supp
   if (header.notes) matrix.push(['Nota', header.notes]);
   matrix.push([]);
   const headerRowIdx = matrix.length;
-  matrix.push(['Código / SKU', 'Descripción', 'Marca', 'Categoría', 'Cantidad a pedir', 'Unidad']);
+  matrix.push(['Cantidad a pedir', 'Descripción']);
   for (const r of rows) {
-    matrix.push([r.sku ?? '', r.description, r.brand_name ?? '', r.category_name ?? '', r.quantity, r.unit_name ?? '']);
+    matrix.push([qtyLabel(r), r.description]);
   }
 
   const ws = XLSX.utils.aoa_to_sheet(matrix);
-  ws['!cols'] = [0, 1, 2, 3, 4, 5].map((idx) => {
+  ws['!cols'] = [0, 1].map((idx) => {
     const maxLen = matrix
       .slice(headerRowIdx)
       .reduce((acc, row) => Math.max(acc, String(row[idx] ?? '').length), 8);
@@ -126,21 +123,39 @@ export function supplierWhatsAppPhone(raw: string | null | undefined): string {
 
 export type SupplierOrderShareResult = 'shared' | 'cancelled' | 'downloaded';
 
+/** Teléfono o tableta: ahí sí se comparte el PDF con la hoja de compartir del sistema. */
+export function isMobileDevice(): boolean {
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
 /**
- * Envía el pedido por WhatsApp. Si el equipo permite compartir archivos se adjunta el PDF;
- * si no (o el navegador lo rechaza), se descarga el PDF y se abre el chat del proveedor
- * con el mensaje listo para adjuntarlo.
+ * En computadora, abre la pestaña de WhatsApp en el mismo clic (antes de guardar),
+ * porque el navegador bloquea las ventanas que se abren después de esperar al servidor.
+ */
+export function openWhatsAppPlaceholder(): Window | null {
+  if (isMobileDevice()) return null;
+  const win = window.open('', '_blank');
+  if (win) win.opener = null;
+  return win;
+}
+
+/**
+ * Envía el pedido por WhatsApp.
+ * - Teléfono/tableta: se adjunta el PDF con la hoja de compartir (si el equipo lo permite).
+ * - Computadora (o si lo anterior falla): se descarga el PDF y se abre el chat del proveedor
+ *   con el mensaje listo, para adjuntar el archivo.
  */
 export async function shareSupplierOrderWhatsApp(
   branchName: string,
   header: SupplierOrderHeader,
   lines: SupplierOrderLine[],
   supplierPhone: string | null | undefined,
+  preOpened: Window | null = null,
 ): Promise<{ result: SupplierOrderShareResult; fileName: string }> {
   const message = supplierOrderWhatsAppMessage(branchName, header, lines);
   const file = exportSupplierOrderPdfFile(header, lines);
 
-  if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+  if (isMobileDevice() && typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
     try {
       const folio = supplierOrderFolio(header.folio);
       await navigator.share({ files: [file], title: folio ? `Pedido a proveedor #${folio}` : 'Pedido a proveedor', text: message });
@@ -163,6 +178,7 @@ export async function shareSupplierOrderWhatsApp(
   const phone = supplierWhatsAppPhone(supplierPhone);
   const encoded = encodeURIComponent(`${message}\n\nLe adjunto el pedido en PDF.`);
   const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
-  window.open(url, '_blank', 'noopener,noreferrer');
+  if (preOpened && !preOpened.closed) preOpened.location.href = url;
+  else window.open(url, '_blank', 'noopener,noreferrer');
   return { result: 'downloaded', fileName: file.name };
 }
