@@ -43,7 +43,16 @@ export interface AppTheme {
   /** null = usa los colores de index.css (Claro / Oscuro). */
   colors: ThemeColors | null;
   /** Colores para la vista previa de la tarjeta. */
-  preview: { bg: string; surface: string; ink: string; accent: string; accentInk: string; charge: string };
+  preview: {
+    bg: string;
+    surface: string;
+    ink: string;
+    accent: string;
+    accentInk: string;
+    charge: string;
+    /** Barra lateral con color propio (p. ej. negra en Moderno El Cabo). */
+    sidebar?: string;
+  };
 }
 
 export type FontId = 'inter' | 'manrope' | 'ibm-plex' | 'nunito' | 'poppins' | 'roboto' | 'sf' | 'system';
@@ -92,7 +101,7 @@ export const APP_THEMES: AppTheme[] = [
   {
     id: 'moderno',
     label: 'Moderno El Cabo',
-    description: 'Los colores del logo: blanco, negro y amarillo.',
+    description: 'Los colores de la ferretería: barra negra, amarillo del logo y franja de precaución.',
     mode: 'light',
     font: 'manrope',
     colors: {
@@ -117,11 +126,19 @@ export const APP_THEMES: AppTheme[] = [
       heroFrom: '#111111',
       heroTo: '#262626',
       heroInk: '#ffffff',
-      heroMuted: '#d6d6cf',
+      heroMuted: '#f0c000',
       chartRevenue: '#111111',
       chartProfit: '#d9ad00',
     },
-    preview: { bg: '#f5f5f2', surface: '#ffffff', ink: '#111111', accent: '#f0c000', accentInk: '#111111', charge: '#111111' },
+    preview: {
+      bg: '#f5f5f2',
+      surface: '#ffffff',
+      ink: '#111111',
+      accent: '#f0c000',
+      accentInk: '#111111',
+      charge: '#111111',
+      sidebar: '#111111',
+    },
   },
   {
     id: 'oceano',

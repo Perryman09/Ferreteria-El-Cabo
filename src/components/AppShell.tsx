@@ -625,7 +625,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           {/* Barra superior global visible en todo el sistema */}
           <header
             ref={headerRef}
-            className={`sticky top-0 z-30 flex items-center justify-between gap-3 border-b px-4 py-2.5 ${
+            className={`app-topbar sticky top-0 z-30 flex items-center justify-between gap-3 border-b px-4 py-2.5 ${
               isPosFocus ? 'flex-nowrap' : 'flex-wrap'
             }`}
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)' }}
@@ -759,7 +759,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           aria-label="Menú de módulos"
         >
           <div
-            className="flex h-full w-72 max-w-[85vw] flex-col justify-between border-r p-4"
+            className="app-nav-drawer flex h-full w-72 max-w-[85vw] flex-col justify-between border-r p-4"
             style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--divider)', boxShadow: 'var(--shadow-lg)' }}
           >
             <div className="space-y-4 overflow-y-auto">

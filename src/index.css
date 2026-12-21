@@ -1119,3 +1119,78 @@ input[type="number"],
   background-color: color-mix(in srgb, var(--accent) 16%, var(--surface)) !important;
   box-shadow: none !important;
 }
+
+/* ─── Moderno El Cabo: identidad de la ferretería (negro, amarillo del logo y franja de precaución) ─── */
+/* Barra lateral, menú móvil y barra superior en negro: se redefinen las variables solo dentro de ellas */
+[data-palette="moderno"] .sidebar-rail,
+[data-palette="moderno"] .app-nav-drawer,
+[data-palette="moderno"] .app-topbar {
+  --surface: #111111;
+  --surface-muted: #232323;
+  --surface-hover: #2e2e2e;
+  --ink: #ffffff;
+  --ink-muted: #d6d6cf;
+  --ink-subtle: #b5b5ad;
+  --border: #2e2e2e;
+  --border-strong: #3d3d3d;
+  --divider: #2a2a2a;
+  --focus-border: #f0c000;
+  color: #ffffff;
+}
+
+/* Franja amarilla y negra (cinta de precaución) bajo la barra superior */
+[data-palette="moderno"] .app-topbar {
+  border-bottom-color: #111111 !important;
+}
+[data-palette="moderno"] .app-topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -5px;
+  height: 5px;
+  pointer-events: none;
+  background: repeating-linear-gradient(-45deg, #f0c000 0 12px, #111111 12px 24px);
+}
+
+/* Línea amarilla al borde de la barra lateral */
+[data-palette="moderno"] .sidebar-rail,
+[data-palette="moderno"] .app-nav-drawer {
+  border-right: 3px solid #f0c000 !important;
+}
+
+/* Tarjetas destacadas: negro con detalle amarillo */
+[data-palette="moderno"] .bento-hero {
+  border: 1px solid #2e2e2e;
+  box-shadow: inset 0 -4px 0 #f0c000, 0 18px 38px -12px rgba(0, 0, 0, 0.35);
+}
+
+/* Encabezados de tabla en negro con letra blanca */
+[data-palette="moderno"] .data-table thead tr {
+  background-color: #111111;
+  border-bottom-color: #f0c000;
+}
+[data-palette="moderno"] .data-table th {
+  color: #ffffff;
+}
+[data-palette="moderno"] .data-table tbody tr:hover {
+  background-color: #fff8d6;
+}
+
+/* Títulos de sección con barra amarilla */
+[data-palette="moderno"] .form-section-title {
+  border-left-color: #f0c000;
+  background: #fff6cc;
+}
+[data-palette="moderno"] .form-section-title::before {
+  background: #111111;
+}
+
+/* Pestañas: la activa en amarillo */
+[data-palette="moderno"] .pill-tabs-indicator {
+  background-color: #f0c000 !important;
+}
+[data-palette="moderno"] .pill-tab-active {
+  background-color: #f0c000;
+  color: #111111;
+}

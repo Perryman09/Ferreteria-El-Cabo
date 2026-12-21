@@ -83,10 +83,10 @@ function ThemePreview({ theme, fontStack }: { theme: AppTheme; fontStack: string
     >
       <div className="flex gap-2 p-2.5">
         {/* Barra lateral */}
-        <div className="flex w-10 flex-col gap-1.5 rounded-lg p-1.5" style={{ backgroundColor: p.surface }}>
+        <div className="flex w-10 flex-col gap-1.5 rounded-lg p-1.5" style={{ backgroundColor: p.sidebar ?? p.surface }}>
           <span className="h-2 rounded" style={{ backgroundColor: p.accent }} />
-          <span className="h-2 rounded opacity-30" style={{ backgroundColor: p.ink }} />
-          <span className="h-2 rounded opacity-30" style={{ backgroundColor: p.ink }} />
+          <span className="h-2 rounded opacity-30" style={{ backgroundColor: p.sidebar ? '#ffffff' : p.ink }} />
+          <span className="h-2 rounded opacity-30" style={{ backgroundColor: p.sidebar ? '#ffffff' : p.ink }} />
         </div>
         {/* Contenido */}
         <div className="flex flex-1 flex-col gap-1.5 rounded-lg p-2" style={{ backgroundColor: p.surface }}>
