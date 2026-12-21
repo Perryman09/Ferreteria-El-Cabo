@@ -14,6 +14,8 @@
   --accent: #0f172a;
   --accent-hover: #1e293b;
   --accent-ink: #ffffff;
+  /* Texto resaltado con el color del tema (los temas con acento muy claro lo oscurecen) */
+  --accent-text: var(--accent);
   --brand-emerald: #10b981;
   --brand-blue: #3b82f6;
   --brand-indigo: #6366f1;
@@ -116,7 +118,8 @@ body {
   padding: 0;
   background-color: var(--bg);
   color: var(--ink);
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  /* --font-sans lo fija el tema elegido en Configuración › Apariencia */
+  font-family: var(--font-sans, "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif);
   font-weight: 500;
   font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   -webkit-font-smoothing: antialiased;
@@ -287,7 +290,7 @@ input[type="number"],
     border-color: var(--charge);
     color: var(--charge-ink);
     font-weight: 700;
-    box-shadow: 0 6px 16px -3px rgba(16, 185, 129, 0.28);
+    box-shadow: 0 6px 16px -3px color-mix(in srgb, var(--charge) 30%, transparent);
   }
 
   .btn-charge:hover:not(:disabled) {
@@ -626,6 +629,18 @@ input[type="number"],
 
 .receipt-item-row td {
   border-bottom: 1px dotted #000000;
+  padding-bottom: 6px !important;
+}
+
+/* Un artículo (descripción + cantidades) no se parte entre hojas */
+.receipt-item {
+  break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.receipt-item-desc-row td {
+  padding-top: 7px !important;
+  padding-bottom: 2px !important;
 }
 
 .receipt-bars {
@@ -693,36 +708,46 @@ input[type="number"],
 }
 
 .receipt-table .col-desc {
-  width: 50%;
   text-align: left;
   word-break: break-word;
-  padding-right: 4px;
+  line-height: 1.35;
 }
 
 .receipt-table .col-qty {
-  width: 14%;
-  text-align: right;
-  padding-right: 6px;
+  width: 28%;
+  text-align: left;
+  padding-left: 2mm;
   white-space: nowrap;
   font-weight: 700;
+}
+
+.receipt-table .col-price {
+  width: 34%;
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 600;
 }
 
 .receipt-table .col-total {
-  width: 36%;
+  width: 38%;
   text-align: right;
   white-space: nowrap;
-  font-weight: 700;
+  font-weight: 800;
+}
+
+.receipt-table th.col-qty {
+  padding-left: 0;
 }
 
 .receipt-qty-unit {
-  display: block;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
 }
 
 .receipt-item-name {
   font-size: 13.5px;
   font-weight: 700;
+  letter-spacing: 0.01em;
   display: block;
 }
 
@@ -730,6 +755,7 @@ input[type="number"],
   font-weight: 600;
   font-size: 11.5px;
   display: block;
+  margin-top: 1px;
 }
 
 .receipt-totals-row {
@@ -870,4 +896,314 @@ input[type="number"],
 }
 .flash-highlight {
   animation: flash-highlight 2.4s ease-in-out 1;
+}
+
+/* ─── Estilo de interfaz (Configuración › Apariencia): tipo iOS y tipo Android ───
+   Dentro de la capa components: las clases utilitarias de cada pantalla siguen mandando. */
+@layer components {
+  /* ── Tipo iOS: esquinas suaves, campos rellenos, controles segmentados, sombras mínimas ── */
+  [data-ui="ios"] body {
+    letter-spacing: -0.008em;
+  }
+
+  [data-ui="ios"] .bento-card,
+  [data-ui="ios"] .surface-card {
+    border-radius: 1.15rem;
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px -6px rgba(0, 0, 0, 0.08);
+  }
+
+  [data-ui="ios"] .bento-card-lg {
+    border-radius: 1.4rem;
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 14px -6px rgba(0, 0, 0, 0.08);
+  }
+
+  [data-ui="ios"][data-theme="dark"] .bento-card,
+  [data-ui="ios"][data-theme="dark"] .bento-card-lg,
+  [data-ui="ios"][data-theme="dark"] .surface-card {
+    border-color: var(--border);
+  }
+
+  [data-ui="ios"] .modal-backdrop {
+    background-color: rgba(0, 0, 0, 0.32);
+    backdrop-filter: blur(12px) saturate(140%);
+  }
+
+  [data-ui="ios"] .modal-panel {
+    border-radius: 1.5rem;
+    border-color: transparent;
+  }
+
+  [data-ui="ios"] .btn {
+    border-radius: 0.8rem;
+    box-shadow: none;
+    background-color: var(--surface-muted);
+    border-color: transparent;
+  }
+
+  [data-ui="ios"] .btn:hover:not(:disabled) {
+    background-color: var(--surface-hover);
+  }
+
+  [data-ui="ios"] .btn:active:not(:disabled) {
+    transform: scale(0.97);
+    opacity: 0.85;
+  }
+
+  [data-ui="ios"] .btn-primary,
+  [data-ui="ios"] .btn-primary:hover:not(:disabled) {
+    background-color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  [data-ui="ios"] .btn-charge,
+  [data-ui="ios"] .btn-charge:hover:not(:disabled) {
+    background-color: var(--charge);
+    border-color: var(--charge);
+  }
+
+  [data-ui="ios"] .field-input {
+    border-radius: 0.7rem;
+    background-color: var(--surface-muted);
+    border-color: transparent;
+  }
+
+  [data-ui="ios"] .field-input:hover:not(:disabled) {
+    border-color: var(--border-strong);
+  }
+
+  [data-ui="ios"] .field-input:focus {
+    background-color: var(--surface);
+    border-color: var(--focus-border);
+  }
+
+  [data-ui="ios"] .pill-track {
+    border-radius: 0.6rem;
+    border-color: transparent;
+    padding: 0.18rem;
+  }
+
+  [data-ui="ios"] .pill-tab {
+    border-radius: 0.48rem;
+  }
+
+  [data-ui="ios"] .pill-tab-active {
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04);
+  }
+
+  [data-ui="ios"] .data-table thead tr {
+    background-color: transparent;
+    border-bottom-color: var(--border);
+  }
+
+  [data-ui="ios"] .data-table th {
+    color: var(--ink-muted);
+    font-size: 0.76rem;
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  /* ── Tipo Android (Material You): píldoras, elevación y campos con contorno ── */
+  [data-ui="android"] .bento-card,
+  [data-ui="android"] .bento-card-lg,
+  [data-ui="android"] .surface-card {
+    border-radius: 0.75rem;
+    border-color: transparent;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18), 0 1px 3px 1px rgba(0, 0, 0, 0.09);
+  }
+
+  [data-ui="android"][data-theme="dark"] .bento-card,
+  [data-ui="android"][data-theme="dark"] .bento-card-lg,
+  [data-ui="android"][data-theme="dark"] .surface-card {
+    border-color: var(--border);
+  }
+
+  [data-ui="android"] .bento-hero {
+    border-radius: 1.75rem;
+  }
+
+  [data-ui="android"] .modal-panel {
+    border-radius: 1.75rem;
+    border-color: transparent;
+  }
+
+  [data-ui="android"] .btn {
+    border-radius: 9999px;
+    box-shadow: none;
+    letter-spacing: 0.01em;
+    padding-left: 1.1rem;
+    padding-right: 1.1rem;
+  }
+
+  [data-ui="android"] .btn:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  }
+
+  [data-ui="android"] .btn-primary:hover:not(:disabled) {
+    background-color: var(--accent-hover);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 1px 3px 1px rgba(0, 0, 0, 0.1);
+  }
+
+  [data-ui="android"] .btn-charge:hover:not(:disabled) {
+    background-color: var(--charge-hover);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2), 0 1px 3px 1px rgba(0, 0, 0, 0.1);
+  }
+
+  [data-ui="android"] .btn-ghost:hover:not(:disabled) {
+    background-color: color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+
+  [data-ui="android"] .field-input {
+    border-radius: 0.35rem;
+    border-color: var(--ink-subtle);
+  }
+
+  [data-ui="android"] .field-input:focus {
+    border-color: var(--focus-border);
+    box-shadow: 0 0 0 1px var(--focus-border);
+  }
+
+  [data-ui="android"] .pill-track {
+    border-radius: 9999px;
+    background-color: transparent;
+    border-color: var(--border-strong);
+    gap: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  [data-ui="android"] .pill-tab {
+    border-radius: 0;
+    padding-left: 1rem;
+    padding-right: 1rem;
+  }
+
+  [data-ui="android"] .pill-tab-active {
+    background-color: color-mix(in srgb, var(--accent) 16%, var(--surface));
+    box-shadow: none;
+  }
+
+  [data-ui="android"] .status-pill {
+    border-radius: 0.5rem;
+  }
+
+  [data-ui="android"] .data-table thead tr {
+    background-color: transparent;
+  }
+}
+
+/* Pestañas (PillTabs): usan utilidades y estilos en línea, por eso estas reglas van fuera de capa y con !important */
+[data-ui="ios"] .pill-tabs {
+  border-radius: 0.6rem !important;
+  border-color: transparent !important;
+}
+[data-ui="ios"] .pill-tabs-item,
+[data-ui="ios"] .pill-tabs-indicator {
+  border-radius: 0.45rem !important;
+}
+[data-ui="ios"] .pill-tabs-indicator {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 1px 1px rgba(0, 0, 0, 0.04) !important;
+}
+
+[data-ui="android"] .pill-tabs {
+  border-radius: 9999px !important;
+  background-color: transparent !important;
+  border-color: var(--border-strong) !important;
+}
+[data-ui="android"] .pill-tabs-item,
+[data-ui="android"] .pill-tabs-indicator {
+  border-radius: 9999px !important;
+}
+[data-ui="android"] .pill-tabs-indicator {
+  background-color: color-mix(in srgb, var(--accent) 16%, var(--surface)) !important;
+  box-shadow: none !important;
+}
+
+/* ─── Moderno El Cabo: identidad de la ferretería (negro, amarillo del logo y franja de precaución) ─── */
+/* Barra lateral, menú móvil y barra superior en negro: se redefinen las variables solo dentro de ellas */
+[data-palette="moderno"] .sidebar-rail,
+[data-palette="moderno"] .app-nav-drawer,
+[data-palette="moderno"] .app-topbar {
+  --surface: #111111;
+  --surface-muted: #232323;
+  --surface-hover: #2e2e2e;
+  --ink: #ffffff;
+  --ink-muted: #d6d6cf;
+  --ink-subtle: #b5b5ad;
+  --border: #2e2e2e;
+  --border-strong: #3d3d3d;
+  --divider: #2a2a2a;
+  --focus-border: #f0c000;
+  color: #ffffff;
+}
+
+/* Franja amarilla y negra (cinta de precaución) bajo la barra superior */
+[data-palette="moderno"] .app-topbar {
+  border-bottom-color: #111111 !important;
+}
+[data-palette="moderno"] .app-topbar::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -5px;
+  height: 5px;
+  pointer-events: none;
+  background: repeating-linear-gradient(-45deg, #f0c000 0 12px, #111111 12px 24px);
+}
+
+/* Línea amarilla al borde de la barra lateral */
+[data-palette="moderno"] .sidebar-rail,
+[data-palette="moderno"] .app-nav-drawer {
+  border-right: 3px solid #f0c000 !important;
+}
+
+/* Tarjetas destacadas: negro con detalle amarillo */
+[data-palette="moderno"] .bento-hero {
+  border: 1px solid #2e2e2e;
+  box-shadow: inset 0 -4px 0 #f0c000, 0 18px 38px -12px rgba(0, 0, 0, 0.35);
+}
+
+/* Encabezados de tabla en negro con letra blanca */
+[data-palette="moderno"] .data-table thead tr {
+  background-color: #111111;
+  border-bottom-color: #f0c000;
+}
+[data-palette="moderno"] .data-table th {
+  color: #ffffff;
+}
+/* Dentro del encabezado negro, los textos e íconos que usan las variables del tema
+   (botones para ordenar, casillas, etiquetas) pasan a claro para que se lean */
+[data-palette="moderno"] .data-table thead {
+  --ink: #ffffff;
+  --ink-muted: #d6d6cf;
+  --ink-subtle: #b5b5ad;
+  --accent-text: #f0c000;
+  --surface: #111111;
+  --surface-muted: #1c1c1c;
+  --border: #2e2e2e;
+  --border-strong: #3d3d3d;
+  color: #ffffff;
+}
+[data-palette="moderno"] .data-table tbody tr:hover {
+  background-color: #fff8d6;
+}
+
+/* Títulos de sección con barra amarilla */
+[data-palette="moderno"] .form-section-title {
+  border-left-color: #f0c000;
+  background: #fff6cc;
+}
+[data-palette="moderno"] .form-section-title::before {
+  background: #111111;
+}
+
+/* Pestañas: la activa en amarillo */
+[data-palette="moderno"] .pill-tabs-indicator {
+  background-color: #f0c000 !important;
+}
+[data-palette="moderno"] .pill-tab-active {
+  background-color: #f0c000;
+  color: #111111;
 }

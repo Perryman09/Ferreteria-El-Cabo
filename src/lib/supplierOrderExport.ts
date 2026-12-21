@@ -35,15 +35,12 @@ function fileBase(header: SupplierOrderHeader): string {
   return ['pedido-proveedor', folio, supplier, header.orderDate].filter(Boolean).join('-');
 }
 
+const qtyLabel = (r: SupplierOrderLine) => `${formatQty(r.quantity)}${r.unit_name ? ` ${r.unit_name}` : ''}`;
+
+// Los archivos para el proveedor solo llevan la cantidad a pedir y la descripción.
 const columns: ExportColumn<SupplierOrderLine>[] = [
-  { header: 'Código / SKU', value: (r) => r.sku ?? '' },
+  { header: 'Cantidad a pedir', value: qtyLabel },
   { header: 'Descripción', value: (r) => r.description },
-  { header: 'Marca', value: (r) => r.brand_name ?? '' },
-  { header: 'Categoría', value: (r) => r.category_name ?? '' },
-  {
-    header: 'Cantidad a pedir',
-    value: (r) => `${formatQty(r.quantity)}${r.unit_name ? ` ${r.unit_name}` : ''}`,
-  },
 ];
 
 function onlyWithQty(lines: SupplierOrderLine[]): SupplierOrderLine[] {
@@ -88,13 +85,13 @@ export function exportSupplierOrderXlsx(header: SupplierOrderHeader, lines: Supp
   if (header.notes) matrix.push(['Nota', header.notes]);
   matrix.push([]);
   const headerRowIdx = matrix.length;
-  matrix.push(['Código / SKU', 'Descripción', 'Marca', 'Categoría', 'Cantidad a pedir', 'Unidad']);
+  matrix.push(['Cantidad a pedir', 'Descripción']);
   for (const r of rows) {
-    matrix.push([r.sku ?? '', r.description, r.brand_name ?? '', r.category_name ?? '', r.quantity, r.unit_name ?? '']);
+    matrix.push([qtyLabel(r), r.description]);
   }
 
   const ws = XLSX.utils.aoa_to_sheet(matrix);
-  ws['!cols'] = [0, 1, 2, 3, 4, 5].map((idx) => {
+  ws['!cols'] = [0, 1].map((idx) => {
     const maxLen = matrix
       .slice(headerRowIdx)
       .reduce((acc, row) => Math.max(acc, String(row[idx] ?? '').length), 8);
@@ -116,4 +113,52 @@ export function supplierOrderWhatsAppMessage(branchName: string, header: Supplie
     `Fecha: ${header.orderDate}`,
     `*PRODUCTOS: ${rows.length}*`,
   ].join('\n');
+}
+
+/** Teléfono del proveedor en formato de wa.me: 8 dígitos (Nicaragua) se prefijan con 505. */
+export function supplierWhatsAppPhone(raw: string | null | undefined): string {
+  const digits = (raw ?? '').replace(/\D/g, '');
+  return digits.length === 8 ? `505${digits}` : digits;
+}
+
+export type SupplierOrderShareResult = 'shared' | 'cancelled' | 'downloaded';
+
+/**
+ * Envía el pedido por WhatsApp. Si el equipo permite compartir archivos se abre el menú de
+ * compartir con solo el PDF (sin texto); si no, se descarga el PDF y se abre el chat del proveedor.
+ */
+export async function shareSupplierOrderWhatsApp(
+  branchName: string,
+  header: SupplierOrderHeader,
+  lines: SupplierOrderLine[],
+  supplierPhone: string | null | undefined,
+): Promise<{ result: SupplierOrderShareResult; fileName: string }> {
+  const file = exportSupplierOrderPdfFile(header, lines);
+
+  if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
+    try {
+      // Solo el archivo: sin título ni texto, para que no se pegue ningún mensaje al compartir.
+      await navigator.share({ files: [file] });
+      return { result: 'shared', fileName: file.name };
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') return { result: 'cancelled', fileName: file.name };
+      // Otro error (p. ej. el navegador no lo permitió): se sigue con la descarga.
+    }
+  }
+
+  const blobUrl = URL.createObjectURL(file);
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = file.name;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
+
+  const message = supplierOrderWhatsAppMessage(branchName, header, lines);
+  const phone = supplierWhatsAppPhone(supplierPhone);
+  const encoded = encodeURIComponent(`${message}\n\nLe adjunto el pedido en PDF.`);
+  const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+  return { result: 'downloaded', fileName: file.name };
 }

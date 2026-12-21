@@ -294,33 +294,37 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
       <table className="receipt-table">
         <thead>
           <tr>
-            <th className="col-desc">DESCRIPCIÓN</th>
             <th className="col-qty">CANT</th>
+            <th className="col-price">PRECIO</th>
             <th className="col-total">TOTAL</th>
           </tr>
         </thead>
-        <tbody>
-          {items.map((item) => {
-            const cleanSpecs = cleanSecondarySpecs(item.description, item.specs);
-            const lineGross = item.total + item.discount;
-            return (
-              <tr key={item.id} className="receipt-item-row">
-                <td className="col-desc">
+        {/* Cada artículo en dos filas: la descripción a todo el ancho y debajo cantidad, precio y total */}
+        {items.map((item) => {
+          const cleanSpecs = cleanSecondarySpecs(item.description, item.specs);
+          const lineGross = item.total + item.discount;
+          return (
+            <tbody key={item.id} className="receipt-item">
+              <tr className="receipt-item-desc-row">
+                <td className="col-desc" colSpan={3}>
                   <span className="receipt-item-name">{item.description}</span>
                   {cleanSpecs && <span className="receipt-item-detail">{cleanSpecs}</span>}
                   {item.discount > 0 && (
                     <span className="receipt-item-detail">Descuento: -C$ {formatNumber(item.discount)}</span>
                   )}
                 </td>
+              </tr>
+              <tr className="receipt-item-row">
                 <td className="col-qty">
                   {formatQty(item.quantity)}
-                  {unitOf(item) && <span className="receipt-qty-unit">{unitOf(item)}</span>}
+                  {unitOf(item) && <span className="receipt-qty-unit"> {unitOf(item)}</span>}
                 </td>
+                <td className="col-price">C$ {formatNumber(item.unit_price)}</td>
                 <td className="col-total">C$ {formatNumber(item.discount > 0 ? lineGross : item.total)}</td>
               </tr>
-            );
-          })}
-        </tbody>
+            </tbody>
+          );
+        })}
       </table>
 
       <div className="receipt-short-rule" aria-hidden="true" />

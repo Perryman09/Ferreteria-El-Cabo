@@ -81,6 +81,7 @@ export function AutocompleteSearch({
         placeholder={placeholder}
         value={value}
         onFocus={() => setFocused(true)}
+        onClick={() => setDismissed(false)}
         onBlur={() => setTimeout(() => setFocused(false), 120)}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {

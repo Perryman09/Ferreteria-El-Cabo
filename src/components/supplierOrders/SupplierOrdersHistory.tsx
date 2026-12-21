@@ -4,6 +4,7 @@ import {
   Copy,
   Download,
   Eye,
+  Pencil,
   FileSpreadsheet,
   MessageCircle,
   Plus,
@@ -16,14 +17,14 @@ import { BentoCard } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { LargeModal } from '@/components/ui/LargeModal';
+import { askConfirm } from '@/components/ConfirmDialog';
 import { useApp } from '@/context/AppContext';
 import { formatQty } from '@/lib/money';
 import {
   exportSupplierOrderPdf,
-  exportSupplierOrderPdfFile,
   exportSupplierOrderXlsx,
+  shareSupplierOrderWhatsApp,
   supplierOrderFolio,
-  supplierOrderWhatsAppMessage,
   type SupplierOrderHeader,
 } from '@/lib/supplierOrderExport';
 import { deleteSupplierOrder, fetchSupplierOrders, setSupplierOrderStatus } from '@/services/posBackend';
@@ -38,13 +39,15 @@ interface SupplierOrdersHistoryProps {
   canManage: boolean;
   onNew: () => void;
   onDuplicate: (draft: SupplierOrderDraft) => void;
+  /** Abre el pedido en la ventana de edición. */
+  onEdit: (draft: SupplierOrderDraft) => void;
 }
 
 function headerOf(o: SupplierOrderRow): SupplierOrderHeader {
   return { folio: o.folio, supplierName: o.supplier_name, orderDate: o.order_date, notes: o.notes };
 }
 
-export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplicate }: SupplierOrdersHistoryProps) {
+export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplicate, onEdit }: SupplierOrdersHistoryProps) {
   const { ctx, catalog, notify } = useApp();
 
   const [orders, setOrders] = useState<SupplierOrderRow[]>([]);
@@ -114,42 +117,16 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
   const handlePdf = (o: SupplierOrderRow) => exportSupplierOrderPdf(headerOf(o), itemsByOrder.get(o.id) ?? []);
   const handleXlsx = (o: SupplierOrderRow) => exportSupplierOrderXlsx(headerOf(o), itemsByOrder.get(o.id) ?? []);
 
-  // WhatsApp: mismo flujo que Cotizaciones. Si el equipo permite compartir archivos se adjunta el PDF;
-  // si no, se descarga el PDF y se abre el chat del proveedor para adjuntarlo.
+  // WhatsApp: mismo flujo que Cotizaciones (PDF adjunto o descargado + chat del proveedor).
   const handleWhatsApp = async (o: SupplierOrderRow) => {
     const supplier = o.supplier_id ? catalog.suppliers.find((s) => s.id === o.supplier_id) : undefined;
-    const digits = (supplier?.phone ?? '').replace(/\D/g, '');
-    const phone = digits.length === 8 ? `505${digits}` : digits;
-    const folio = supplierOrderFolio(o.folio);
-    const items = itemsByOrder.get(o.id) ?? [];
-    const message = supplierOrderWhatsAppMessage(ctx.branch.name, headerOf(o), items);
-    const file = exportSupplierOrderPdfFile(headerOf(o), items);
-
-    if (typeof navigator.canShare === 'function' && navigator.canShare({ files: [file] })) {
-      try {
-        await navigator.share({ files: [file], title: `Pedido a proveedor #${folio}`, text: message });
-      } catch (err) {
-        if (!(err instanceof DOMException && err.name === 'AbortError')) {
-          notify('No se pudo compartir el PDF. Intente con el botón PDF.', 'danger');
-        }
-      }
-      return;
-    }
-
-    const blobUrl = URL.createObjectURL(file);
-    const link = document.createElement('a');
-    link.href = blobUrl;
-    link.download = file.name;
-    document.body.appendChild(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(blobUrl), 10_000);
-
-    const text = `${message}\n\nLe adjunto el pedido en PDF.`;
-    const encoded = encodeURIComponent(text);
-    const url = phone ? `https://wa.me/${phone}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
-    notify(`Se descargó ${file.name}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
+    const { result, fileName } = await shareSupplierOrderWhatsApp(
+      ctx.branch.name,
+      headerOf(o),
+      itemsByOrder.get(o.id) ?? [],
+      supplier?.phone,
+    );
+    if (result === 'downloaded') notify(`Se descargó ${fileName}. Adjúntelo en el chat de WhatsApp que se abrió.`, 'ok');
   };
 
   const handleToggleStatus = async (o: SupplierOrderRow) => {
@@ -167,23 +144,39 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
     }
   };
 
-  const handleDuplicate = (o: SupplierOrderRow) => {
+  const draftOf = (o: SupplierOrderRow): SupplierOrderDraft => {
     const quantities: Record<string, number> = {};
-    let skipped = 0;
+    const units: Record<string, string> = {};
+    const newItems: { description: string; quantity: number; unit: string | null }[] = [];
     for (const it of itemsByOrder.get(o.id) ?? []) {
       if (it.product_id && catalog.products.some((p) => p.id === it.product_id)) {
         quantities[it.product_id] = (quantities[it.product_id] ?? 0) + it.quantity;
+        if (it.unit_name) units[it.product_id] = it.unit_name;
       } else {
-        skipped += 1;
+        // Producto nuevo (o que ya no existe en el catálogo): se copia con su descripción
+        newItems.push({ description: it.description, quantity: it.quantity, unit: it.unit_name });
       }
     }
-    if (skipped > 0) notify(`${skipped} producto(s) ya no existen en el catálogo y no se copiaron.`, 'warn');
+    return { supplierId: o.supplier_id, notes: o.notes ?? '', quantities, units, newItems };
+  };
+
+  const handleDuplicate = (o: SupplierOrderRow) => {
     setViewing(null);
-    onDuplicate({ supplierId: o.supplier_id, notes: o.notes ?? '', quantities });
+    onDuplicate(draftOf(o));
+  };
+
+  const handleEdit = (o: SupplierOrderRow) => {
+    setViewing(null);
+    onEdit({ ...draftOf(o), editing: { id: o.id, folio: o.folio, orderDate: o.order_date } });
   };
 
   const handleDelete = async (o: SupplierOrderRow) => {
-    if (!window.confirm(`¿Eliminar el pedido a proveedor #${supplierOrderFolio(o.folio)}? Esta acción no se puede deshacer.`)) return;
+    const ok = await askConfirm({
+      title: 'Eliminar pedido a proveedor',
+      message: `¿Eliminar el pedido a proveedor #${supplierOrderFolio(o.folio)}${o.supplier_name ? ` de ${o.supplier_name}` : ''}? Esta acción no se puede deshacer.`,
+      confirmLabel: 'Eliminar',
+    });
+    if (!ok) return;
     try {
       await deleteSupplierOrder(o.id);
       await loadData();
@@ -338,6 +331,7 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
                               onClick: () => void handleToggleStatus(o),
                               hidden: !canManage,
                             },
+                            { label: 'Editar', icon: <Pencil size={15} />, onClick: () => handleEdit(o), hidden: !canManage },
                             { label: 'Duplicar', icon: <Copy size={15} />, onClick: () => handleDuplicate(o), hidden: !canManage },
                             {
                               label: 'Eliminar',
@@ -385,6 +379,9 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
               </button>
               {canManage && (
                 <>
+                  <button type="button" className="btn text-sm font-semibold" onClick={() => handleEdit(viewing)}>
+                    <Pencil size={15} /> Editar
+                  </button>
                   <button type="button" className="btn text-sm font-semibold" onClick={() => handleDuplicate(viewing)}>
                     <Copy size={15} /> Duplicar
                   </button>

@@ -40,6 +40,8 @@ import type { ProductPresentationRow, ProductRow, PurchaseItemRow, PurchaseRow, 
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
+import { DateRangeFilter } from '@/components/ui/DateRangeFilter';
+import { makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
 import { InfoCell, LargeModal } from '@/components/ui/LargeModal';
 import { PurchaseDeleteModal, PurchaseEditModal } from '@/components/PurchaseEditModal';
 import { toErrorMessage } from '@/services/syncEngine';
@@ -91,8 +93,8 @@ export function PurchasesPage() {
   // Filtros de Historial de Compras
   const [purchaseQuery, setPurchaseQuery] = useState('');
   const [filterSupplierId, setFilterSupplierId] = useState('all');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [dateRange, setDateRange] = useState<DateRangeValue>(() => makeDateRange('all'));
+  const { from: dateFrom, to: dateTo } = useMemo(() => resolveDateRange(dateRange), [dateRange]);
   const [methodFilter, setMethodFilter] = useState<'all' | 'average' | 'last'>('all');
   const [viewingPurchase, setViewingPurchase] = useState<PurchaseRow | null>(null);
   const [editingPurchase, setEditingPurchase] = useState<PurchaseRow | null>(null);
@@ -1643,24 +1645,8 @@ export function PurchasesPage() {
                 </SearchableSelect>
               </div>
 
-              <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-bold">Fecha desde</label>
-                <input
-                  type="date"
-                  className="field-input text-sm tabular-nums"
-                  value={dateFrom}
-                  onChange={(e) => setDateFrom(e.target.value)}
-                />
-              </div>
-
-              <div className="md:col-span-2">
-                <label className="mb-1 block text-xs font-bold">Fecha hasta</label>
-                <input
-                  type="date"
-                  className="field-input text-sm tabular-nums"
-                  value={dateTo}
-                  onChange={(e) => setDateTo(e.target.value)}
-                />
+              <div className="md:col-span-4">
+                <DateRangeFilter value={dateRange} onChange={setDateRange} />
               </div>
 
               <div className="md:col-span-1 flex items-end">
@@ -1698,8 +1684,7 @@ export function PurchasesPage() {
                   onClick={() => {
                     setPurchaseQuery('');
                     setFilterSupplierId('all');
-                    setDateFrom('');
-                    setDateTo('');
+                    setDateRange(makeDateRange('all'));
                     setMethodFilter('all');
                   }}
                 >

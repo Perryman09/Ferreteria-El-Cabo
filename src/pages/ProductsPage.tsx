@@ -340,7 +340,7 @@ export function ProductsPage() {
           type="button"
           onClick={() => toggleSort(k)}
           className={`inline-flex cursor-pointer items-center gap-1 border-0 bg-transparent p-0 text-sm font-bold ${right ? 'flex-row-reverse' : ''}`}
-          style={{ color: active ? 'var(--accent)' : 'var(--ink)' }}
+          style={{ color: active ? 'var(--accent-text)' : 'var(--ink)' }}
           title={`Ordenar por ${label}`}
         >
           {label}

@@ -28,7 +28,7 @@ export function PillTabs<T extends string>({
   return (
     <div
       role="tablist"
-      className={`inline-flex flex-wrap items-center gap-1 rounded-xl border p-1 ${className}`}
+      className={`pill-tabs inline-flex flex-wrap items-center gap-1 rounded-xl border p-1 ${className}`}
       style={{
         backgroundColor: 'var(--surface-muted)',
         borderColor: 'var(--border)',
@@ -43,7 +43,7 @@ export function PillTabs<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(opt.value)}
-            className={`relative inline-flex cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent font-medium transition-colors ${
+            className={`pill-tabs-item relative inline-flex cursor-pointer items-center gap-1.5 rounded-lg border-0 bg-transparent font-medium transition-colors ${
               size === 'sm' ? 'px-2.5 py-1 text-[11px]' : 'px-3 py-1.5 text-xs'
             }`}
             style={{
@@ -55,7 +55,7 @@ export function PillTabs<T extends string>({
               <motion.span
                 layoutId={layoutId}
                 transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                className="absolute inset-0 rounded-lg"
+                className="pill-tabs-indicator absolute inset-0 rounded-lg"
                 style={{
                   backgroundColor: 'var(--surface)',
                   boxShadow: 'var(--shadow-sm)',

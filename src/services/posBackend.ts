@@ -4727,6 +4727,58 @@ export async function createSupplierOrder(params: {
   return { order, items: items ?? [] };
 }
 
+/** Edita un pedido a proveedor: datos del encabezado y reemplaza todos sus productos. */
+export async function updateSupplierOrder(
+  orderId: string,
+  params: {
+    supplier_id: string | null;
+    supplier_name: string | null;
+    order_date: string;
+    notes: string;
+    items: SupplierOrderItemInput[];
+  },
+): Promise<{ order: SupplierOrderRow; items: SupplierOrderItemRow[] }> {
+  const validItems = params.items.filter((i) => Number.isFinite(i.quantity) && i.quantity > 0);
+  if (validItems.length === 0) throw new Error('El pedido no tiene productos con cantidad a pedir');
+  const header = {
+    supplier_id: params.supplier_id,
+    supplier_name: params.supplier_name,
+    order_date: params.order_date,
+    notes: params.notes || null,
+  };
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const order = (state.supplierOrders ?? []).find((x) => x.id === orderId);
+    if (!order) throw new Error('Pedido no encontrado');
+    Object.assign(order, header);
+    const items: SupplierOrderItemRow[] = validItems.map((i) => ({ ...i, id: uid(), order_id: orderId }));
+    state.supplierOrderItems = [...(state.supplierOrderItems ?? []).filter((x) => x.order_id !== orderId), ...items];
+    await saveLocalState(state);
+    return { order, items };
+  }
+
+  // Respaldo de los productos actuales por si falla el reemplazo
+  const { data: oldItems, error: oErr } = await supabase.from('supplier_order_items').select('*').eq('order_id', orderId);
+  if (oErr) throw oErr;
+
+  const { data: order, error } = await supabase.from('supplier_orders').update(header).eq('id', orderId).select('*').single();
+  if (error) throw error;
+
+  const { error: dErr } = await supabase.from('supplier_order_items').delete().eq('order_id', orderId);
+  if (dErr) throw dErr;
+
+  const { data: items, error: iErr } = await supabase
+    .from('supplier_order_items')
+    .insert(validItems.map((i) => ({ ...i, order_id: orderId })))
+    .select('*');
+  if (iErr) {
+    if (oldItems && oldItems.length > 0) await supabase.from('supplier_order_items').insert(oldItems);
+    throw iErr;
+  }
+  return { order, items: items ?? [] };
+}
+
 export async function setSupplierOrderStatus(orderId: string, status: SupplierOrderStatus): Promise<void> {
   const receivedAt = status === 'received' ? new Date().toISOString() : null;
   if (useLocalEngine()) {

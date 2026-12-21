@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   AlertTriangle,
   ArrowDownUp,
@@ -56,7 +57,12 @@ export function InventoryPage() {
     return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
   };
 
-  const [tab, setTab] = useState<InventoryTab>('kardex');
+  // /inventory/orders (menú Compras › Pedidos a Proveedor) abre directo la pestaña de pedidos
+  const location = useLocation();
+  const [tab, setTab] = useState<InventoryTab>(() => (location.pathname === '/inventory/orders' ? 'orders' : 'kardex'));
+  useEffect(() => {
+    if (location.pathname === '/inventory/orders') setTab('orders');
+  }, [location.pathname]);
   const [selectedProductId, setSelectedProductId] = useState('');
   const [kardexRows, setKardexRows] = useState<KardexMovementRow[]>([]);
   const [reorderRows, setReorderRows] = useState<ReorderRow[]>([]);
@@ -541,6 +547,7 @@ export function InventoryPage() {
               canManage={canOrder}
               onNew={() => openSupplierOrder()}
               onDuplicate={(draft) => openSupplierOrder(draft)}
+              onEdit={(draft) => openSupplierOrder(draft)}
             />
           )}
 

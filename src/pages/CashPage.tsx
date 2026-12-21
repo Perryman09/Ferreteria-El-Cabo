@@ -19,6 +19,8 @@ import {
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
+import { DateRangeFilter } from '@/components/ui/DateRangeFilter';
+import { isInDateRange, makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { CloseCashModal, ORDERED_METHODS, PAYMENT_METHOD_LABELS, computeCloseMetrics } from '@/components/CloseCashModal';
@@ -40,12 +42,6 @@ import type { CashSessionSummary } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
 
 type CashTab = 'drawer' | 'movement' | 'x_cut' | 'z_close';
-
-/** Fecha local YYYY-MM-DD (para filtros de fecha). */
-function localDateKey(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-}
 
 export function CashPage() {
   const {
@@ -90,17 +86,15 @@ export function CashPage() {
   const [sessionHistory, setSessionHistory] = useState<CashSessionRow[]>([]);
   const [historyNames, setHistoryNames] = useState<Record<string, string>>({});
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [sessionRange, setSessionRange] = useState<DateRangeValue>(() => makeDateRange('all'));
+  const sessionsFiltered = sessionRange.preset !== 'all';
 
   // Historial de entradas y retiros manuales de efectivo
   const [movHistory, setMovHistory] = useState<CashMovementRow[]>([]);
   const [movHistoryNames, setMovHistoryNames] = useState<Record<string, string>>({});
   const [movHistorySessions, setMovHistorySessions] = useState<Record<string, string>>({});
-  const [movHistoryFrom, setMovHistoryFrom] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() - 30);
-    return localDateKey(d);
-  });
-  const [movHistoryTo, setMovHistoryTo] = useState(() => localDateKey(new Date()));
+  const [movRange, setMovRange] = useState<DateRangeValue>(() => makeDateRange('last_30'));
+  const { from: movHistoryFrom, to: movHistoryTo } = useMemo(() => resolveDateRange(movRange), [movRange]);
   const [movHistoryType, setMovHistoryType] = useState<'all' | 'deposit' | 'withdrawal'>('all');
   const [loadingMovHistory, setLoadingMovHistory] = useState(false);
 
@@ -158,7 +152,8 @@ export function CashPage() {
   const loadSessionHistory = useCallback(async () => {
     setLoadingHistory(true);
     try {
-      const res = await fetchCashSessionsHistory(60);
+      // Sin filtro: los últimos 60 turnos. Con filtro de fecha se traen más para no cortar el rango.
+      const res = await fetchCashSessionsHistory(sessionsFiltered ? 1000 : 60);
       setSessionHistory(res.sessions);
       setHistoryNames(res.names);
     } catch (err) {
@@ -166,7 +161,13 @@ export function CashPage() {
     } finally {
       setLoadingHistory(false);
     }
-  }, [notify]);
+  }, [notify, sessionsFiltered]);
+
+  const visibleSessions = useMemo(() => {
+    if (!sessionsFiltered) return sessionHistory;
+    const range = resolveDateRange(sessionRange);
+    return sessionHistory.filter((s) => isInDateRange(s.opened_at, range));
+  }, [sessionHistory, sessionRange, sessionsFiltered]);
 
   useEffect(() => {
     void loadSessionHistory();
@@ -1589,26 +1590,7 @@ export function CashPage() {
             <ArrowUpDown size={16} /> Historial de Entradas y Retiros de Caja
           </h2>
           <div className="flex flex-wrap items-end gap-2">
-            <label className="flex flex-col gap-1 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-              Desde
-              <input
-                type="date"
-                className="field-input w-40 text-base font-semibold"
-                value={movHistoryFrom}
-                max={movHistoryTo || undefined}
-                onChange={(e) => setMovHistoryFrom(e.target.value)}
-              />
-            </label>
-            <label className="flex flex-col gap-1 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-              Hasta
-              <input
-                type="date"
-                className="field-input w-40 text-base font-semibold"
-                value={movHistoryTo}
-                min={movHistoryFrom || undefined}
-                onChange={(e) => setMovHistoryTo(e.target.value)}
-              />
-            </label>
+            <DateRangeFilter value={movRange} onChange={setMovRange} />
             <label className="flex flex-col gap-1 text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
               Tipo
               <select
@@ -1725,13 +1707,20 @@ export function CashPage() {
           <h2 className="form-section-title">
             <History size={16} /> Historial de Cierres / Turnos de Caja
           </h2>
-          <button type="button" className="btn text-sm" onClick={() => void loadSessionHistory()} disabled={loadingHistory}>
-            <RefreshCw size={15} /> Actualizar
-          </button>
+          <div className="flex flex-wrap items-end gap-2">
+            <DateRangeFilter value={sessionRange} onChange={setSessionRange} label="Apertura" />
+            <button type="button" className="btn text-sm font-semibold" onClick={() => void loadSessionHistory()} disabled={loadingHistory}>
+              <RefreshCw size={15} /> Actualizar
+            </button>
+          </div>
         </div>
-        {sessionHistory.length === 0 ? (
+        {visibleSessions.length === 0 ? (
           <p className="p-6 text-center text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
-            {loadingHistory ? 'Cargando historial...' : 'Aún no hay turnos de caja registrados.'}
+            {loadingHistory
+              ? 'Cargando historial...'
+              : sessionsFiltered
+                ? 'No hay turnos de caja en el rango seleccionado.'
+                : 'Aún no hay turnos de caja registrados.'}
           </p>
         ) : (
           <div className="overflow-x-auto">
@@ -1750,7 +1739,7 @@ export function CashPage() {
                 </tr>
               </thead>
               <tbody>
-                {sessionHistory.map((s) => {
+                {visibleSessions.map((s) => {
                   const reg = ctx.registers.find((r) => r.id === s.register_id);
                   const diff = s.difference ?? 0;
                   return (

@@ -8,7 +8,6 @@ import {
   Eye,
   FileCheck2,
   FileDown,
-  Filter,
   History,
   MessageCircle,
   Plus,
@@ -33,6 +32,8 @@ import {
 import { SalesImportModal } from '@/components/SalesImportModal';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
+import { DateRangeFilter } from '@/components/ui/DateRangeFilter';
+import { makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { useApp } from '@/context/AppContext';
 import { breakdownTotal, planChange } from '@/lib/coinChange';
@@ -137,8 +138,8 @@ export function SalesPage() {
 
   // Filtros de Historial de Ventas
   const [searchQuery, setSearchQuery] = useState('');
-  const [dateFrom, setDateFrom] = useState('');
-  const [dateTo, setDateTo] = useState('');
+  const [dateRange, setDateRange] = useState<DateRangeValue>(() => makeDateRange('all'));
+  const { from: dateFrom, to: dateTo } = useMemo(() => resolveDateRange(dateRange), [dateRange]);
   const [statusFilter, setStatusFilter] = useState<SalesStatusFilter>('all');
   const [paymentFilter, setPaymentFilter] = useState<PaymentMethodFilter>('all');
 
@@ -456,8 +457,7 @@ export function SalesPage() {
         setReturnDateFrom('');
         setReturnDateTo('');
       } else {
-        setDateFrom('');
-        setDateTo('');
+        setDateRange(makeDateRange('all'));
       }
       return;
     }
@@ -473,8 +473,7 @@ export function SalesPage() {
       setReturnDateFrom(startStr);
       setReturnDateTo(todayStr);
     } else {
-      setDateFrom(startStr);
-      setDateTo(todayStr);
+      setDateRange(makeDateRange('custom', startStr, todayStr));
     }
   };
 
@@ -974,24 +973,8 @@ export function SalesPage() {
               />
             </div>
 
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-xs font-bold">Fecha desde</label>
-              <input
-                type="date"
-                className="field-input text-sm tabular-nums"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-              />
-            </div>
-
-            <div className="md:col-span-2">
-              <label className="mb-1 block text-xs font-bold">Fecha hasta</label>
-              <input
-                type="date"
-                className="field-input text-sm tabular-nums"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-              />
+            <div className="md:col-span-4">
+              <DateRangeFilter value={dateRange} onChange={setDateRange} />
             </div>
 
             <div className="md:col-span-2">
@@ -1026,20 +1009,7 @@ export function SalesPage() {
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-                <Filter size={13} /> Rango rápido:
-              </span>
-              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('today')}>
-                Hoy
-              </button>
-              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('7d')}>
-                Últimos 7 días
-              </button>
-              <button type="button" className="btn min-h-0 px-2.5 py-1 text-xs" onClick={() => applyQuickDatePreset('month')}>
-                Este mes
-              </button>
-            </div>
+            <span />
 
             {hasActiveSalesFilters && (
               <button
@@ -1047,8 +1017,7 @@ export function SalesPage() {
                 className="btn min-h-0 px-3 py-1 text-xs"
                 onClick={() => {
                   setSearchQuery('');
-                  setDateFrom('');
-                  setDateTo('');
+                  setDateRange(makeDateRange('all'));
                   setStatusFilter('all');
                   setPaymentFilter('all');
                 }}

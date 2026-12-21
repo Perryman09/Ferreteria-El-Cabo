@@ -8,6 +8,7 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  Palette,
   Plus,
   Power,
   Save,
@@ -22,6 +23,7 @@ import {
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { OPEN_SCANNER_TEST_EVENT } from '@/components/ScannerTestModal';
 import { HardwareSettingsModal } from '@/components/HardwareSettingsModal';
+import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs, type PillTabOption } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
@@ -38,7 +40,7 @@ import type { AppRole, ProfileRow } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 
-type SettingsTab = 'users' | 'roles' | 'branch' | 'cash';
+type SettingsTab = 'users' | 'roles' | 'branch' | 'cash' | 'appearance';
 type UserStatusFilter = 'all' | 'active' | 'inactive';
 type UserRoleFilter = 'all' | AppRole;
 
@@ -348,6 +350,8 @@ export function SettingsPage() {
           { value: 'cash' as const, label: 'Multi-Caja y Sencillo', icon: <Vault size={14} />, count: ctx.registers.length },
         ]
       : []),
+    // Apariencia: cada usuario puede elegir el tema de su equipo
+    ...(!isUsersRoute ? [{ value: 'appearance' as const, label: 'Apariencia', icon: <Palette size={14} /> }] : []),
   ];
 
   const selectedRolePermsPreview =
@@ -675,6 +679,8 @@ export function SettingsPage() {
       {/* =====================================================================
           SECCIÓN: SUCURSAL Y TICKET 80 MM
           ===================================================================== */}
+      {tab === 'appearance' && <AppearanceSettings />}
+
       {tab === 'branch' && canManageSettings && (
         <BentoCard largeRadius className="p-6">
           <form onSubmit={handleSaveBranch} className="space-y-4">
