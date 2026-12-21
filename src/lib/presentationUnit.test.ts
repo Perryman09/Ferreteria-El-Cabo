@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { baseFactor, equivalenceLabel, perUnitFromSaved } from './presentationUnit';
+import { baseFactor, equivalenceLabel, perBaseFromPerUnit, perUnitFromSaved } from './presentationUnit';
 
 const units = [
   { id: 'und', abbreviation: 'und' },
@@ -28,4 +28,16 @@ test('etiqueta de equivalencia', () => {
   expect(equivalenceLabel({ factor: 12 }, units, 'und')).toBe('12 und');
   expect(equivalenceLabel({ factor: 200, unit_id: 'm', unit_qty: 100 }, units, 'und')).toBe('100 m (200 und)');
   expect(equivalenceLabel({ factor: 3 }, units, null)).toBe('3 und');
+});
+
+test('presentación fraccionaria: tubo de 6 m vendido por metro', () => {
+  // 1 tubo (base) = 6 m → 1 m descuenta 1/6 de tubo
+  expect(baseFactor(1, 'm', 'und', 1 / 6)).toBe(0.1667);
+  expect(baseFactor(3, 'm', 'und', 1 / 6)).toBe(0.5);
+  // al editar: factor guardado 0.1667 para 1 m → vuelve a mostrar 1 tubo = 6 m
+  const perUnit = perUnitFromSaved(0.1667, 1, 'm', 'und');
+  expect(perUnit).toBe(0.1667);
+  expect(perBaseFromPerUnit(perUnit)).toBe(6);
+  expect(perBaseFromPerUnit(2.2046)).toBe(0.4536);
+  expect(perBaseFromPerUnit(0)).toBe(0);
 });

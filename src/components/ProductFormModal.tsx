@@ -2,8 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { computeMarginFromPrice, suggestPriceFromMargin } from '@/lib/pricing';
 import { defaultUnit as pickDefaultUnit } from '@/lib/defaultUnit';
-import { formatMoney, round2 } from '@/lib/money';
-import { baseFactor, perUnitFromSaved } from '@/lib/presentationUnit';
+import { formatMoney, formatQty, round2 } from '@/lib/money';
+import { baseFactor, perBaseFromPerUnit, perUnitFromSaved } from '@/lib/presentationUnit';
 import { createQuickTaxon, saveProductComplete, type UpsertProductInput } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
 import type { CatalogBundle } from '@/types/domain';
@@ -112,6 +112,8 @@ export function ProductFormModal({
       unitId: string;
       /** Cuántas unidades base vale 1 de la unidad elegida (solo si no es la base). */
       perUnit: number;
+      /** Inverso de perUnit: cuántas unidades elegidas trae 1 unidad base (ej. 1 tubo = 6 m). */
+      perBase: number;
       price: number;
     }>
   >([]);
@@ -192,6 +194,7 @@ export function ProductFormModal({
               qty: unitId && p.unit_qty ? p.unit_qty : p.factor,
               unitId,
               perUnit: unitId ? perUnitFromSaved(p.factor, p.unit_qty, unitId, editProduct.base_unit_id) : 1,
+              perBase: unitId ? perBaseFromPerUnit(perUnitFromSaved(p.factor, p.unit_qty, unitId, editProduct.base_unit_id)) : 1,
               price: p.price,
             };
           }),
@@ -491,7 +494,10 @@ export function ProductFormModal({
         relations,
       };
       const badConv = presentations.find((p) => p.unitId && p.unitId !== baseUnitId && baseUnitId && !(p.perUnit > 0));
-      if (badConv) throw new Error(`Indique cuánto equivale 1 unidad de la presentación «${badConv.name || 'sin nombre'}» en la unidad base.`);
+      if (badConv)
+        throw new Error(
+          `Indique la conversión de la presentación «${badConv.name || 'sin nombre'}» (ej. 1 tubo = 6 m) para saber cuánto descuenta del inventario.`,
+        );
       const saved = await saveProductComplete(payload);
       await onCatalogRefresh();
       onSaved(saved);
@@ -1035,7 +1041,7 @@ export function ProductFormModal({
                 type="button"
                 className="btn"
                 onClick={() =>
-                  setPresentations([...presentations, { name: '', barcode: '', qty: 1, unitId: '', perUnit: 1, price: price || 0 }])
+                  setPresentations([...presentations, { name: '', barcode: '', qty: 1, unitId: '', perUnit: 1, perBase: 1, price: price || 0 }])
                 }
               >
                 <Plus size={15} /> Nueva presentación
@@ -1096,7 +1102,10 @@ export function ProductFormModal({
                               onChange={(e) => {
                                 const copy = [...presentations];
                                 const v = e.target.value === baseUnitId ? '' : e.target.value;
-                                copy[idx] = { ...pr, unitId: v, perUnit: v ? pr.perUnit : 1 };
+                                // Al pasar a otra unidad la conversión queda vacía para obligar a indicarla
+                                // (antes quedaba en 1 y un «1 m» descontaba un tubo completo).
+                                const keep = v && pr.unitId;
+                                copy[idx] = { ...pr, unitId: v, perUnit: v ? (keep ? pr.perUnit : 0) : 1, perBase: v ? (keep ? pr.perBase : 0) : 1 };
                                 setPresentations(copy);
                               }}
                             >
@@ -1109,26 +1118,57 @@ export function ProductFormModal({
                               ))}
                             </select>
                           </div>
-                          {pr.unitId && baseUnitId && pr.unitId !== baseUnitId && (
-                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                              1 {catalog.units.find((u) => u.id === pr.unitId)?.abbreviation} =
-                              <input
-                                type="number"
-                                min={0.0001}
-                                step="0.0001"
-                                className="field-input w-20 py-1 text-right text-xs"
-                                aria-label="Conversión a la unidad base"
-                                value={pr.perUnit}
-                                onChange={(e) => {
-                                  const copy = [...presentations];
-                                  copy[idx] = { ...pr, perUnit: Number(e.target.value) };
-                                  setPresentations(copy);
-                                }}
-                              />
-                              {selectedUnit?.abbreviation ?? 'und'} · descuenta{' '}
-                              {round2(baseFactor(pr.qty, pr.unitId, baseUnitId, pr.perUnit))} {selectedUnit?.abbreviation ?? 'und'}
-                            </div>
-                          )}
+                          {pr.unitId && baseUnitId && pr.unitId !== baseUnitId && (() => {
+                            const unitAbbr = catalog.units.find((u) => u.id === pr.unitId)?.abbreviation ?? '';
+                            const baseAbbr = selectedUnit?.abbreviation ?? 'und';
+                            const missing = !(pr.perUnit > 0);
+                            return (
+                              <div className="mt-1.5 space-y-1 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  1 {baseAbbr} (base) trae
+                                  <input
+                                    type="number"
+                                    min={0.0001}
+                                    step="any"
+                                    className="field-input w-20 py-1 text-right text-xs"
+                                    aria-label="Cuántas unidades de la presentación trae 1 unidad base"
+                                    placeholder="ej. 6"
+                                    value={pr.perBase || ''}
+                                    onChange={(e) => {
+                                      const n = Number(e.target.value);
+                                      const copy = [...presentations];
+                                      copy[idx] = { ...pr, perBase: n, perUnit: n > 0 ? 1 / n : 0 };
+                                      setPresentations(copy);
+                                    }}
+                                  />
+                                  {unitAbbr}
+                                </div>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  o bien 1 {unitAbbr} =
+                                  <input
+                                    type="number"
+                                    min={0.0001}
+                                    step="any"
+                                    className="field-input w-20 py-1 text-right text-xs"
+                                    aria-label="Conversión a la unidad base"
+                                    value={pr.perUnit ? Math.round(pr.perUnit * 10000) / 10000 : ''}
+                                    onChange={(e) => {
+                                      const n = Number(e.target.value);
+                                      const copy = [...presentations];
+                                      copy[idx] = { ...pr, perUnit: n, perBase: perBaseFromPerUnit(n) };
+                                      setPresentations(copy);
+                                    }}
+                                  />
+                                  {baseAbbr}
+                                </div>
+                                <div style={missing ? { color: 'var(--danger, #b91c1c)' } : undefined}>
+                                  {missing
+                                    ? `Indique la conversión (ej. 1 tubo = 6 m)`
+                                    : `Descuenta ${formatQty(baseFactor(pr.qty, pr.unitId, baseUnitId, pr.perUnit))} ${baseAbbr} por cada venta`}
+                                </div>
+                              </div>
+                            );
+                          })()}
                         </td>
                         <td>
                           <input
