@@ -294,12 +294,26 @@ export function QuotesPage() {
       notify('Habilite las ventanas emergentes para imprimir la cotización o utilice el botón PDF.', 'warn');
       return;
     }
+    // Unidad del producto junto a la cantidad, igual que en el ticket de venta
+    const quoteUnitOf = (it: QuoteItemRow): string | null => {
+      if (it.presentation_id) {
+        const pres = catalog.presentations.find((p) => p.id === it.presentation_id);
+        if (pres && pres.factor !== 1) return pres.name;
+      }
+      const prod = catalog.products.find((p) => p.id === it.product_id);
+      const unit = prod?.base_unit_id ? catalog.units.find((u) => u.id === prod.base_unit_id) : undefined;
+      return unit?.abbreviation?.trim() || null;
+    };
+    const qtyUnitHtml = (it: QuoteItemRow): string => {
+      const unit = quoteUnitOf(it);
+      return unit ? `<span class="qty-unit"> ${escapeHtml(unit)}</span>` : '';
+    };
     const rowsHtml = items
       .map(
         (it) => `
         <tr>
           <td>${escapeHtml(it.description)}</td>
-          <td style="text-align:right">${escapeHtml(formatQty(it.quantity))}</td>
+          <td style="text-align:right;white-space:nowrap">${escapeHtml(formatQty(it.quantity))}${qtyUnitHtml(it)}</td>
           <td style="text-align:right">${escapeHtml(formatMoney(it.unit_price))}</td>
           <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.subtotal))}</td>
         </tr>`,
@@ -325,6 +339,7 @@ export function QuotesPage() {
     th { color: #000; padding: 3px 2px; text-align: left; font-size: 12.5px; font-weight: 800; border-bottom: 1.5px solid #000; }
     td { padding: 4px 2px; border-bottom: 1px dotted #000; font-size: 13px; font-weight: 600; vertical-align: top; word-break: break-word; }
     td:first-child { font-size: 13.5px; font-weight: 700; }
+    .qty-unit { font-size: 11.5px; font-weight: 600; }
     .totals { margin-top: 10px; margin-left: auto; width: 100%; }
     .totals div { display: flex; justify-content: space-between; padding: 3px 0; font-size: 13px; font-weight: 700; }
     .totals .grand { font-size: 18px; font-weight: 800; border-top: 2px solid #000; padding-top: 4px; margin-top: 4px; }
