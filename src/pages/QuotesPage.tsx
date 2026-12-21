@@ -315,8 +315,10 @@ export function QuotesPage() {
   <style>
     /* Misma letra y tamaño que el ticket de venta (80 mm, Arial, negro puro, peso 600) */
     @page { size: 80mm auto; margin: 0mm; }
-    html, body { background: #fff; }
-    body { font-family: Arial, "Segoe UI", Roboto, sans-serif; color: #000; -webkit-text-fill-color: #000; width: 74mm; margin: 0; padding: 2mm 1mm 3mm 1mm; font-size: 13px; line-height: 1.42; font-weight: 600; }
+    html, body { background: #fff; width: 80mm; margin: 0; }
+    *, *::before, *::after { box-sizing: border-box; }
+    /* Ocupa todo el ancho de la hoja de 80 mm */
+    body { font-family: Arial, "Segoe UI", Roboto, sans-serif; color: #000; -webkit-text-fill-color: #000; padding: 2mm 0.5mm 3mm 0.5mm; font-size: 13px; line-height: 1.42; font-weight: 600; }
     .header { display: flex; justify-content: space-between; gap: 6px; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
     h1 { margin: 0; font-size: 17px; font-weight: 900; }
     .meta { margin-bottom: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 0; font-size: 12.5px; }
