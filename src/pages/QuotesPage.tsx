@@ -313,17 +313,21 @@ export function QuotesPage() {
   <meta charset="utf-8" />
   <title>Cotización #${folioStr} - ${escapeHtml(ctx.branch.name)}</title>
   <style>
-    body { font-family: Inter, Arial, sans-serif; color: #0f172a; margin: 28px; font-size: 13px; }
-    .header { display: flex; justify-content: space-between; border-bottom: 2px solid #0f172a; padding-bottom: 14px; margin-bottom: 18px; }
-    h1 { margin: 0; font-size: 20px; }
-    .meta { margin-bottom: 16px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: #f8fafc; padding: 12px; border-radius: 8px; border: 1px solid #cbd5e1; }
-    table { width: 100%; border-collapse: collapse; margin-top: 10px; }
-    th { background: #0f172a; color: #fff; padding: 8px 10px; text-align: left; font-size: 12px; }
-    td { padding: 8px 10px; border-bottom: 1px solid #e2e8f0; }
-    .totals { margin-top: 16px; margin-left: auto; width: 280px; }
-    .totals div { display: flex; justify-content: space-between; padding: 4px 0; }
-    .totals .grand { font-size: 16px; font-weight: 700; border-top: 2px solid #0f172a; padding-top: 8px; margin-top: 4px; }
-    .note { margin-top: 22px; font-size: 11.5px; color: #475569; border-top: 1px dashed #cbd5e1; padding-top: 10px; }
+    /* Misma letra y tamaño que el ticket de venta (80 mm, Arial, negro puro, peso 600) */
+    @page { size: 80mm auto; margin: 0mm; }
+    html, body { background: #fff; }
+    body { font-family: Arial, "Segoe UI", Roboto, sans-serif; color: #000; -webkit-text-fill-color: #000; width: 74mm; margin: 0; padding: 2mm 1mm 3mm 1mm; font-size: 13px; line-height: 1.42; font-weight: 600; }
+    .header { display: flex; justify-content: space-between; gap: 6px; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
+    h1 { margin: 0; font-size: 17px; font-weight: 900; }
+    .meta { margin-bottom: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 0; font-size: 12.5px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 6px; }
+    th { color: #000; padding: 3px 2px; text-align: left; font-size: 12.5px; font-weight: 800; border-bottom: 1.5px solid #000; }
+    td { padding: 4px 2px; border-bottom: 1px dotted #000; font-size: 13px; font-weight: 600; vertical-align: top; word-break: break-word; }
+    td:first-child { font-size: 13.5px; font-weight: 700; }
+    .totals { margin-top: 10px; margin-left: auto; width: 100%; }
+    .totals div { display: flex; justify-content: space-between; padding: 3px 0; font-size: 13px; font-weight: 700; }
+    .totals .grand { font-size: 18px; font-weight: 800; border-top: 2px solid #000; padding-top: 4px; margin-top: 4px; }
+    .note { margin-top: 12px; font-size: 11.5px; font-weight: 700; color: #000; border-top: 1px dashed #000; padding-top: 6px; }
   </style>
 </head>
 <body>
@@ -335,7 +339,7 @@ export function QuotesPage() {
       ${ctx.branch.address ? `<div>${escapeHtml(ctx.branch.address)}</div>` : ''}
     </div>
     <div style="text-align:right">
-      <div style="font-size:18px;font-weight:700">COTIZACIÓN #${folioStr}</div>
+      <div style="font-size:17px;font-weight:900">COTIZACIÓN #${folioStr}</div>
       <div>Emitida: ${escapeHtml(new Date(q.created_at).toLocaleDateString('es-NI'))}</div>
       <div>Vigente hasta: <strong>${escapeHtml(q.valid_until)}</strong></div>
     </div>
