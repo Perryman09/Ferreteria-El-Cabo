@@ -1173,6 +1173,19 @@ input[type="number"],
 [data-palette="moderno"] .data-table th {
   color: #ffffff;
 }
+/* Dentro del encabezado negro, los textos e íconos que usan las variables del tema
+   (botones para ordenar, casillas, etiquetas) pasan a claro para que se lean */
+[data-palette="moderno"] .data-table thead {
+  --ink: #ffffff;
+  --ink-muted: #d6d6cf;
+  --ink-subtle: #b5b5ad;
+  --accent-text: #f0c000;
+  --surface: #111111;
+  --surface-muted: #1c1c1c;
+  --border: #2e2e2e;
+  --border-strong: #3d3d3d;
+  color: #ffffff;
+}
 [data-palette="moderno"] .data-table tbody tr:hover {
   background-color: #fff8d6;
 }
