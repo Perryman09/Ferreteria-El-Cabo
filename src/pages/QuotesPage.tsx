@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Ban,
@@ -8,6 +8,7 @@ import {
   FileSpreadsheet,
   FileText,
   MessageCircle,
+  Pencil,
   Plus,
   Printer,
   Search,
@@ -25,7 +26,7 @@ import { exportToPdf, exportToPdfFile, exportToXlsx, type ExportColumn, type Pdf
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { priceCartLine } from '@/lib/pricing';
-import { cancelQuote, createQuote, fetchQuotes } from '@/services/posBackend';
+import { cancelQuote, createQuote, fetchQuoteById, fetchQuotes, quoteValidUntil, updateQuote } from '@/services/posBackend';
 import type { QuoteItemRow, QuoteRow } from '@/types/database';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
@@ -34,7 +35,8 @@ type QuoteFilterTab = 'all' | 'open' | 'converted' | 'inactive';
 
 interface DraftQuoteLine {
   id: string;
-  productId: string;
+  /** null si el producto ya no existe en el catálogo (cotizaciones anteriores). */
+  productId: string | null;
   presentationId: string | null;
   description: string;
   quantity: number;
@@ -55,7 +57,7 @@ function escapeHtml(value: string): string {
 }
 
 export function QuotesPage() {
-  const { ctx, catalog, customers, searchIndex, hasPermission, loadQuoteIntoCart, notify } = useApp();
+  const { ctx, catalog, customers, searchIndex, hasPermission, loadQuoteIntoCart, cartQuoteId, notify } = useApp();
   const qtyAllowsDecimal = (id: string | null | undefined) => {
     const it = id ? searchIndex.getById(id) : null;
     return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
@@ -71,6 +73,9 @@ export function QuotesPage() {
   const [dateTo, setDateTo] = useState('');
 
   const [creating, setCreating] = useState(false);
+  /** Cotización que se está editando en el formulario; null = cotización nueva. */
+  const [editingQuote, setEditingQuote] = useState<QuoteRow | null>(null);
+  const formRef = useRef<HTMLFormElement | null>(null);
   const [customerId, setCustomerId] = useState('');
   const [customerName, setCustomerName] = useState('');
   const [validDays, setValidDays] = useState(15);
@@ -97,6 +102,11 @@ export function QuotesPage() {
   useEffect(() => {
     void loadData();
   }, [loadData]);
+
+  // Al abrir una cotización para editar, lleva la vista al formulario
+  useEffect(() => {
+    if (editingQuote) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [editingQuote]);
 
   const today = new Date().toISOString().slice(0, 10);
 
@@ -190,7 +200,14 @@ export function QuotesPage() {
 
   const canManageQuotes = hasPermission('quotes.manage');
 
+  const closeEditor = () => {
+    setCreating(false);
+    setEditingQuote(null);
+    setLines([]);
+  };
+
   const openNewQuoteEditor = () => {
+    setEditingQuote(null);
     setCustomerId('');
     setCustomerName('');
     setValidDays(15);
@@ -198,6 +215,50 @@ export function QuotesPage() {
     setSearchQ('');
     setLines([]);
     setCreating(true);
+  };
+
+  const openEditQuote = async (q: QuoteRow) => {
+    if (busy) return;
+    if (creating && lines.length > 0) {
+      notify('Guarde o cierre primero la cotización que tiene abierta en el formulario.', 'warn');
+      formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      return;
+    }
+    setBusy(true);
+    try {
+      const { quote, items } = await fetchQuoteById(q.id);
+      if (quote.status !== 'open') {
+        notify('Esta cotización ya fue facturada o cancelada y no se puede editar.', 'warn');
+        await loadData();
+        return;
+      }
+      setCustomerId(quote.customer_id ?? '');
+      setCustomerName(quote.customer_name ?? '');
+      setValidDays(quote.valid_days);
+      setNotes(quote.notes ?? '');
+      setSearchQ('');
+      setLines(
+        items.map((it) => ({
+          id: it.id,
+          productId: it.product_id,
+          presentationId: it.presentation_id,
+          description: it.description,
+          quantity: Number(it.quantity),
+          factor: Number(it.factor),
+          unitPrice: Number(it.unit_price),
+          discount: Number(it.discount),
+          taxRate: Number(it.tax_rate),
+          isTaxable: Number(it.tax_rate) > 0,
+        })),
+      );
+      setViewingQuote(null);
+      setEditingQuote(quote);
+      setCreating(true);
+    } catch (err) {
+      notify(err instanceof Error ? err.message : String(err), 'danger');
+    } finally {
+      setBusy(false);
+    }
   };
 
   const addDraftProduct = (productId: string) => {
@@ -264,22 +325,30 @@ export function QuotesPage() {
         };
       });
 
-      const { quote } = await createQuote({
-        branch_id: ctx.branch.id,
+      const data = {
         customer_id: customerId || null,
         customer_name: cust?.name ?? (customerName.trim() || 'Consumidor final'),
         valid_days: validDays,
         notes: notes.trim(),
         items: mapped,
-      });
+      };
+      const quote = editingQuote
+        ? await updateQuote(editingQuote.id, data)
+        : (await createQuote({ branch_id: ctx.branch.id, ...data })).quote;
 
-      setCreating(false);
-      setLines([]);
+      closeEditor();
       setCustomerId('');
       setCustomerName('');
       setNotes('');
       await loadData();
-      notify(`Cotización #${String(quote.folio).padStart(5, '0')} registrada correctamente.`, 'ok');
+      const folio = String(quote.folio).padStart(5, '0');
+      if (!editingQuote) {
+        notify(`Cotización #${folio} registrada correctamente.`, 'ok');
+      } else if (cartQuoteId === quote.id) {
+        notify(`Cotización #${folio} actualizada. El Punto de Venta aún tiene la versión anterior: use «Convertir a venta» de nuevo.`, 'warn');
+      } else {
+        notify(`Cotización #${folio} actualizada correctamente.`, 'ok');
+      }
     } catch (err) {
       notify(err instanceof Error ? err.message : String(err), 'danger');
     } finally {
@@ -542,7 +611,7 @@ export function QuotesPage() {
             <button
               type="button"
               className="btn btn-charge px-4 py-2.5 text-sm font-bold"
-              onClick={() => (creating ? setCreating(false) : openNewQuoteEditor())}
+              onClick={() => (creating ? closeEditor() : openNewQuoteEditor())}
             >
               {creating ? <X size={17} strokeWidth={2.4} /> : <Plus size={17} strokeWidth={2.5} />}
               <span>{creating ? 'Cerrar Formulario' : 'Agregar Cotización'}</span>
@@ -606,18 +675,22 @@ export function QuotesPage() {
         </BentoCard>
       </div>
 
-      {/* Formulario de creación de cotización */}
+      {/* Formulario de creación / edición de cotización */}
       {creating && (
         <BentoCard largeRadius className="border-2 p-5" style={{ borderColor: 'var(--border-strong)' }}>
-          <form onSubmit={handleSaveQuote} className="space-y-4">
+          <form ref={formRef} onSubmit={handleSaveQuote} className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-3" style={{ borderColor: 'var(--divider)' }}>
               <div>
-                <h2 className="text-lg font-bold">Nueva Cotización / Proforma</h2>
+                <h2 className="text-lg font-bold">
+                  {editingQuote
+                    ? `Editar Cotización #${String(editingQuote.folio).padStart(5, '0')}`
+                    : 'Nueva Cotización / Proforma'}
+                </h2>
                 <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
                   Seleccione el cliente, agregue productos del catálogo y ajuste precios o presentaciones según corresponda
                 </p>
               </div>
-              <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs" onClick={() => setCreating(false)}>
+              <button type="button" className="btn min-h-0 px-3 py-1.5 text-xs" onClick={closeEditor}>
                 <X size={14} /> Cerrar
               </button>
             </div>
@@ -636,7 +709,7 @@ export function QuotesPage() {
                 >
                   <option value="">Cliente ocasional / mostrador...</option>
                   {customers
-                    .filter((c) => c.active)
+                    .filter((c) => c.active || c.id === customerId)
                     .map((c) => (
                       <option key={c.id} value={c.id}>
                         {c.name} {c.tax_id ? `(${c.tax_id})` : ''}
@@ -663,6 +736,14 @@ export function QuotesPage() {
                   value={validDays}
                   onChange={(e) => setValidDays(Math.max(1, Number(e.target.value)))}
                 />
+                {editingQuote && (
+                  <p className="mt-1 text-xs font-semibold tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                    Desde su emisión · vence{' '}
+                    {validDays === editingQuote.valid_days
+                      ? editingQuote.valid_until
+                      : quoteValidUntil(editingQuote.created_at, validDays)}
+                  </p>
+                )}
               </div>
               <div>
                 <label className="mb-1 block text-xs font-bold">Notas / Proyecto / Obra</label>
@@ -729,7 +810,7 @@ export function QuotesPage() {
                   <tbody>
                     {lines.map((l, idx) => {
                       const prod = catalog.products.find((p) => p.id === l.productId);
-                      const prodPres = catalog.presentations.filter((pr) => pr.product_id === l.productId && pr.active);
+                      const prodPres = catalog.presentations.filter((pr) => pr.product_id === l.productId && (pr.active || pr.id === l.presentationId));
                       const calc = priceCartLine({
                         quantity: l.quantity,
                         factor: l.factor,
@@ -918,11 +999,11 @@ export function QuotesPage() {
               </div>
 
               <div className="flex gap-2">
-                <button type="button" className="btn text-sm" onClick={() => setCreating(false)}>
+                <button type="button" className="btn text-sm" onClick={closeEditor}>
                   Cancelar
                 </button>
                 <button type="submit" disabled={busy || lines.length === 0} className="btn btn-charge text-sm">
-                  {busy ? 'Guardando...' : 'Guardar Cotización'}
+                  {busy ? 'Guardando...' : editingQuote ? 'Guardar Cambios' : 'Guardar Cotización'}
                 </button>
               </div>
             </div>
@@ -1115,6 +1196,12 @@ export function QuotesPage() {
                         <ActionsMenu
                           items={[
                             { label: 'Ver', icon: <Eye size={15} />, onClick: () => setViewingQuote(q) },
+                            {
+                              label: 'Editar',
+                              icon: <Pencil size={15} />,
+                              onClick: () => void openEditQuote(q),
+                              hidden: q.status !== 'open' || !canManageQuotes,
+                            },
                             { label: 'Imprimir', icon: <Printer size={15} />, onClick: () => handlePrintQuote(q) },
                             { label: 'PDF', icon: <Download size={15} />, onClick: () => handleExportPdf(q) },
                             { label: 'WhatsApp', icon: <MessageCircle size={15} />, onClick: () => void handleShareWhatsApp(q) },

@@ -4654,6 +4654,123 @@ export async function fetchQuotes(): Promise<{ quotes: QuoteRow[]; items: QuoteI
   return { quotes: quotes.data ?? [], items: items.data ?? [] };
 }
 
+/** Lee una cotización con todas sus líneas directamente del servidor (para editarla con datos al día). */
+export async function fetchQuoteById(quoteId: string): Promise<{ quote: QuoteRow; items: QuoteItemRow[] }> {
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const quote = state.quotes.find((q) => q.id === quoteId);
+    if (!quote) throw new Error('Cotización no encontrada');
+    return structuredClone({ quote, items: state.quoteItems.filter((i) => i.quote_id === quoteId) });
+  }
+  const [quote, items] = await Promise.all([
+    supabase.from('quotes').select('*').eq('id', quoteId).maybeSingle(),
+    supabase.from('quote_items').select('*').eq('quote_id', quoteId),
+  ]);
+  if (quote.error) throw quote.error;
+  if (items.error) throw items.error;
+  if (!quote.data) throw new Error('Cotización no encontrada');
+  return { quote: quote.data, items: items.data ?? [] };
+}
+
+/** Vencimiento de una cotización: los días de vigencia se cuentan desde su fecha de emisión. */
+export function quoteValidUntil(createdAt: string, validDays: number): string {
+  const d = new Date(createdAt);
+  d.setDate(d.getDate() + validDays);
+  return d.toISOString().slice(0, 10);
+}
+
+/**
+ * Guarda los cambios sobre la misma cotización: conserva folio, fecha de emisión y autor.
+ * Solo se pueden editar cotizaciones abiertas (ni facturadas ni canceladas).
+ */
+export async function updateQuote(
+  quoteId: string,
+  params: Omit<Parameters<typeof createQuote>[0], 'branch_id'>,
+): Promise<QuoteRow> {
+  if (params.items.length === 0) throw new Error('La cotización no tiene artículos');
+  const notEditable = 'Solo se pueden editar cotizaciones abiertas; esta ya fue facturada o cancelada';
+  const subtotal = round2(params.items.reduce((a, i) => a + round2(i.quantity * i.unit_price), 0));
+  const discountTotal = round2(params.items.reduce((a, i) => a + i.discount, 0));
+  const taxTotal = round2(params.items.reduce((a, i) => a + i.tax_amount, 0));
+  const changesFor = (prev: QuoteRow) => ({
+    customer_id: params.customer_id,
+    customer_name: params.customer_name,
+    valid_days: params.valid_days,
+    valid_until:
+      params.valid_days === prev.valid_days ? prev.valid_until : quoteValidUntil(prev.created_at, params.valid_days),
+    subtotal,
+    discount_total: discountTotal,
+    tax_total: taxTotal,
+    total: round2(subtotal - discountTotal + taxTotal),
+    notes: params.notes || null,
+  });
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    assertLocalPerm(state, 'quotes.manage');
+    const q = state.quotes.find((x) => x.id === quoteId);
+    if (!q) throw new Error('Cotización no encontrada');
+    if (q.status !== 'open') throw new Error(notEditable);
+    Object.assign(q, changesFor(q));
+    state.quoteItems = state.quoteItems.filter((i) => i.quote_id !== quoteId);
+    state.quoteItems.push(...params.items.map((i) => ({ ...i, id: uid(), quote_id: quoteId })));
+    await saveLocalState(state);
+    return structuredClone(q);
+  }
+
+  const { quote: prev } = await fetchQuoteById(quoteId);
+  if (prev.status !== 'open') throw new Error(notEditable);
+
+  // Las líneas nuevas se insertan antes de borrar las anteriores: si algo falla a medio camino
+  // se deshace lo insertado y la cotización nunca queda sin artículos.
+  const newIds = params.items.map(() => uid());
+  const undoInsert = () => supabase.from('quote_items').delete().in('id', newIds);
+  const { error: insErr } = await supabase
+    .from('quote_items')
+    .insert(params.items.map((i, idx) => ({ ...i, id: newIds[idx], quote_id: quoteId })));
+  if (insErr) {
+    await undoInsert();
+    throw insErr;
+  }
+
+  const { data: updated, error: updErr } = await supabase
+    .from('quotes')
+    .update(changesFor(prev))
+    .eq('id', quoteId)
+    .eq('status', 'open')
+    .select('*')
+    .maybeSingle();
+  if (updErr || !updated) {
+    await undoInsert();
+    throw updErr ?? new Error(notEditable);
+  }
+
+  const { error: delErr } = await supabase
+    .from('quote_items')
+    .delete()
+    .eq('quote_id', quoteId)
+    .not('id', 'in', `(${newIds.join(',')})`);
+  if (delErr) {
+    await undoInsert();
+    await supabase
+      .from('quotes')
+      .update({
+        customer_id: prev.customer_id,
+        customer_name: prev.customer_name,
+        valid_days: prev.valid_days,
+        valid_until: prev.valid_until,
+        subtotal: prev.subtotal,
+        discount_total: prev.discount_total,
+        tax_total: prev.tax_total,
+        total: prev.total,
+        notes: prev.notes,
+      })
+      .eq('id', quoteId);
+    throw delErr;
+  }
+  return updated;
+}
+
 export async function cancelQuote(quoteId: string): Promise<void> {
   if (useLocalEngine()) {
     const state = await getLocalState();
