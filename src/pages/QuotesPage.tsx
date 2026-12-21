@@ -19,6 +19,7 @@ import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
+import { logoTicket as ticketLogo } from '@/assets/logos';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { exportToPdf, exportToPdfFile, exportToXlsx, type ExportColumn, type PdfExportParams } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
@@ -332,7 +333,10 @@ export function QuotesPage() {
     *, *::before, *::after { box-sizing: border-box; }
     /* Ocupa todo el ancho de la hoja de 80 mm */
     body { font-family: Arial, "Segoe UI", Roboto, sans-serif; color: #000; -webkit-text-fill-color: #000; padding: 2mm 0.5mm 3mm 0.5mm; font-size: 13px; line-height: 1.42; font-weight: 600; }
-    .header { display: flex; justify-content: space-between; gap: 6px; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; }
+    /* Encabezado centrado como en el ticket de venta: logo, nombre, datos y título */
+    .header { text-align: center; border-bottom: 2px solid #000; padding-bottom: 8px; margin-bottom: 10px; font-size: 12px; }
+    .logo { display: block; width: 46mm; height: auto; margin: 0 auto 2mm auto; }
+    .doc-title { font-size: 17px; font-weight: 900; white-space: nowrap; margin-top: 6px; }
     h1 { margin: 0; font-size: 17px; font-weight: 900; }
     .meta { margin-bottom: 10px; display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 6px 0; font-size: 12.5px; }
     table { width: 100%; border-collapse: collapse; margin-top: 6px; }
@@ -348,16 +352,13 @@ export function QuotesPage() {
 </head>
 <body>
   <div class="header">
-    <div>
-      <h1>${escapeHtml(ctx.branch.name)}</h1>
-      ${ctx.branch.tax_id ? `<div>RUC: ${escapeHtml(ctx.branch.tax_id)}</div>` : ''}
-      ${ctx.branch.phone ? `<div>Tel: ${escapeHtml(ctx.branch.phone)}</div>` : ''}
-      ${ctx.branch.address ? `<div>${escapeHtml(ctx.branch.address)}</div>` : ''}
-    </div>
-    <div style="text-align:right">
-      <div style="font-size:17px;font-weight:900">COTIZACIÓN #${folioStr}</div>
-      <div>Emitida: ${escapeHtml(new Date(q.created_at).toLocaleDateString('es-NI'))}</div>
-    </div>
+    <img src="${ticketLogo}" alt="" class="logo" />
+    <h1>${escapeHtml(ctx.branch.name)}</h1>
+    ${ctx.branch.tax_id ? `<div>RUC: ${escapeHtml(ctx.branch.tax_id)}</div>` : ''}
+    ${ctx.branch.phone ? `<div>Tel: ${escapeHtml(ctx.branch.phone)}</div>` : ''}
+    ${ctx.branch.address ? `<div>${escapeHtml(ctx.branch.address)}</div>` : ''}
+    <div class="doc-title">COTIZACIÓN #${folioStr}</div>
+    <div>Emitida: ${escapeHtml(new Date(q.created_at).toLocaleDateString('es-NI'))}</div>
   </div>
   <div class="meta">
     <div><strong>Cliente:</strong> ${escapeHtml(q.customer_name ?? 'Consumidor final')}</div>
