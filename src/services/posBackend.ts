@@ -3244,10 +3244,38 @@ export async function saveProductComplete(input: UpsertProductInput): Promise<Pr
     saved = data;
   }
 
-  await supabase.from('product_presentations').delete().eq('product_id', saved.id);
+  // Presentaciones: se actualizan por id en vez de borrar y volver a crear todas.
+  // Antes el borrado fallaba en silencio si alguna ya se había vendido (sale_items la referencia),
+  // así que las eliminadas nunca se quitaban y las demás se duplicaban.
   const validPres = input.presentations.filter((p) => p.name.trim() && p.factor > 0);
-  if (validPres.length > 0) {
-    const rows = validPres.map((pr, idx) => ({
+  const { data: existingPres, error: existingPresErr } = await supabase
+    .from('product_presentations')
+    .select('id')
+    .eq('product_id', saved.id)
+    .eq('active', true);
+  if (existingPresErr) throw existingPresErr;
+  const existingIds = new Set((existingPres ?? []).map((r) => r.id as string));
+  const keptIds = new Set(validPres.map((p) => p.id).filter((id): id is string => !!id && existingIds.has(id)));
+
+  // 1) Quitar las que el usuario eliminó. Si ya tienen ventas no se pueden borrar: se desactivan
+  //    (y se libera su código de barras) para conservar el historial de ventas.
+  for (const id of existingIds) {
+    if (keptIds.has(id)) continue;
+    const { error } = await supabase.from('product_presentations').delete().eq('id', id);
+    if (error) {
+      if (error.code !== '23503') throw error;
+      const { error: offErr } = await supabase
+        .from('product_presentations')
+        .update({ active: false, barcode: null })
+        .eq('id', id);
+      if (offErr) throw offErr;
+    }
+  }
+
+  // 2) Actualizar las existentes y crear las nuevas.
+  const presRows = validPres.map((pr, idx) => ({
+    id: pr.id && keptIds.has(pr.id) ? pr.id : undefined,
+    row: {
       product_id: saved.id,
       name: pr.name.trim(),
       barcode: pr.barcode?.trim() || null,
@@ -3256,14 +3284,25 @@ export async function saveProductComplete(input: UpsertProductInput): Promise<Pr
       sort: idx + 1,
       unit_id: pr.unit_id ?? null,
       unit_qty: pr.unit_qty ?? null,
-    }));
-    let { error } = await supabase.from('product_presentations').insert(rows);
+    },
+  }));
+  const withoutUnit = <T extends { unit_id: unknown; unit_qty: unknown }>({ unit_id: _u, unit_qty: _q, ...rest }: T) => rest;
+  for (const { id, row } of presRows) {
+    if (!id) continue;
+    let { error } = await supabase.from('product_presentations').update(row).eq('id', id);
+    if (error && isMissingPresentationUnitColumn(error)) {
+      presentationUnitColumnsMissing = true;
+      ({ error } = await supabase.from('product_presentations').update(withoutUnit(row)).eq('id', id));
+    }
+    if (error) throw error;
+  }
+  const newRows = presRows.filter((r) => !r.id).map((r) => r.row);
+  if (newRows.length > 0) {
+    let { error } = await supabase.from('product_presentations').insert(newRows);
     if (error && isMissingPresentationUnitColumn(error)) {
       // Falta supabase/presentaciones_unidad.sql: se guarda sin la unidad elegida (el factor base sí queda)
       presentationUnitColumnsMissing = true;
-      ({ error } = await supabase
-        .from('product_presentations')
-        .insert(rows.map(({ unit_id: _u, unit_qty: _q, ...rest }) => rest)));
+      ({ error } = await supabase.from('product_presentations').insert(newRows.map(withoutUnit)));
     }
     if (error) throw error;
   }

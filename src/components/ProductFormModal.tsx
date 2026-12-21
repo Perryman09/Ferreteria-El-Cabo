@@ -184,7 +184,7 @@ export function ProductFormModal({
       );
       setPresentations(
         catalog.presentations
-          .filter((p) => p.product_id === editProduct.id)
+          .filter((p) => p.product_id === editProduct.id && p.active)
           .map((p) => {
             const unitId = p.unit_id && p.unit_id !== editProduct.base_unit_id ? p.unit_id : '';
             return {
