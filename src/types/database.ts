@@ -260,7 +260,8 @@ export type SupplierOrderItemRow = {
   brand_name: string | null;
   category_name: string | null;
   unit_name: string | null;
-  quantity: number;
+  /** null = se pide sin indicar cantidad (el proveedor la confirma). */
+  quantity: number | null;
 };
 
 export type QuoteItemRow = {

@@ -147,10 +147,10 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
   const draftOf = (o: SupplierOrderRow): SupplierOrderDraft => {
     const quantities: Record<string, number> = {};
     const units: Record<string, string> = {};
-    const newItems: { description: string; quantity: number; unit: string | null }[] = [];
+    const newItems: { description: string; quantity: number | null; unit: string | null }[] = [];
     for (const it of itemsByOrder.get(o.id) ?? []) {
       if (it.product_id && catalog.products.some((p) => p.id === it.product_id)) {
-        quantities[it.product_id] = (quantities[it.product_id] ?? 0) + it.quantity;
+        quantities[it.product_id] = (quantities[it.product_id] ?? 0) + (it.quantity ?? 0);
         if (it.unit_name) units[it.product_id] = it.unit_name;
       } else {
         // Producto nuevo (o que ya no existe en el catálogo): se copia con su descripción
@@ -428,7 +428,7 @@ export function SupplierOrdersHistory({ reloadToken, canManage, onNew, onDuplica
                       <td className="font-medium">{it.brand_name ?? '—'}</td>
                       <td className="font-medium">{it.category_name ?? '—'}</td>
                       <td className="text-right text-base font-bold tabular-nums">
-                        {formatQty(it.quantity)} {it.unit_name ?? ''}
+                        {it.quantity === null ? 'Sin cantidad' : formatQty(it.quantity)} {it.unit_name ?? ''}
                       </td>
                     </tr>
                   ))}

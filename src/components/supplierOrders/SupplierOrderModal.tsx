@@ -23,7 +23,7 @@ export interface SupplierOrderDraft {
   /** Unidad elegida por producto del catálogo (nombre de la unidad o presentación). */
   units?: Record<string, string>;
   /** Productos nuevos (que no están en el catálogo), solo con descripción, cantidad y unidad. */
-  newItems?: { description: string; quantity: number; unit?: string | null }[];
+  newItems?: { description: string; quantity: number | null; unit?: string | null }[];
   /** Si viene, la ventana edita ese pedido en lugar de crear uno nuevo. */
   editing?: { id: string; folio: number | null; orderDate: string };
 }
@@ -177,10 +177,10 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     const preset: DraftLine[] = [];
     for (const [pid, n] of Object.entries(initial?.quantities ?? {})) {
       const p = productById.get(pid);
-      if (p) preset.push({ key: nextKey(), productId: pid, description: p.name, qty: String(n), unit: initial?.units?.[pid] ?? baseUnitOf(p) });
+      if (p) preset.push({ key: nextKey(), productId: pid, description: p.name, qty: n > 0 ? String(n) : '', unit: initial?.units?.[pid] ?? baseUnitOf(p) });
     }
     for (const it of initial?.newItems ?? []) {
-      preset.push({ key: nextKey(), productId: null, description: it.description, qty: String(it.quantity), unit: it.unit ?? '' });
+      preset.push({ key: nextKey(), productId: null, description: it.description, qty: it.quantity && it.quantity > 0 ? String(it.quantity) : '', unit: it.unit ?? '' });
     }
     const isDuplicate = !initial?.editing && preset.length > 0;
     const stored = storageKey && !isDuplicate ? readStoredDraft(storageKey) : null;
@@ -333,11 +333,12 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       brand_name: p?.brand_id ? brandName.get(p.brand_id) ?? null : null,
       category_name: p?.category_id ? categoryName.get(p.category_id) ?? null : null,
       unit_name: l.unit.trim() || null,
-      quantity: parseQty(l.qty),
+      // Cantidad vacía = se pide sin cantidad (el proveedor la confirma)
+      quantity: parseQty(l.qty) || null,
     };
   };
 
-  const orderLines = lines.map(toItem).filter((l) => l.quantity > 0 && l.description);
+  const orderLines = lines.map(toItem).filter((l) => l.description);
 
   /** Agrega un producto del catálogo; si ya está en el pedido le suma la cantidad. */
   const addProduct = (p: ProductRow, opts: { qty?: string; unit?: string } = {}) => {
@@ -429,7 +430,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
 
   const handleSave = async (action: SaveAction) => {
     if (orderLines.length === 0) {
-      notify('Agregue al menos un producto con cantidad.', 'warn');
+      notify('Agregue al menos un producto al pedido.', 'warn');
       return;
     }
     setBusy(true);
@@ -489,7 +490,13 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       maxWidth="max-w-6xl"
       footer={
         <>
-          <span className="mr-auto text-base font-semibold">{orderLines.length} producto(s) con cantidad</span>
+          <span className="mr-auto text-base font-semibold">{orderLines.length} producto(s)
+            {orderLines.some((l) => l.quantity === null) && (
+              <span className="ml-1 font-medium" style={{ color: 'var(--ink-muted)' }}>
+                · {orderLines.filter((l) => l.quantity === null).length} sin cantidad
+              </span>
+            )}
+          </span>
           <button
             type="button"
             className="btn text-sm font-semibold"
@@ -826,7 +833,8 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                         type="text"
                         inputMode="decimal"
                         className="field-input ml-auto w-32 text-right text-base font-bold tabular-nums"
-                        placeholder="0"
+                        placeholder="Sin cant."
+                        title="Déjela vacía para pedir el producto sin indicar cantidad"
                         aria-label={`Cantidad a pedir de ${l.description}`}
                         value={l.qty}
                         onChange={(e) => updateLine(l.key, { qty: e.target.value.replace(/[^0-9.,]/g, '') })}

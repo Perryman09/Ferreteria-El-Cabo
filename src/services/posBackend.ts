@@ -4797,7 +4797,26 @@ export interface SupplierOrderItemInput {
   brand_name: string | null;
   category_name: string | null;
   unit_name: string | null;
-  quantity: number;
+  /** null = sin cantidad (se pide el producto sin indicar cuántas unidades). */
+  quantity: number | null;
+}
+
+/** Productos válidos del pedido: con cantidad mayor que 0 o sin cantidad (null). */
+function validSupplierOrderItems(items: SupplierOrderItemInput[]): SupplierOrderItemInput[] {
+  return items
+    .filter((i) => i.description.trim() && (i.quantity === null || (Number.isFinite(i.quantity) && i.quantity > 0)))
+    .map((i) => ({ ...i, quantity: i.quantity === null ? null : i.quantity }));
+}
+
+/** Mensaje claro si la base de datos aún no permite productos sin cantidad. */
+function supplierItemsError(err: unknown, items: SupplierOrderItemInput[]): unknown {
+  const msg = err && typeof err === 'object' && 'message' in err ? String((err as { message: unknown }).message) : '';
+  if (items.some((i) => i.quantity === null) && /quantity|null value|check constraint/i.test(msg)) {
+    return new Error(
+      'La base de datos todavía no acepta productos sin cantidad. Ejecute en Supabase el script supabase/pedidos_sin_cantidad.sql y vuelva a guardar.',
+    );
+  }
+  return err;
 }
 
 export async function fetchSupplierOrders(): Promise<{ orders: SupplierOrderRow[]; items: SupplierOrderItemRow[] }> {
@@ -4830,8 +4849,8 @@ export async function createSupplierOrder(params: {
   notes: string;
   items: SupplierOrderItemInput[];
 }): Promise<{ order: SupplierOrderRow; items: SupplierOrderItemRow[] }> {
-  const validItems = params.items.filter((i) => Number.isFinite(i.quantity) && i.quantity > 0);
-  if (validItems.length === 0) throw new Error('El pedido no tiene productos con cantidad a pedir');
+  const validItems = validSupplierOrderItems(params.items);
+  if (validItems.length === 0) throw new Error('El pedido no tiene productos');
 
   if (useLocalEngine()) {
     const state = await getLocalState();
@@ -4878,7 +4897,7 @@ export async function createSupplierOrder(params: {
   if (iErr) {
     // Evita dejar un pedido vacío si falla el detalle
     await supabase.from('supplier_orders').delete().eq('id', order.id);
-    throw iErr;
+    throw supplierItemsError(iErr, validItems);
   }
   return { order, items: items ?? [] };
 }
@@ -4894,8 +4913,8 @@ export async function updateSupplierOrder(
     items: SupplierOrderItemInput[];
   },
 ): Promise<{ order: SupplierOrderRow; items: SupplierOrderItemRow[] }> {
-  const validItems = params.items.filter((i) => Number.isFinite(i.quantity) && i.quantity > 0);
-  if (validItems.length === 0) throw new Error('El pedido no tiene productos con cantidad a pedir');
+  const validItems = validSupplierOrderItems(params.items);
+  if (validItems.length === 0) throw new Error('El pedido no tiene productos');
   const header = {
     supplier_id: params.supplier_id,
     supplier_name: params.supplier_name,
@@ -4930,7 +4949,7 @@ export async function updateSupplierOrder(
     .select('*');
   if (iErr) {
     if (oldItems && oldItems.length > 0) await supabase.from('supplier_order_items').insert(oldItems);
-    throw iErr;
+    throw supplierItemsError(iErr, validItems);
   }
   return { order, items: items ?? [] };
 }

@@ -9,7 +9,8 @@ export interface SupplierOrderLine {
   brand_name: string | null;
   category_name: string | null;
   unit_name: string | null;
-  quantity: number;
+  /** null = sin cantidad (el proveedor la confirma). */
+  quantity: number | null;
 }
 
 export interface SupplierOrderHeader {
@@ -35,7 +36,9 @@ function fileBase(header: SupplierOrderHeader): string {
   return ['pedido-proveedor', folio, supplier, header.orderDate].filter(Boolean).join('-');
 }
 
-const qtyLabel = (r: SupplierOrderLine) => `${formatQty(r.quantity)}${r.unit_name ? ` ${r.unit_name}` : ''}`;
+// Sin cantidad: la celda queda vacía (solo la unidad si se eligió una)
+const qtyLabel = (r: SupplierOrderLine) =>
+  r.quantity === null ? (r.unit_name ?? '') : `${formatQty(r.quantity)}${r.unit_name ? ` ${r.unit_name}` : ''}`;
 
 // Los archivos para el proveedor solo llevan la cantidad a pedir y la descripción.
 const columns: ExportColumn<SupplierOrderLine>[] = [
@@ -44,7 +47,7 @@ const columns: ExportColumn<SupplierOrderLine>[] = [
 ];
 
 function onlyWithQty(lines: SupplierOrderLine[]): SupplierOrderLine[] {
-  return lines.filter((l) => Number.isFinite(l.quantity) && l.quantity > 0);
+  return lines.filter((l) => l.quantity === null || (Number.isFinite(l.quantity) && l.quantity > 0));
 }
 
 /** Productos por hoja del PDF del pedido; los demás continúan en hojas nuevas del mismo archivo. */
@@ -56,7 +59,7 @@ export function buildSupplierOrderPdfParams(
 ): PdfExportParams<SupplierOrderLine> {
   const rows = onlyWithQty(lines);
   const folio = supplierOrderFolio(header.folio);
-  const totalUnits = rows.reduce((acc, r) => acc + r.quantity, 0);
+  const totalUnits = rows.reduce((acc, r) => acc + (r.quantity ?? 0), 0);
   return {
     filename: fileBase(header),
     title: folio ? `Pedido a proveedor #${folio}` : 'Pedido a proveedor',

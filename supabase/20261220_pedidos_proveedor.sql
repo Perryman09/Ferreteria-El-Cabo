@@ -31,7 +31,7 @@ create table if not exists public.supplier_order_items (
   brand_name text,
   category_name text,
   unit_name text,
-  quantity numeric(14,3) not null check (quantity > 0)
+  quantity numeric(14,3) check (quantity is null or quantity > 0)
 );
 
 create index if not exists supplier_orders_branch_created_idx on public.supplier_orders(branch_id, created_at desc);
