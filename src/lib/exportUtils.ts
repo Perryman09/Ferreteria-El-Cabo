@@ -66,6 +66,8 @@ export interface PdfExportParams<T> {
    * con el mismo encabezado y «Hoja X de Y» (todo en el mismo PDF).
    */
   rowsPerPage?: number;
+  /** Escribe «Hoja X de Y» arriba a la derecha de cada hoja cuando el PDF tiene más de una. */
+  pageNumbers?: boolean;
 }
 
 export function pdfFileName(filename: string): string {
@@ -117,8 +119,27 @@ function buildPdfDoc<T>(params: PdfExportParams<T>): jsPDF {
       styles: { fontSize: params.fontSize ?? 8.5, cellPadding: 2 },
       headStyles: { fillColor: [24, 24, 27], textColor: [255, 255, 255] },
       alternateRowStyles: { fillColor: [247, 247, 248] },
+      // Las hojas que agrega la tabla al llenarse dejan espacio arriba para el número de hoja
+      ...(params.pageNumbers ? { margin: { top: 22 } } : {}),
     });
   });
+
+  if (params.pageNumbers && chunks.length === 1) {
+    const total = doc.getNumberOfPages();
+    if (total > 1) {
+      for (let i = 1; i <= total; i++) {
+        doc.setPage(i);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(10);
+        doc.text(`Hoja ${i} de ${total}`, doc.internal.pageSize.getWidth() - 14, 15, { align: 'right' });
+        if (i > 1) {
+          doc.setFontSize(11);
+          doc.text(params.title, 14, 15);
+        }
+      }
+      doc.setPage(total);
+    }
+  }
 
   if (params.bottomTotals && params.bottomTotals.length > 0) {
     const pageW = doc.internal.pageSize.getWidth();
