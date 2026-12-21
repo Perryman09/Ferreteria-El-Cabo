@@ -51,11 +51,12 @@ const NEW_PRODUCT_KEY = '__nuevo__';
 const MAX_SUGGESTIONS = 60;
 
 /** Lista de productos para agregar desde la tabla: ninguna, agotados, stock bajo (en el mínimo) o ambos. */
-type StockListMode = '' | 'out' | 'low' | 'both';
+type StockListMode = '' | 'out' | 'low' | 'both' | 'range';
 const STOCK_LIST_TITLE: Record<Exclude<StockListMode, ''>, string> = {
   out: 'Productos agotados',
   low: 'Productos con stock bajo (en el mínimo o menos)',
   both: 'Productos agotados o con stock bajo',
+  range: 'Productos en el rango de stock',
 };
 
 /** Borrador guardado en el navegador para no perder lo agregado si se cierra la ventana sin guardar. */
@@ -104,6 +105,9 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   const [addQuery, setAddQuery] = useState('');
   // Tabla de productos agotados / con stock bajo con botón «Agregar» en cada fila
   const [stockList, setStockList] = useState<StockListMode>('');
+  // Rango de stock (desde / hasta, inclusive) para la opción «Rango de stock»; vacío = sin límite
+  const [rangeFrom, setRangeFrom] = useState('');
+  const [rangeTo, setRangeTo] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [brandId, setBrandId] = useState('');
   const [orderSupplierId, setOrderSupplierId] = useState('');
@@ -254,18 +258,32 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   // Productos agotados y/o con stock bajo que aún no están en el pedido, con los filtros de Categoría, Marca y texto
   const stockListRows = useMemo(() => {
     if (!stockList) return [];
+    // Texto vacío o inválido = sin límite por ese lado
+    const toNum = (raw: string, fallback: number) => {
+      const n = Number.parseFloat(raw.replace(',', '.'));
+      return raw.trim() === '' || !Number.isFinite(n) ? fallback : n;
+    };
+    const from = toNum(rangeFrom, -Infinity);
+    const to = toNum(rangeTo, Infinity);
+    const inRange = (p: ProductRow) => p.stock >= Math.min(from, to) && p.stock <= Math.max(from, to);
     return catalog.products
       .filter(
         (p) =>
           p.active &&
           !p.is_kit &&
           !addedProductIds.has(p.id) &&
-          (stockList === 'out' ? p.stock <= 0 : stockList === 'low' ? isLowStock(p) : p.stock <= 0 || isLowStock(p)) &&
+          (stockList === 'range'
+            ? inRange(p)
+            : stockList === 'out'
+              ? p.stock <= 0
+              : stockList === 'low'
+                ? isLowStock(p)
+                : p.stock <= 0 || isLowStock(p)) &&
           matchesFilters(p),
       )
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [stockList, catalog.products, addedProductIds, searchRank, categoryId, brandId]);
+  }, [stockList, rangeFrom, rangeTo, catalog.products, addedProductIds, searchRank, categoryId, brandId]);
 
   const stockCounts = useMemo(() => {
     let out = 0;
@@ -640,8 +658,37 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
             <option value="out">Agotados ({stockCounts.out})</option>
             <option value="low">Stock bajo ({stockCounts.low})</option>
             <option value="both">Agotados y stock bajo ({stockCounts.out + stockCounts.low})</option>
+            <option value="range">Rango de stock…</option>
           </select>
         </label>
+        {stockList === 'range' && (
+          <div className="flex items-end gap-2">
+            <label className="block">
+              <span className="mb-1 block text-sm font-semibold">Stock desde</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                className="field-input w-24 text-right text-base font-bold tabular-nums"
+                placeholder="0"
+                aria-label="Stock desde"
+                value={rangeFrom}
+                onChange={(e) => setRangeFrom(e.target.value.replace(/[^0-9.,-]/g, ''))}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-sm font-semibold">hasta</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                className="field-input w-24 text-right text-base font-bold tabular-nums"
+                placeholder="10"
+                aria-label="Stock hasta"
+                value={rangeTo}
+                onChange={(e) => setRangeTo(e.target.value.replace(/[^0-9.,-]/g, ''))}
+              />
+            </label>
+          </div>
+        )}
       </div>
 
       {/* Productos agotados / con stock bajo para agregar uno por uno o todos */}
@@ -649,7 +696,11 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
         <div className="rounded-xl border" style={{ borderColor: 'var(--border)' }}>
           <div className="flex flex-wrap items-center gap-3 border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
             <span className="text-base font-bold">
-              {STOCK_LIST_TITLE[stockList]} ({stockListRows.length})
+              {STOCK_LIST_TITLE[stockList]}
+              {stockList === 'range' && (rangeFrom.trim() || rangeTo.trim())
+                ? ` ${rangeFrom.trim() || '…'} a ${rangeTo.trim() || '…'}`
+                : ''}{' '}
+              ({stockListRows.length})
             </span>
             <span className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
               Se filtran con el buscador, la Categoría y la marca
