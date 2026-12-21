@@ -346,7 +346,6 @@ export function QuotesPage() {
   </div>
   <div class="meta">
     <div><strong>Cliente:</strong> ${escapeHtml(q.customer_name ?? 'Consumidor final')}</div>
-    <div><strong>Vigencia:</strong> ${q.valid_days} días</div>
     ${q.notes ? `<div style="grid-column:span 2"><strong>Notas / Referencia:</strong> ${escapeHtml(q.notes)}</div>` : ''}
   </div>
   <table>
