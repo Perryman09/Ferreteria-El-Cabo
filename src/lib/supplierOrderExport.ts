@@ -47,6 +47,9 @@ function onlyWithQty(lines: SupplierOrderLine[]): SupplierOrderLine[] {
   return lines.filter((l) => Number.isFinite(l.quantity) && l.quantity > 0);
 }
 
+/** Productos por hoja del PDF del pedido; los demás continúan en hojas nuevas del mismo archivo. */
+export const SUPPLIER_ORDER_ROWS_PER_PAGE = 10;
+
 export function buildSupplierOrderPdfParams(
   header: SupplierOrderHeader,
   lines: SupplierOrderLine[],
@@ -61,6 +64,8 @@ export function buildSupplierOrderPdfParams(
     columns,
     rows,
     fontSize: 10,
+    // Más de 10 productos: siguen en otra hoja del mismo PDF
+    rowsPerPage: SUPPLIER_ORDER_ROWS_PER_PAGE,
     footerNote: header.notes ? `Nota: ${header.notes}` : undefined,
   };
 }

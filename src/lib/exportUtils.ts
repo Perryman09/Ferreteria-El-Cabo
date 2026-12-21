@@ -61,6 +61,11 @@ export interface PdfExportParams<T> {
   bottomTotals?: Array<{ label: string; value: string; bold?: boolean }>;
   /** Tamaño de letra de la tabla (por defecto 8.5). */
   fontSize?: number;
+  /**
+   * Si se indica, cada hoja lleva como máximo esta cantidad de filas: las demás siguen en hojas nuevas
+   * con el mismo encabezado y «Hoja X de Y» (todo en el mismo PDF).
+   */
+  rowsPerPage?: number;
 }
 
 export function pdfFileName(filename: string): string {
@@ -79,27 +84,40 @@ export function exportToPdfFile<T>(params: PdfExportParams<T>): File {
 
 function buildPdfDoc<T>(params: PdfExportParams<T>): jsPDF {
   const doc = new jsPDF({ orientation: params.columns.length > 6 ? 'landscape' : 'portrait', unit: 'mm', format: 'a4' });
-  doc.setFont('helvetica', 'bold');
-  doc.setFontSize(14);
-  doc.text('FERRETERÍA EL CABO', 14, 15);
-  doc.setFontSize(11);
-  doc.text(params.title, 14, 22);
+  const per = params.rowsPerPage && params.rowsPerPage > 0 ? Math.floor(params.rowsPerPage) : 0;
+  const chunks: T[][] = [];
+  if (per > 0) for (let i = 0; i < params.rows.length; i += per) chunks.push(params.rows.slice(i, i + per));
+  if (chunks.length === 0) chunks.push(params.rows);
 
   let startY = 27;
-  if (params.subtitle) {
-    doc.setFont('helvetica', 'normal');
-    doc.setFontSize(9);
-    doc.text(params.subtitle, 14, 27);
-    startY = 32;
-  }
+  chunks.forEach((chunk, idx) => {
+    if (idx > 0) doc.addPage();
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(14);
+    doc.text('FERRETERÍA EL CABO', 14, 15);
+    doc.setFontSize(11);
+    doc.text(params.title, 14, 22);
+    if (chunks.length > 1) {
+      doc.setFontSize(10);
+      doc.text(`Hoja ${idx + 1} de ${chunks.length}`, doc.internal.pageSize.getWidth() - 14, 15, { align: 'right' });
+    }
 
-  autoTable(doc, {
-    startY,
-    head: [params.columns.map((c) => c.header)],
-    body: params.rows.map((r) => params.columns.map((c) => String(c.value(r) ?? ''))),
-    styles: { fontSize: params.fontSize ?? 8.5, cellPadding: 2 },
-    headStyles: { fillColor: [24, 24, 27], textColor: [255, 255, 255] },
-    alternateRowStyles: { fillColor: [247, 247, 248] },
+    startY = 27;
+    if (params.subtitle) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(9);
+      doc.text(params.subtitle, 14, 27);
+      startY = 32;
+    }
+
+    autoTable(doc, {
+      startY,
+      head: [params.columns.map((c) => c.header)],
+      body: chunk.map((r) => params.columns.map((c) => String(c.value(r) ?? ''))),
+      styles: { fontSize: params.fontSize ?? 8.5, cellPadding: 2 },
+      headStyles: { fillColor: [24, 24, 27], textColor: [255, 255, 255] },
+      alternateRowStyles: { fillColor: [247, 247, 248] },
+    });
   });
 
   if (params.bottomTotals && params.bottomTotals.length > 0) {
