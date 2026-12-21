@@ -301,7 +301,6 @@ export function QuotesPage() {
           <td>${escapeHtml(it.description)}</td>
           <td style="text-align:right">${escapeHtml(formatQty(it.quantity))}</td>
           <td style="text-align:right">${escapeHtml(formatMoney(it.unit_price))}</td>
-          <td style="text-align:right">${escapeHtml(formatMoney(it.discount))}</td>
           <td style="text-align:right;font-weight:700">${escapeHtml(formatMoney(it.subtotal))}</td>
         </tr>`,
       )
@@ -343,7 +342,6 @@ export function QuotesPage() {
     <div style="text-align:right">
       <div style="font-size:17px;font-weight:900">COTIZACIÓN #${folioStr}</div>
       <div>Emitida: ${escapeHtml(new Date(q.created_at).toLocaleDateString('es-NI'))}</div>
-      <div>Vigente hasta: <strong>${escapeHtml(q.valid_until)}</strong></div>
     </div>
   </div>
   <div class="meta">
@@ -357,7 +355,6 @@ export function QuotesPage() {
         <th>Producto / Descripción</th>
         <th style="text-align:right">Cant.</th>
         <th style="text-align:right">Precio Unitario</th>
-        <th style="text-align:right">Desc.</th>
         <th style="text-align:right">Importe</th>
       </tr>
     </thead>
