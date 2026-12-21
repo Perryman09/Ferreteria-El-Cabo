@@ -380,8 +380,6 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
       <p className="receipt-bars" aria-hidden="true">
         {folioBars(folio)}
       </p>
-
-      <div className="receipt-cut-spacer" aria-hidden="true" />
     </div>
   );
 }

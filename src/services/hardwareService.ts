@@ -205,8 +205,9 @@ function measureReceiptHeightMm(): number | null {
   if (prev === null) host.removeAttribute('style');
   else host.setAttribute('style', prev);
   if (!heightPx) return null;
-  // + 18 mm: al imprimir el margen inferior es 24 mm (en pantalla 6 mm); + 10 mm de holgura.
-  return Math.ceil(heightPx / PX_PER_MM) + 28;
+  // En pantalla el margen inferior es 6 mm y al imprimir 3 mm: los 3 mm restantes son la holgura,
+  // así la hoja (y el corte) termina justo debajo de las rayitas del folio.
+  return Math.ceil(heightPx / PX_PER_MM);
 }
 
 export function triggerThermalPrint(): void {
@@ -218,7 +219,7 @@ export function triggerThermalPrint(): void {
       document.getElementById(PRINT_PAGE_STYLE_ID)?.remove();
       style = document.createElement('style');
       style.id = PRINT_PAGE_STYLE_ID;
-      style.textContent = `@page { size: 80mm ${Math.max(heightMm, 80)}mm; margin: 0mm; }`;
+      style.textContent = `@page { size: 80mm ${Math.max(heightMm, 60)}mm; margin: 0mm; }`;
       document.head.appendChild(style);
     }
     window.print();

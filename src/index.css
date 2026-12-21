@@ -798,12 +798,6 @@ input[type="number"],
   margin: 5px 0 0 0;
 }
 
-.receipt-cut-spacer {
-  display: block;
-  width: 100%;
-  height: 24mm;
-}
-
 @page {
   size: 80mm auto;
   margin: 0mm;
@@ -849,7 +843,8 @@ input[type="number"],
     margin: 0 !important;
     padding-top: 2mm !important;
     padding-right: 1mm !important;
-    padding-bottom: 24mm !important;
+    /* El papel se corta justo debajo de las rayitas del folio */
+    padding-bottom: 3mm !important;
     padding-left: 1mm !important;
     background: #ffffff !important;
     color: #000000 !important;
