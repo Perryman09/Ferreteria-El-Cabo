@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Download, FileSpreadsheet, MessageCircle, PackageX, PackagePlus, Plus, Save, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Download, Eraser, FileSpreadsheet, ListPlus, MessageCircle, PackagePlus, Plus, Save, Trash2, X } from 'lucide-react';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { LargeModal } from '@/components/ui/LargeModal';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { useApp } from '@/context/AppContext';
 import { formatQty } from '@/lib/money';
+import { equivalenceLabel } from '@/lib/presentationUnit';
 import {
   exportSupplierOrderPdf,
   exportSupplierOrderXlsx,
@@ -12,7 +13,7 @@ import {
   type SupplierOrderLine,
 } from '@/lib/supplierOrderExport';
 import { createSupplierOrder, updateSupplierOrder, type SupplierOrderItemInput } from '@/services/posBackend';
-import type { ProductRow } from '@/types/database';
+import type { ProductPresentationRow, ProductRow } from '@/types/database';
 
 /** Datos para precargar el formulario (p. ej. al duplicar un pedido del historial). */
 export interface SupplierOrderDraft {
@@ -49,6 +50,44 @@ interface DraftLine {
 const NEW_PRODUCT_KEY = '__nuevo__';
 const MAX_SUGGESTIONS = 60;
 
+/** Lista de productos para agregar desde la tabla: ninguna, agotados, stock bajo (en el mínimo) o ambos. */
+type StockListMode = '' | 'out' | 'low' | 'both';
+const STOCK_LIST_TITLE: Record<Exclude<StockListMode, ''>, string> = {
+  out: 'Productos agotados',
+  low: 'Productos con stock bajo (en el mínimo o menos)',
+  both: 'Productos agotados o con stock bajo',
+};
+
+/** Borrador guardado en el navegador para no perder lo agregado si se cierra la ventana sin guardar. */
+interface StoredDraft {
+  supplierId: string;
+  orderDate: string;
+  notes: string;
+  lines: Omit<DraftLine, 'key'>[];
+}
+const draftStorageKey = (branchId: string, editingId?: string | null) =>
+  `pos:pedido-proveedor-borrador:${branchId}:${editingId ?? 'nuevo'}`;
+
+function readStoredDraft(key: string): StoredDraft | null {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return null;
+    const d = JSON.parse(raw) as StoredDraft;
+    return Array.isArray(d?.lines) ? d : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Cantidad sugerida al agregar desde la lista: la cantidad de reorden, o lo que falta para llegar al mínimo. */
+function suggestedQty(p: ProductRow): string {
+  if (p.reorder_qty > 0) return String(p.reorder_qty);
+  if (p.min_stock > 0) return String(Math.max(1, Math.ceil(p.min_stock - Math.max(0, p.stock))));
+  return '1';
+}
+
+const isLowStock = (p: ProductRow) => p.stock > 0 && p.min_stock > 0 && p.stock <= p.min_stock;
+
 function parseQty(raw: string | undefined): number {
   if (!raw) return 0;
   const n = Number.parseFloat(raw.replace(',', '.'));
@@ -59,18 +98,24 @@ let lineSeq = 0;
 const nextKey = () => `l${(lineSeq += 1)}`;
 
 export function SupplierOrderModal({ open, initial, onClose, onSaved }: SupplierOrderModalProps) {
-  const { ctx, catalog, notify } = useApp();
+  const { ctx, catalog, searchIndex, notify } = useApp();
 
   const [lines, setLines] = useState<DraftLine[]>([]);
   const [addQuery, setAddQuery] = useState('');
-  // Tabla de productos agotados con botón «Agregar» en cada fila
-  const [showOut, setShowOut] = useState(false);
+  // Tabla de productos agotados / con stock bajo con botón «Agregar» en cada fila
+  const [stockList, setStockList] = useState<StockListMode>('');
   const [categoryId, setCategoryId] = useState('');
   const [brandId, setBrandId] = useState('');
   const [orderSupplierId, setOrderSupplierId] = useState('');
   const [orderDate, setOrderDate] = useState('');
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
+  // true cuando ya se cargó el formulario de esta apertura (evita guardar el borrador con datos viejos)
+  const [hydrated, setHydrated] = useState(false);
+  const [restoredDraft, setRestoredDraft] = useState(false);
+
+  const editingId = initial?.editing?.id ?? null;
+  const storageKey = ctx ? draftStorageKey(ctx.branch.id, editingId) : null;
 
   const productById = useMemo(() => new Map(catalog.products.map((p) => [p.id, p])), [catalog.products]);
   const unitLabelById = useMemo(
@@ -82,28 +127,49 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     [catalog.units],
   );
   const presentationsByProduct = useMemo(() => {
-    const map = new Map<string, string[]>();
+    const map = new Map<string, ProductPresentationRow[]>();
     for (const pr of catalog.presentations) {
       if (!pr.active) continue;
       const list = map.get(pr.product_id) ?? [];
-      list.push(pr.name);
+      list.push(pr);
       map.set(pr.product_id, list);
     }
+    for (const list of map.values()) list.sort((a, b) => a.sort - b.sort || a.factor - b.factor);
     return map;
   }, [catalog.presentations]);
 
   const baseUnitOf = (p: ProductRow) => (p.base_unit_id ? unitLabelById.get(p.base_unit_id) ?? '' : '');
 
-  // Reinicia el formulario cada vez que se abre (vacío, o con lo del pedido duplicado)
+  /** Opciones de unidad del producto: base, presentaciones (con su equivalencia, ej. «Metro · 1 m (0.1667 und)») y sus unidades. */
+  const unitOptionsOf = (p: ProductRow): UnitOption[] => {
+    const base = baseUnitOf(p);
+    const opts: UnitOption[] = base ? [{ value: base, label: `${base} (base)` }] : [];
+    for (const pr of presentationsByProduct.get(p.id) ?? []) {
+      opts.push({ value: pr.name, label: `${pr.name} · ${equivalenceLabel(pr, catalog.units, p.base_unit_id)}` });
+      const unitAbbr = pr.unit_id ? unitLabelById.get(pr.unit_id) : undefined;
+      if (unitAbbr) opts.push({ value: unitAbbr, label: unitAbbr });
+    }
+    const seen = new Set<string>();
+    return opts.filter((o) => (seen.has(o.value) ? false : (seen.add(o.value), true)));
+  };
+
+  /** Equivalencia en unidad base de la cantidad pedida cuando la unidad es una presentación (ej. 12 m = 2 und). */
+  const baseEquivalence = (p: ProductRow, unit: string, qty: number): string | null => {
+    const pr = (presentationsByProduct.get(p.id) ?? []).find((x) => x.name === unit);
+    if (!pr || !(qty > 0) || pr.factor === 1) return null;
+    return `= ${formatQty(Math.round(qty * pr.factor * 10000) / 10000)} ${baseUnitOf(p) || 'und'}`;
+  };
+
+  // Al abrir: lo del pedido duplicado/en edición, o el borrador que quedó sin guardar
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      setHydrated(false);
+      return;
+    }
     setAddQuery('');
-    setShowOut(false);
+    setStockList('');
     setCategoryId('');
     setBrandId('');
-    setOrderDate(initial?.editing?.orderDate ?? new Date().toLocaleDateString('en-CA'));
-    setOrderSupplierId(initial?.supplierId ?? '');
-    setNotes(initial?.notes ?? '');
     const preset: DraftLine[] = [];
     for (const [pid, n] of Object.entries(initial?.quantities ?? {})) {
       const p = productById.get(pid);
@@ -112,9 +178,53 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
     for (const it of initial?.newItems ?? []) {
       preset.push({ key: nextKey(), productId: null, description: it.description, qty: String(it.quantity), unit: it.unit ?? '' });
     }
-    setLines(preset);
+    const isDuplicate = !initial?.editing && preset.length > 0;
+    const stored = storageKey && !isDuplicate ? readStoredDraft(storageKey) : null;
+    if (stored && (stored.lines.length > 0 || stored.notes || stored.supplierId)) {
+      setOrderDate(stored.orderDate || initial?.editing?.orderDate || new Date().toLocaleDateString('en-CA'));
+      setOrderSupplierId(stored.supplierId);
+      setNotes(stored.notes);
+      setLines(stored.lines.map((l) => ({ ...l, key: nextKey() })));
+      setRestoredDraft(true);
+    } else {
+      setOrderDate(initial?.editing?.orderDate ?? new Date().toLocaleDateString('en-CA'));
+      setOrderSupplierId(initial?.supplierId ?? '');
+      setNotes(initial?.notes ?? '');
+      setLines(preset);
+      setRestoredDraft(false);
+    }
+    setHydrated(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initial]);
+
+  // Guarda el borrador en cada cambio mientras la ventana está abierta (se borra al guardar o al vaciar)
+  useEffect(() => {
+    if (!open || !hydrated || !storageKey) return;
+    try {
+      if (lines.length === 0 && !notes.trim() && !orderSupplierId) {
+        localStorage.removeItem(storageKey);
+        return;
+      }
+      const draft: StoredDraft = {
+        supplierId: orderSupplierId,
+        orderDate,
+        notes,
+        lines: lines.map(({ key: _key, ...rest }) => rest),
+      };
+      localStorage.setItem(storageKey, JSON.stringify(draft));
+    } catch {
+      // Almacenamiento lleno o bloqueado: el pedido sigue funcionando sin borrador
+    }
+  }, [open, hydrated, storageKey, lines, notes, orderSupplierId, orderDate]);
+
+  const clearDraft = () => {
+    if (!storageKey) return;
+    try {
+      localStorage.removeItem(storageKey);
+    } catch {
+      // sin acceso al almacenamiento
+    }
+  };
 
   const brandName = useMemo(() => new Map(catalog.brands.map((b) => [b.id, b.name])), [catalog.brands]);
   const categoryName = useMemo(() => new Map(catalog.categories.map((c) => [c.id, c.name])), [catalog.categories]);
@@ -126,57 +236,75 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   );
 
   const hasFilter = Boolean(categoryId) || Boolean(brandId);
+  const query = addQuery.trim();
 
-  const matchesFilters = (p: ProductRow, q: string) => {
+  // Búsqueda igual a la del Punto de Venta: sin acentos, por palabras, código, SKU, alias y presentaciones
+  const searchRank = useMemo(() => {
+    if (!query) return null;
+    const ids = searchIndex.search(query, 100000).results.map((r) => r.product.id);
+    return new Map(ids.map((id, idx) => [id, idx]));
+  }, [searchIndex, query]);
+
+  const matchesFilters = (p: ProductRow) => {
     if (categoryId && p.category_id !== categoryId) return false;
     if (brandId && p.brand_id !== brandId) return false;
-    if (!q) return true;
-    return (
-      p.name.toLowerCase().includes(q) ||
-      (p.sku ?? '').toLowerCase().includes(q) ||
-      (p.barcode ?? '').toLowerCase().includes(q)
-    );
+    return !searchRank || searchRank.has(p.id);
   };
 
-  // Productos agotados (stock 0) que aún no están en el pedido, con los filtros de Categoría, Marca y texto
-  const outOfStock = useMemo(() => {
-    const q = addQuery.trim().toLowerCase();
+  // Productos agotados y/o con stock bajo que aún no están en el pedido, con los filtros de Categoría, Marca y texto
+  const stockListRows = useMemo(() => {
+    if (!stockList) return [];
     return catalog.products
-      .filter((p) => p.active && !p.is_kit && p.stock <= 0 && !addedProductIds.has(p.id) && matchesFilters(p, q))
+      .filter(
+        (p) =>
+          p.active &&
+          !p.is_kit &&
+          !addedProductIds.has(p.id) &&
+          (stockList === 'out' ? p.stock <= 0 : stockList === 'low' ? isLowStock(p) : p.stock <= 0 || isLowStock(p)) &&
+          matchesFilters(p),
+      )
       .sort((a, b) => a.name.localeCompare(b.name, 'es'));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog.products, addedProductIds, addQuery, categoryId, brandId]);
+  }, [stockList, catalog.products, addedProductIds, searchRank, categoryId, brandId]);
+
+  const stockCounts = useMemo(() => {
+    let out = 0;
+    let low = 0;
+    for (const p of catalog.products) {
+      if (!p.active || p.is_kit) continue;
+      if (p.stock <= 0) out += 1;
+      else if (isLowStock(p)) low += 1;
+    }
+    return { out, low };
+  }, [catalog.products]);
 
   // Sugerencias del buscador: con texto o con algún filtro (Categoría, Marca)
   const suggestions = useMemo<AutocompleteSuggestion[]>(() => {
-    const q = addQuery.trim().toLowerCase();
-    if (!q && !hasFilter) return [];
-    const matches = catalog.products
-      .filter((p) => p.active && !p.is_kit && !addedProductIds.has(p.id))
-      .filter((p) => matchesFilters(p, q))
-      .sort((a, b) => a.name.localeCompare(b.name, 'es'))
-      .slice(0, MAX_SUGGESTIONS)
-      .map<AutocompleteSuggestion>((p) => ({
-        key: p.id,
-        label: p.name,
-        sublabel:
-          [p.brand_id ? brandName.get(p.brand_id) : null, p.category_id ? categoryName.get(p.category_id) : null]
-            .filter(Boolean)
-            .join(' · ') || undefined,
-        meta: `Stock: ${formatQty(p.stock)}`,
-      }));
+    if (!query && !hasFilter) return [];
+    const base = catalog.products.filter((p) => p.active && !p.is_kit && !addedProductIds.has(p.id) && matchesFilters(p));
+    if (searchRank) base.sort((a, b) => (searchRank.get(a.id) ?? 0) - (searchRank.get(b.id) ?? 0));
+    else base.sort((a, b) => a.name.localeCompare(b.name, 'es'));
+    const matches = base.slice(0, MAX_SUGGESTIONS).map<AutocompleteSuggestion>((p) => ({
+      key: p.id,
+      label: p.name,
+      sublabel:
+        [p.barcode || p.sku, p.brand_id ? brandName.get(p.brand_id) : null, p.category_id ? categoryName.get(p.category_id) : null]
+          .filter(Boolean)
+          .join(' · ') || undefined,
+      meta: `Stock: ${formatQty(p.stock)}`,
+    }));
     // Producto que no está en el catálogo: se agrega con el texto escrito
-    if (q) {
+    if (query) {
       matches.push({
         key: NEW_PRODUCT_KEY,
-        label: `Agregar «${addQuery.trim()}» como producto nuevo`,
+        label: `Agregar «${query}» como producto nuevo`,
         sublabel: 'No está en Productos; se pide solo con la descripción',
         icon: <PackagePlus size={15} />,
       });
     }
     return matches;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [addQuery, hasFilter, catalog.products, addedProductIds, categoryId, brandId, brandName, categoryName]);
+  }, [query, hasFilter, catalog.products, addedProductIds, searchRank, categoryId, brandId, brandName, categoryName]);
 
   const toItem = (l: DraftLine): SupplierOrderItemInput => {
     const p: ProductRow | undefined = l.productId ? productById.get(l.productId) : undefined;
@@ -193,27 +321,88 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
 
   const orderLines = lines.map(toItem).filter((l) => l.quantity > 0 && l.description);
 
+  /** Agrega un producto del catálogo; si ya está en el pedido le suma la cantidad. */
+  const addProduct = (p: ProductRow, opts: { qty?: string; unit?: string } = {}) => {
+    const qty = opts.qty ?? '1';
+    setLines((prev) => {
+      const existing = prev.find((l) => l.productId === p.id && (!opts.unit || l.unit === opts.unit));
+      if (existing) {
+        const sum = Math.round((parseQty(existing.qty) + parseQty(qty)) * 1000) / 1000;
+        return prev.map((l) => (l.key === existing.key ? { ...l, qty: String(sum || qty) } : l));
+      }
+      return [...prev, { key: nextKey(), productId: p.id, description: p.name, qty, unit: opts.unit ?? baseUnitOf(p) }];
+    });
+  };
+
+  /** Código de barras (escaneado o escrito + Enter): agrega el producto, con su presentación si el código es de una. */
+  const addByBarcode = (code: string): boolean => {
+    const hit = searchIndex.findByBarcode(code);
+    if (!hit || !hit.item.product.active) return false;
+    const p = hit.item.product;
+    if (p.is_kit) {
+      notify(`${p.name} es un kit / combo: no se pide al proveedor.`, 'warn');
+      return true;
+    }
+    addProduct(p, { unit: hit.presentation?.name });
+    notify(`Agregado al pedido: ${p.name}${hit.presentation ? ` (${hit.presentation.name})` : ''}`, 'ok');
+    setAddQuery('');
+    return true;
+  };
+  const addByBarcodeRef = useRef(addByBarcode);
+  addByBarcodeRef.current = addByBarcode;
+
+  // Lecturas del escáner mientras la ventana está abierta (las reenvía AppShell): agregar directo al pedido
+  useEffect(() => {
+    if (!open) return;
+    const onScan = (e: Event) => {
+      const code = (e as CustomEvent<string>).detail;
+      if (typeof code === 'string' && addByBarcodeRef.current(code)) e.preventDefault();
+    };
+    window.addEventListener('supplier-order:barcode-scan', onScan);
+    return () => window.removeEventListener('supplier-order:barcode-scan', onScan);
+  }, [open]);
+
   if (!ctx) return null;
 
   const handleSelect = (sug: AutocompleteSuggestion) => {
     if (sug.key === NEW_PRODUCT_KEY) {
-      const description = addQuery.trim();
-      if (!description) return;
-      setLines((prev) => [...prev, { key: nextKey(), productId: null, description, qty: '1', unit: '' }]);
+      if (!query) return;
+      // Si lo escrito es un código de barras registrado, se agrega ese producto en lugar de uno nuevo
+      if (!/\s/.test(query) && query.length >= 4 && addByBarcode(query)) return;
+      if (/^\d{6,}$/.test(query)) {
+        notify(`No hay ningún producto con el código «${query}». Escriba la descripción para pedirlo como producto nuevo.`, 'warn');
+        return;
+      }
+      setLines((prev) => [...prev, { key: nextKey(), productId: null, description: query, qty: '1', unit: '' }]);
     } else {
       const p = productById.get(sug.key);
       if (!p) return;
-      setLines((prev) => [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1', unit: baseUnitOf(p) }]);
+      const hit = query ? searchIndex.findByBarcode(query) : null;
+      addProduct(p, { unit: hit && hit.item.product.id === p.id ? hit.presentation?.name : undefined });
     }
     setAddQuery('');
   };
 
-  const addProduct = (p: ProductRow) =>
-    setLines((prev) =>
-      prev.some((l) => l.productId === p.id)
-        ? prev
-        : [...prev, { key: nextKey(), productId: p.id, description: p.name, qty: '1', unit: baseUnitOf(p) }],
-    );
+  /** Enter en el buscador sin sugerencias abiertas: código escrito a mano. */
+  const handleSearchKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    if (query.length < 4 || /\s/.test(query)) return;
+    e.preventDefault();
+    if (!addByBarcode(query)) notify(`No hay ningún producto con el código «${query}».`, 'warn');
+  };
+
+  const addAllFromList = () => {
+    for (const p of stockListRows) addProduct(p, { qty: suggestedQty(p) });
+    notify(`${stockListRows.length} producto(s) agregados al pedido.`, 'ok');
+  };
+
+  const clearOrder = () => {
+    setLines([]);
+    setNotes('');
+    setOrderSupplierId(initial?.supplierId ?? '');
+    setRestoredDraft(false);
+    clearDraft();
+  };
 
   const updateLine = (key: string, patch: Partial<DraftLine>) =>
     setLines((prev) => prev.map((l) => (l.key === key ? { ...l, ...patch } : l)));
@@ -253,6 +442,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
         notes: order.notes,
       };
       const saved: SupplierOrderLine[] = items;
+      clearDraft();
       if (action === 'pdf') exportSupplierOrderPdf(header, saved);
       if (action === 'xlsx') exportSupplierOrderXlsx(header, saved);
       notify(
@@ -277,13 +467,28 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
       open={open}
       onClose={onClose}
       title={initial?.editing ? `Editar pedido a proveedor #${String(initial.editing.folio ?? '').padStart(5, '0')}` : 'Pedido a proveedor'}
-      subtitle="Busque y agregue los productos a pedir con su cantidad, o use «Ver agotados» para agregarlos desde la lista. También puede agregar un producto nuevo que no está en Productos. No lleva costos ni precios."
+      subtitle="Busque y agregue los productos a pedir con su cantidad, escanee su código de barras, o use «Mostrar» para agregarlos desde la lista de agotados o stock bajo. Lo agregado queda como borrador aunque cierre la ventana. No lleva costos ni precios."
       maxWidth="max-w-6xl"
       footer={
         <>
           <span className="mr-auto text-base font-semibold">{orderLines.length} producto(s) con cantidad</span>
-          <button type="button" className="btn text-sm font-semibold" onClick={onClose} disabled={busy}>
-            <X size={16} /> Cancelar
+          <button
+            type="button"
+            className="btn text-sm font-semibold"
+            onClick={clearOrder}
+            disabled={busy || lines.length === 0}
+            title="Quita todos los productos y borra el borrador guardado"
+          >
+            <Eraser size={16} /> Vaciar
+          </button>
+          <button
+            type="button"
+            className="btn text-sm font-semibold"
+            onClick={onClose}
+            disabled={busy}
+            title="Cierra la ventana; lo agregado queda guardado como borrador"
+          >
+            <X size={16} /> Cerrar
           </button>
           <button
             type="button"
@@ -321,6 +526,18 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
         </>
       }
     >
+      {restoredDraft && lines.length > 0 && (
+        <div
+          className="flex flex-wrap items-center gap-2 rounded-xl border px-3 py-2 text-sm font-semibold"
+          style={{ borderColor: 'var(--border)', backgroundColor: 'var(--warn-bg)', color: 'var(--warn-ink)' }}
+        >
+          Se recuperó el pedido que dejó sin guardar ({lines.length} producto(s)).
+          <button type="button" className="btn ml-auto min-h-0 px-3 py-1 text-sm font-bold" onClick={clearOrder}>
+            <Eraser size={14} /> Empezar de cero
+          </button>
+        </div>
+      )}
+
       {/* Datos del pedido */}
       <div className="grid gap-3 sm:grid-cols-3">
         <label className="block">
@@ -371,12 +588,13 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
           </span>
           <AutocompleteSearch
             inputClassName="text-base font-medium"
-            placeholder="Buscar por nombre, código o SKU, o escribir un producto nuevo..."
+            placeholder="Buscar por nombre, código o SKU, escanear, o escribir un producto nuevo..."
             aria-label="Agregar producto al pedido"
             value={addQuery}
             onChange={setAddQuery}
             suggestions={suggestions}
             onSelect={handleSelect}
+            onKeyDown={handleSearchKeyDown}
             minChars={0}
           />
         </label>
@@ -410,28 +628,45 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
             ))}
           </SearchableSelect>
         </label>
-        <button
-          type="button"
-          className={`btn text-sm font-bold ${showOut ? 'btn-primary' : ''}`}
-          aria-pressed={showOut}
-          onClick={() => setShowOut((v) => !v)}
-        >
-          <PackageX size={16} /> {showOut ? 'Ocultar agotados' : 'Ver agotados'}
-        </button>
+        <label className="block">
+          <span className="mb-1 block text-sm font-semibold">Mostrar</span>
+          <select
+            className="field-input w-60 text-sm font-semibold"
+            aria-label="Mostrar lista de productos por stock"
+            value={stockList}
+            onChange={(e) => setStockList(e.target.value as StockListMode)}
+          >
+            <option value="">Sin lista</option>
+            <option value="out">Agotados ({stockCounts.out})</option>
+            <option value="low">Stock bajo ({stockCounts.low})</option>
+            <option value="both">Agotados y stock bajo ({stockCounts.out + stockCounts.low})</option>
+          </select>
+        </label>
       </div>
 
-      {/* Productos agotados para agregar uno por uno */}
-      {showOut && (
+      {/* Productos agotados / con stock bajo para agregar uno por uno o todos */}
+      {stockList && (
         <div className="rounded-xl border" style={{ borderColor: 'var(--border)' }}>
-          <div className="flex items-center justify-between border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
-            <span className="text-base font-bold">Productos agotados ({outOfStock.length})</span>
+          <div className="flex flex-wrap items-center gap-3 border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
+            <span className="text-base font-bold">
+              {STOCK_LIST_TITLE[stockList]} ({stockListRows.length})
+            </span>
             <span className="text-sm font-medium" style={{ color: 'var(--ink-muted)' }}>
               Se filtran con el buscador, la Categoría y la marca
             </span>
+            <button
+              type="button"
+              className="btn btn-primary ml-auto min-h-0 px-3 py-1 text-sm font-bold"
+              disabled={stockListRows.length === 0}
+              onClick={addAllFromList}
+              title="Agrega todos los de la lista con la cantidad sugerida"
+            >
+              <ListPlus size={15} /> Agregar todos
+            </button>
           </div>
-          {outOfStock.length === 0 ? (
+          {stockListRows.length === 0 ? (
             <p className="p-4 text-center text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
-              No hay productos agotados con estos filtros, o ya están todos en el pedido.
+              No hay productos con estos filtros, o ya están todos en el pedido.
             </p>
           ) : (
             <div className="max-h-72 overflow-y-auto">
@@ -442,20 +677,31 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                     <th>Marca</th>
                     <th>Categoría</th>
                     <th className="text-right">Stock</th>
+                    <th className="text-right">Mínimo</th>
+                    <th className="text-right">Sugerido</th>
                     <th className="w-28" />
                   </tr>
                 </thead>
                 <tbody>
-                  {outOfStock.map((p) => (
+                  {stockListRows.map((p) => (
                     <tr key={p.id}>
                       <td className="font-semibold">{p.name}</td>
                       <td className="font-medium">{p.brand_id ? brandName.get(p.brand_id) ?? '—' : '—'}</td>
                       <td className="font-medium">{p.category_id ? categoryName.get(p.category_id) ?? '—' : '—'}</td>
-                      <td className="text-right font-bold tabular-nums" style={{ color: 'var(--danger-ink)' }}>
+                      <td
+                        className="text-right font-bold tabular-nums"
+                        style={{ color: p.stock <= 0 ? 'var(--danger-ink)' : 'var(--warn-ink)' }}
+                      >
                         {formatQty(p.stock)}
                       </td>
+                      <td className="text-right font-semibold tabular-nums">{p.min_stock > 0 ? formatQty(p.min_stock) : '—'}</td>
+                      <td className="text-right font-bold tabular-nums">{suggestedQty(p)}</td>
                       <td className="text-right">
-                        <button type="button" className="btn btn-primary min-h-0 px-3 py-1 text-sm font-bold" onClick={() => addProduct(p)}>
+                        <button
+                          type="button"
+                          className="btn btn-primary min-h-0 px-3 py-1 text-sm font-bold"
+                          onClick={() => addProduct(p, { qty: suggestedQty(p) })}
+                        >
                           <Plus size={14} /> Agregar
                         </button>
                       </td>
@@ -481,7 +727,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                 <th>Descripción</th>
                 <th className="text-right">Stock</th>
                 <th className="w-40 text-right">Cantidad a pedir</th>
-                <th className="w-48">Unidad</th>
+                <th className="w-60">Unidad</th>
                 <th className="w-16" />
               </tr>
             </thead>
@@ -534,12 +780,16 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                         value={l.qty}
                         onChange={(e) => updateLine(l.key, { qty: e.target.value.replace(/[^0-9.,]/g, '') })}
                       />
+                      {p && baseEquivalence(p, l.unit, parseQty(l.qty)) && (
+                        <div className="mt-0.5 text-xs font-semibold tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                          {baseEquivalence(p, l.unit, parseQty(l.qty))}
+                        </div>
+                      )}
                     </td>
                     <td>
                       <UnitSelect
                         value={l.unit}
-                        base={p ? baseUnitOf(p) : ''}
-                        presentations={p ? presentationsByProduct.get(p.id) ?? [] : []}
+                        own={p ? unitOptionsOf(p) : []}
                         allUnits={allUnitLabels}
                         label={l.description}
                         onChange={(unit) => updateLine(l.key, { unit })}
@@ -567,29 +817,35 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   );
 }
 
-/** Unidad a pedir: la unidad base del producto, sus presentaciones (Caja, Rollo…) u otra unidad del catálogo. */
+interface UnitOption {
+  value: string;
+  label: string;
+}
+
+/**
+ * Unidad a pedir: la unidad base del producto, sus presentaciones con su equivalencia
+ * (Caja x12 · 12 und, Metro · 1 m (0.1667 und)) u otra unidad del catálogo.
+ */
 function UnitSelect({
   value,
-  base,
-  presentations,
+  own,
   allUnits,
   label,
   onChange,
 }: {
   value: string;
-  base: string;
-  presentations: string[];
+  own: UnitOption[];
   allUnits: string[];
   label: string;
   onChange: (unit: string) => void;
 }) {
-  const own = [...new Set([base, ...presentations].filter(Boolean))];
-  const others = allUnits.filter((u) => !own.includes(u));
+  const ownValues = own.map((o) => o.value);
+  const others = allUnits.filter((u) => !ownValues.includes(u));
   // Si viene una unidad que ya no existe (p. ej. al duplicar), se conserva como opción
-  const extra = value && !own.includes(value) && !others.includes(value) ? [value] : [];
+  const extra = value && !ownValues.includes(value) && !others.includes(value) ? [value] : [];
   return (
     <select
-      className="field-input w-44 text-sm font-semibold"
+      className="field-input w-56 text-sm font-semibold"
       aria-label={`Unidad a pedir de ${label}`}
       value={value}
       onChange={(e) => onChange(e.target.value)}
@@ -602,9 +858,9 @@ function UnitSelect({
       ))}
       {own.length > 0 && (
         <optgroup label="Del producto">
-          {own.map((u) => (
-            <option key={u} value={u}>
-              {u === base ? `${u} (base)` : u}
+          {own.map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
             </option>
           ))}
         </optgroup>

@@ -342,6 +342,12 @@ export function AppShell({ children }: { children: ReactNode }) {
         );
         if (handled) return;
       }
+      // Pedido a proveedor abierto: si el código existe, la ventana lo agrega directo al pedido.
+      if (
+        !window.dispatchEvent(new CustomEvent<string>('supplier-order:barcode-scan', { detail: code, cancelable: true }))
+      ) {
+        return;
+      }
       const hit = searchIndex.findByBarcode(code);
       if (isPosFocus && directPosScan && hit) {
         // Solo confirmar «Agregado» si realmente se agregó (si supera el stock, queda solo la advertencia)
