@@ -366,7 +366,7 @@ export function QuotesPage() {
     <div class="grand"><span>TOTAL:</span><span>${escapeHtml(formatMoney(q.subtotal - q.discount_total))}</span></div>
   </div>
   <div class="note">
-    Documento informativo sujeto a disponibilidad de existencias al momento de facturar. Precios válidos hasta ${escapeHtml(q.valid_until)}.
+    Documento informativo sujeto a disponibilidad de existencias al momento de facturar.
   </div>
   <script>window.onload = function() { window.print(); };</script>
 </body>
