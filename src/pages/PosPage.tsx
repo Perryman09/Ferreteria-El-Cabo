@@ -652,18 +652,20 @@ export function PosPage() {
 
       const { doc, queuedOffline } = await processPosSale(payload, selectedRegister.id);
 
+      // La gaveta se abre sin detener el ticket.
       if (cashPaymentAmount > 0) {
-        const kick = await kickCashDrawer(selectedRegister.drawer_pin);
-        if (!kick.ok && getHardwareConfig().transport !== 'none') {
-          void logClientAuditEvent(
-            'pos.drawer_failed',
-            'sales',
-            doc.sale.id,
-            { folio: doc.sale.folio, message: kick.message },
-            selectedRegister.id,
-          );
-          notify(`Venta registrada, pero CAJA 3 reportó: ${kick.message}`, 'warn');
-        }
+        void kickCashDrawer(selectedRegister.drawer_pin).then((kick) => {
+          if (!kick.ok && getHardwareConfig().transport !== 'none') {
+            void logClientAuditEvent(
+              'pos.drawer_failed',
+              'sales',
+              doc.sale.id,
+              { folio: doc.sale.folio, message: kick.message },
+              selectedRegister.id,
+            );
+            notify(`Venta registrada, pero CAJA 3 reportó: ${kick.message}`, 'warn');
+          }
+        });
       }
 
       setProcessModalOpen(false);
@@ -674,7 +676,10 @@ export function PosPage() {
       setUnlockedPrices({});
       setQtyDrafts({});
 
-      await Promise.all([refreshCatalog(), refreshCustomers(), refreshSession()]);
+      // La venta ya está guardada: stock, clientes y gaveta se actualizan en segundo plano.
+      void Promise.all([refreshCatalog(), refreshCustomers(), refreshSession()]).catch(() => {
+        notify('Venta guardada, pero no se pudo actualizar la pantalla. Recargue antes de seguir.', 'warn');
+      });
 
       const okTitle = queuedOffline
         ? `Venta #${doc.sale.folio} guardada en cola offline`
