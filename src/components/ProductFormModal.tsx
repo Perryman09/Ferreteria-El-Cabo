@@ -457,6 +457,7 @@ export function ProductFormModal({
         subcategory_id: subcategoryId || null,
         base_unit_id: baseUnitId || null,
         cost: effectiveCost,
+        original_cost: editProduct?.cost ?? null,
         price,
         price2,
         price3,

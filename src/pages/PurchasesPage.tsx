@@ -41,7 +41,7 @@ import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 import { AutocompleteSearch, type AutocompleteSuggestion } from '@/components/ui/AutocompleteSearch';
 import { DateRangeFilter } from '@/components/ui/DateRangeFilter';
-import { makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
+import { toLocalDayKey, makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
 import { InfoCell, LargeModal } from '@/components/ui/LargeModal';
 import { PurchaseDeleteModal, PurchaseEditModal } from '@/components/PurchaseEditModal';
 import { toErrorMessage } from '@/services/syncEngine';
@@ -104,7 +104,7 @@ export function PurchasesPage() {
   // Formulario de Nueva Compra
   const [supplierId, setSupplierId] = useState('');
   const [invoiceNumber, setInvoiceNumber] = useState('');
-  const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [invoiceDate, setInvoiceDate] = useState(() => toLocalDayKey(new Date()));
   const [updateCost, setUpdateCost] = useState(true);
   const [costMethod, setCostMethod] = useState<'average' | 'last'>('average');
   const [notes, setNotes] = useState('');
@@ -319,7 +319,7 @@ export function PurchasesPage() {
   const resetPurchaseForm = () => {
     setSupplierId('');
     setInvoiceNumber('');
-    setInvoiceDate(new Date().toISOString().slice(0, 10));
+    setInvoiceDate(toLocalDayKey(new Date()));
     setNotes('');
     setProductSearchQ('');
     setLines([]);

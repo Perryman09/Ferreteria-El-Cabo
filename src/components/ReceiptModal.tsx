@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { FileDown, MessageCircle, Printer, X } from 'lucide-react';
 import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
 import { formatMoney, formatNumber, formatQty, round2 } from '@/lib/money';
+import { saleFolioLabel } from '@/lib/saleFolio';
 import { triggerThermalPrint } from '@/services/hardwareService';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
@@ -74,7 +75,7 @@ export function formatQtyWithUnit(item: SaleLine, unitOf?: SaleUnitResolver): st
 /** Datos comunes de la factura (PDF y vista digital), con la misma estructura que la cotización. */
 function saleInvoiceData(doc: SaleDocument, unitOf?: SaleUnitResolver) {
   const { sale, items, payments, customer, cashier_name } = doc;
-  const folioStr = String(sale.folio).padStart(5, '0');
+  const folioStr = saleFolioLabel(sale, 5);
   const dateStr = new Date(sale.created_at).toLocaleString('es-NI', {
     day: '2-digit',
     month: '2-digit',
@@ -233,7 +234,7 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
     hour: '2-digit',
     minute: '2-digit',
   });
-  const folio = `VTA-${String(sale.folio).padStart(4, '0')}`;
+  const folio = `VTA-${saleFolioLabel(sale, 4)}`;
   const paymentSummary = payments.map((p) => METHOD_LABEL[p.method] ?? p.method).join(' + ') || 'Efectivo';
   const subtotal = sale.total + sale.discount_total;
   const phone = branch.phone?.trim();
@@ -433,7 +434,7 @@ export function ReceiptModal({ doc, autoPrint = false, onClose }: ReceiptModalPr
           >
             <div>
               <h2 className="text-base font-bold">
-                Ticket #{String(doc.sale.folio).padStart(6, '0')}
+                Ticket #{saleFolioLabel(doc.sale, 6)}
                 {doc.isReprint ? ' (Copia / Reimpresión)' : ''}
               </h2>
               <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>

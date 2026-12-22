@@ -19,6 +19,11 @@ export function round3(qty: number): number {
   return qty >= 0 ? Math.round(qty * 1000 + EPS) / 1000 : -Math.round(-qty * 1000 + EPS) / 1000;
 }
 
+/** Precisión del inventario en la base (numeric con 6 decimales). */
+export function round6(qty: number): number {
+  return qty >= 0 ? Math.round(qty * 1e6 + EPS) / 1e6 : -Math.round(-qty * 1e6 + EPS) / 1e6;
+}
+
 const currencyFmt = new Intl.NumberFormat('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const qtyFmt = new Intl.NumberFormat('es-NI', { maximumFractionDigits: 3 });
 

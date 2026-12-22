@@ -10,7 +10,8 @@
  *   se reemplazan sus referencias en el resto de la cola por el id real devuelto.
  * - Nunca modifica el esquema de la BD ni depende de cambios en RLS.
  */
-import { isNetworkError, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { getCachedAuthUser, isNetworkError, isSupabaseConfigured, supabase } from '@/lib/supabase';
+import { hasAuditSchema } from '@/lib/serverSchema';
 import type { Json } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import {
@@ -252,12 +253,15 @@ const handlers: Record<string, Handler> = {
       p_breakdown: (item.payload.breakdown ?? []) as Json,
       p_reason: String(item.payload.reason ?? ''),
       ...(Number(item.payload.amount) > 0 ? { p_amount: Number(item.payload.amount) } : {}),
+      ...(hasAuditSchema() && item.payload.clientUuid ? { p_client_uuid: String(item.payload.clientUuid) } : {}),
     });
     if (error) throw error;
   },
   'sale:create': async (item) => {
     // process_pos_sale es idempotente por client_uuid: si la venta ya existe devuelve el documento.
-    const { data, error } = await supabase.rpc('process_pos_sale', { p_payload: item.payload as unknown as Json });
+    const { data, error } = await supabase.rpc('process_pos_sale', {
+      p_payload: { ...item.payload, ...(item.userId ? { sold_by: item.userId } : {}) } as unknown as Json,
+    });
     if (error) {
       if (isUniqueViolation(error) && isPrimaryKeyConflict(error)) {
         const { data: found } = await supabase
@@ -350,6 +354,18 @@ async function resolveUniqueConflict(item: SyncQueueItem, err: unknown): Promise
 
 let running: Promise<SyncResult> | null = null;
 
+/** Id del turno de caja al que pertenece una operación de la cola (null si no toca la caja). */
+function sessionOf(item: SyncQueueItem): string | null {
+  if (item.entity === 'cash_session') return item.action === 'create' ? item.tempLocalId : String(item.payload.sessionId ?? '') || null;
+  if (item.entity === 'audit_event') return null;
+  return String(item.payload.session_id ?? item.payload.sessionId ?? '') || null;
+}
+
+/** Operaciones de un turno que siguen en este equipo sin subir: mientras existan, el cierre no cuadraría. */
+export async function pendingSessionOps(sessionId: string): Promise<SyncQueueItem[]> {
+  return (await listSyncQueue()).filter((i) => sessionOf(i) === sessionId);
+}
+
 export interface SyncResult {
   synced: number;
   remaining: number;
@@ -401,18 +417,40 @@ async function runQueue(opts: { refreshAuth: boolean }): Promise<SyncResult> {
     return { synced, remaining: state.pending + state.failed, failed: state.failed, lastError: state.lastError };
   }
 
-  const queue = (await listSyncQueue()).filter((i) => i.status !== 'failed');
+  const stored = await listSyncQueue();
+  const queue = stored.filter((i) => i.status !== 'failed');
   const blockedTempIds = new Set<string>();
   // Ids temporales de ítems fallidos: los hijos que los referencian esperan a que se resuelvan.
-  for (const f of state.items.filter((i) => i.status === 'failed')) {
+  for (const f of stored.filter((i) => i.status === 'failed')) {
     if (f.tempLocalId) blockedTempIds.add(f.tempLocalId);
   }
 
+  const { data: auth } = await supabase.auth.getSession();
+  const currentUserId = auth.session?.user.id ?? null;
+  const cachedUser = getCachedAuthUser();
+  const isAdmin = cachedUser?.id === currentUserId && cachedUser?.role === 'admin';
+
   for (const original of queue) {
     // Releer el ítem: un remap previo pudo cambiar su payload.
-    const fresh = (await listSyncQueue()).find((i) => i.queueId === original.queueId);
+    const currentQueue = await listSyncQueue();
+    const fresh = currentQueue.find((i) => i.queueId === original.queueId);
     if (!fresh) continue;
     let item = fresh;
+    if (item.userId && currentUserId && item.userId !== currentUserId && !isAdmin) {
+      await updateSyncItem(item.queueId, {
+        lastError: 'En espera: la hizo otro usuario. Se subirá cuando él o un administrador inicie sesión en este equipo.',
+      });
+      if (item.tempLocalId) blockedTempIds.add(item.tempLocalId);
+      continue;
+    }
+    if (item.entity === 'cash_session' && item.action === 'update') {
+      const sid = sessionOf(item);
+      if (currentQueue.some((i) => i.queueId !== item.queueId && i.createdAt <= item.createdAt && sessionOf(i) === sid)) {
+        lastError = 'El cierre de caja espera a que suban las operaciones anteriores de ese turno.';
+        await updateSyncItem(item.queueId, { lastError });
+        continue;
+      }
+    }
     const serialized = JSON.stringify(item.payload);
     if ([...blockedTempIds].some((t) => serialized.includes(t))) {
       await updateSyncItem(item.queueId, { lastError: 'En espera: depende de una operación anterior con error.' });
@@ -474,6 +512,12 @@ async function runQueue(opts: { refreshAuth: boolean }): Promise<SyncResult> {
   return { synced, remaining: state.pending + state.failed, failed: state.failed, lastError };
 }
 
+/** Candado entre pestañas: dos ventanas abiertas no suben la misma cola a la vez. */
+function withQueueLock<T>(run: () => Promise<T>, busy: () => Promise<T>): Promise<T> {
+  if (typeof navigator === 'undefined' || !navigator.locks) return run();
+  return navigator.locks.request('fec-sync-queue', { ifAvailable: true }, (lock) => (lock ? run() : busy())) as Promise<T>;
+}
+
 /** Sincroniza la cola ahora (con candado: nunca dos corridas en paralelo). */
 export async function syncNow(opts: { refreshAuth?: boolean } = {}): Promise<SyncResult> {
   if (running) return running;
@@ -484,7 +528,13 @@ export async function syncNow(opts: { refreshAuth?: boolean } = {}): Promise<Syn
   setState({ syncing: true });
   running = (async () => {
     try {
-      const res = await runQueue({ refreshAuth: Boolean(opts.refreshAuth) });
+      const res = await withQueueLock(
+        () => runQueue({ refreshAuth: Boolean(opts.refreshAuth) }),
+        async () => {
+          await refreshSyncState();
+          return { synced: 0, remaining: state.pending + state.failed, failed: state.failed, lastError: null };
+        },
+      );
       if (res.synced > 0 || res.remaining === 0) {
         const now = new Date().toISOString();
         localStorage.setItem('fec_last_sync_at', now);

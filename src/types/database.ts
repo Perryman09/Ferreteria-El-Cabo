@@ -33,6 +33,9 @@ export type BranchRow = {
   receipt_footer: string;
   default_tax_rate: number;
   allow_negative_stock: boolean;
+  /** Límites de devolución para quien no puede anular ventas (faltan en bases sin actualizar). */
+  return_max_days?: number;
+  return_max_amount?: number;
   created_at: string;
 };
 
@@ -591,7 +594,7 @@ export type Database = {
       normalize_search: { Args: { p: string }; Returns: string };
       open_cash_session: { Args: { p_register_id: string; p_breakdown: Json }; Returns: CashSessionRow };
       register_cash_movement: {
-        Args: { p_session_id: string; p_type: 'deposit' | 'withdrawal'; p_breakdown: Json; p_reason: string; p_amount?: number };
+        Args: { p_session_id: string; p_type: 'deposit' | 'withdrawal'; p_breakdown: Json; p_reason: string; p_amount?: number; p_client_uuid?: string };
         Returns: CashMovementRow;
       };
       cash_session_summary: { Args: { p_session_id: string }; Returns: Json };
@@ -612,6 +615,8 @@ export type Database = {
       delete_product: { Args: { p_product_id: string }; Returns: string };
       delete_supplier: { Args: { p_supplier_id: string }; Returns: string };
       delete_customer: { Args: { p_customer_id: string }; Returns: string };
+      save_product: { Args: { p_payload: Json }; Returns: Json };
+      admin_create_user: { Args: { p_payload: Json }; Returns: Json };
       admin_manage_user: { Args: { p_payload: Json }; Returns: Json };
       apply_inventory_count: { Args: { p_count_id: string }; Returns: Json };
       register_credit_payment: { Args: { p_payload: Json }; Returns: Json };

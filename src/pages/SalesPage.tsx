@@ -580,7 +580,15 @@ export function SalesPage() {
       for (const item of doc.items) initQtys[item.id] = 0;
       setReturnQtys(initQtys);
       setReturnReason('');
-      setRefundMethod(doc.customer ? 'store_credit' : 'transfer');
+      // Por defecto se devuelve por el mismo medio con que se pagó la mayor parte de la venta.
+      const mainPayment = [...doc.payments].sort((a, b) => b.amount - a.amount)[0]?.method;
+      setRefundMethod(
+        mainPayment === 'cash' || mainPayment === 'card' || mainPayment === 'transfer'
+          ? mainPayment
+          : doc.customer
+            ? 'store_credit'
+            : 'cash',
+      );
       setRefundCounts(emptyDenominationCounts(denominations));
       setIsVoid(false);
     } catch (err) {
@@ -1546,7 +1554,7 @@ export function SalesPage() {
                     </option>
                     <option value="transfer">Reembolso por transferencia</option>
                     <option value="card">Reversión a tarjeta</option>
-                    <option value="cash">Efectivo de gaveta (excepción autorizada)</option>
+                    <option value="cash">Efectivo de gaveta</option>
                   </select>
                 </div>
               </div>

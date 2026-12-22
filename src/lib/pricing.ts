@@ -1,4 +1,4 @@
-import { round2, round3 } from './money';
+import { round2, round6 } from './money';
 
 /**
  * Regla de negocio: las ventas y cotizaciones NO llevan IVA; el precio de venta es final.
@@ -70,6 +70,18 @@ export interface PricedLineResult {
   profit: number;
 }
 
+/**
+ * Unidades base que descuenta una línea. Un factor como 0.1667 es 1/6 redondeado: se usa la fracción exacta
+ * para que seis metros de un tubo de 6 m descuenten un tubo completo (igual que base_quantity en la base).
+ */
+export function toBaseQuantity(quantity: number, factor: number): number {
+  if (factor > 0 && factor < 1) {
+    const parts = Math.round(1 / factor);
+    if (Math.abs(Math.round(1e4 / parts) / 1e4 - factor) < 1e-9) return round6(quantity / parts);
+  }
+  return round6(quantity * factor);
+}
+
 /** Replica con exactitud el cálculo por línea de process_pos_sale en PostgreSQL (ventas sin IVA). */
 export function priceCartLine(line: PricedLineInput): PricedLineResult {
   const gross = round2(line.quantity * line.unitPrice);
@@ -78,7 +90,7 @@ export function priceCartLine(line: PricedLineInput): PricedLineResult {
   const taxRate = salesTaxRate(line.isTaxable, line.taxRate);
   const taxAmount = round2((subtotal * taxRate) / 100);
   const total = round2(subtotal + taxAmount);
-  const baseQuantity = round3(line.quantity * line.factor);
+  const baseQuantity = toBaseQuantity(line.quantity, line.factor);
   const unitCost = line.unitCostBase * line.factor;
   const costTotal = round2(unitCost * line.quantity);
   const profit = round2(subtotal - costTotal);

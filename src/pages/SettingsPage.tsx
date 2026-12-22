@@ -136,6 +136,8 @@ export function SettingsPage() {
     receipt_footer: '',
     default_tax_rate: 15,
     allow_negative_stock: false,
+    return_max_days: 15,
+    return_max_amount: 1000,
   });
 
   const [regName, setRegName] = useState('');
@@ -172,6 +174,8 @@ export function SettingsPage() {
       receipt_footer: ctx.branch.receipt_footer,
       default_tax_rate: ctx.branch.default_tax_rate,
       allow_negative_stock: ctx.branch.allow_negative_stock,
+      return_max_days: ctx.branch.return_max_days ?? 15,
+      return_max_amount: ctx.branch.return_max_amount ?? 1000,
     });
     void loadUsers();
   }, [ctx, loadUsers]);
@@ -301,6 +305,8 @@ export function SettingsPage() {
         receipt_footer: branchForm.receipt_footer.trim(),
         default_tax_rate: branchForm.default_tax_rate,
         allow_negative_stock: branchForm.allow_negative_stock,
+        return_max_days: Math.max(0, Math.round(branchForm.return_max_days || 0)),
+        return_max_amount: Math.max(0, branchForm.return_max_amount || 0),
       });
       await refreshAll();
       notify('Configuración de sucursal y pie de ticket actualizada.', 'ok');
@@ -751,6 +757,32 @@ export function SettingsPage() {
                   Permitir facturar con inventario negativo
                 </label>
               </div>
+              {ctx.branch.return_max_days !== undefined && (
+                <>
+                  <div>
+                    <label className="mb-1 block text-sm font-bold">Días máximos para devolver (sin administrador)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      className="field-input text-sm font-semibold tabular-nums"
+                      value={branchForm.return_max_days}
+                      onChange={(e) => setBranchForm({ ...branchForm, return_max_days: Number(e.target.value) })}
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-sm font-bold">Monto máximo por devolución (sin administrador, C$)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      className="field-input text-sm font-semibold tabular-nums"
+                      value={branchForm.return_max_amount}
+                      onChange={(e) => setBranchForm({ ...branchForm, return_max_amount: Number(e.target.value) })}
+                    />
+                  </div>
+                </>
+              )}
               <div className="sm:col-span-2">
                 <label className="mb-1 block text-xs font-bold">Política de cambios en pie de ticket térmico 80 mm</label>
                 <textarea
@@ -936,10 +968,10 @@ export function SettingsPage() {
                     />
                     <input
                       required={!userForm.id}
-                      minLength={6}
+                      minLength={8}
                       type={showPassword ? 'text' : 'password'}
                       className="field-input pr-10 pl-9 text-sm"
-                      placeholder={userForm.id ? 'Dejar vacío para no cambiar' : 'Mínimo 6 caracteres'}
+                      placeholder={userForm.id ? 'Dejar vacío para no cambiar' : 'Mínimo 8 caracteres'}
                       value={userForm.password}
                       onChange={(e) => setUserForm({ ...userForm, password: e.target.value })}
                     />

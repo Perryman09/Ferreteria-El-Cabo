@@ -89,7 +89,9 @@ export function MiniSparkline({
 export function ProfitLossChart({
   data,
   granularityLabel,
+  showProfit,
 }: {
+  showProfit: boolean;
   data: TimeSeriesPoint[];
   granularityLabel: string;
 }) {
@@ -104,7 +106,7 @@ export function ProfitLossChart({
     <div className="flex h-full flex-col justify-between">
       <div className="mb-4 flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h2 className="text-sm font-semibold">Ventas, Ganancia y Margen de Ganancia</h2>
+          <h2 className="text-sm font-semibold">{showProfit ? 'Ventas, Ganancia y Margen de Ganancia' : 'Ventas'}</h2>
           <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
             Estado de resultados operativo ({granularityLabel})
           </p>
@@ -115,14 +117,18 @@ export function ProfitLossChart({
             <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: 'var(--chart-revenue)' }} />
             Ventas
           </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: 'var(--chart-profit)' }} />
-            Ganancia (utilidad bruta)
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-0.5 w-3.5 rounded" style={{ backgroundColor: 'var(--brand-amber)' }} />
-            Margen %
-          </span>
+          {showProfit && (
+            <>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2.5 w-2.5 rounded-full" style={{ backgroundColor: 'var(--chart-profit)' }} />
+                Ganancia (utilidad bruta)
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-0.5 w-3.5 rounded" style={{ backgroundColor: 'var(--brand-amber)' }} />
+                Margen %
+              </span>
+            </>
+          )}
         </div>
       </div>
 
@@ -195,14 +201,18 @@ export function ProfitLossChart({
                           <span style={{ color: 'var(--ink-muted)' }}>Ventas:</span>
                           <span className="font-semibold">{formatMoney(row.revenue)}</span>
                         </div>
-                        <div className="flex items-center justify-between gap-4 font-semibold" style={{ color: 'var(--ok-ink)' }}>
-                          <span>Ganancia:</span>
-                          <span>{formatMoney(row.profit)}</span>
-                        </div>
-                        <div className="flex items-center justify-between gap-4 font-semibold">
-                          <span style={{ color: 'var(--ink-muted)' }}>Margen de ganancia:</span>
-                          <span>{margin}%</span>
-                        </div>
+                        {showProfit && (
+                          <>
+                            <div className="flex items-center justify-between gap-4 font-semibold" style={{ color: 'var(--ok-ink)' }}>
+                              <span>Ganancia:</span>
+                              <span>{formatMoney(row.profit)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-4 font-semibold">
+                              <span style={{ color: 'var(--ink-muted)' }}>Margen de ganancia:</span>
+                              <span>{margin}%</span>
+                            </div>
+                          </>
+                        )}
                       </div>
                     </div>
                   );
@@ -210,6 +220,7 @@ export function ProfitLossChart({
               />
               <Bar yAxisId="money" dataKey="revenue" name="Ventas" fill="var(--chart-revenue)" radius={[5, 5, 0, 0]} maxBarSize={30} />
               <Area
+                hide={!showProfit}
                 yAxisId="money"
                 type="monotone"
                 dataKey="profit"
@@ -219,6 +230,7 @@ export function ProfitLossChart({
                 fill="url(#profitFill)"
               />
               <Line
+                hide={!showProfit}
                 yAxisId="pct"
                 type="monotone"
                 dataKey="marginPct"
@@ -408,7 +420,9 @@ export function SemiGaugeChart({
 export function CategoryPerformanceChart({
   data,
   onSelectCategory,
+  showProfit,
 }: {
+  showProfit: boolean;
   data: CategoryBreakdownPoint[];
   onSelectCategory: (categoryId: string) => void;
 }) {
@@ -417,7 +431,7 @@ export function CategoryPerformanceChart({
   return (
     <div className="flex h-full flex-col justify-between">
       <div className="mb-3">
-        <h2 className="text-sm font-semibold">Ventas y Margen por Categoría</h2>
+        <h2 className="text-sm font-semibold">{showProfit ? 'Ventas y Margen por Categoría' : 'Ventas por Categoría'}</h2>
         <p className="text-xs" style={{ color: 'var(--ink-muted)' }}>
           Ingresos netos y rentabilidad real por categoría ferretera
         </p>
@@ -445,12 +459,14 @@ export function CategoryPerformanceChart({
                   <span className="truncate font-semibold">{cat.name}</span>
                   <div className="flex items-center gap-2 shrink-0">
                     <span className="font-semibold">{formatMoney(cat.revenue)}</span>
-                    <span
-                      className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
-                      style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
-                    >
-                      {cat.marginPct.toFixed(1)}% mg
-                    </span>
+                    {showProfit && (
+                      <span
+                        className="rounded-full px-1.5 py-0.5 text-[10px] font-semibold"
+                        style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
+                      >
+                        {cat.marginPct.toFixed(1)}% mg
+                      </span>
+                    )}
                   </div>
                 </div>
                 <div

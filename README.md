@@ -4,11 +4,11 @@ Sistema web Serverless construido con **React 18 + TypeScript estricto + Vite + 
 
 ## Requisitos de entorno
 
-1. Cree un proyecto en Supabase y ejecute el archivo completo `supabase/schema.sql` en el **SQL Editor**.
+1. Cree un proyecto en Supabase y ejecute el archivo completo `supabase/schema_completo.sql` en el **SQL Editor**.
 2. Copie `.env.example` a `.env.local` y complete:
    - `VITE_SUPABASE_URL`
    - `VITE_SUPABASE_ANON_KEY`
-3. El primer usuario registrado en la pantalla de acceso se activa automáticamente con el rol `admin`. Los siguientes usuarios quedan pendientes hasta que un administrador los habilite en **Configuración y Roles**.
+3. El primer usuario de un proyecto vacío se registra entrando a `/?registro=1` y se activa automáticamente con el rol `admin`. Los siguientes usuarios los crea un administrador en **Usuarios**.
 4. Si aún no ha configurado las variables de Supabase, puede evaluar todos los módulos en el navegador mediante el botón **Operar en modo local del navegador (IndexedDB)**.
 
 ## Comandos

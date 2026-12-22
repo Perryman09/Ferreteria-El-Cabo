@@ -25,6 +25,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { exportToPdf, exportToPdfFile, exportToXlsx, type ExportColumn, type PdfExportParams } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
+import { toLocalDayKey } from '@/lib/dateRange';
 import { priceCartLine } from '@/lib/pricing';
 import { cancelQuote, createQuote, fetchQuoteById, fetchQuotes, quoteValidUntil, updateQuote } from '@/services/posBackend';
 import type { QuoteItemRow, QuoteRow } from '@/types/database';
@@ -108,7 +109,7 @@ export function QuotesPage() {
     if (editingQuote) formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [editingQuote]);
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toLocalDayKey(new Date());
 
   const itemsByQuoteId = useMemo(() => {
     const map = new Map<string, QuoteItemRow[]>();
@@ -452,9 +453,9 @@ export function QuotesPage() {
   <div class="note">
     Documento informativo sujeto a disponibilidad de existencias al momento de facturar.
   </div>
-  <script>window.onload = function() { window.print(); };</script>
 </body>
 </html>`);
+    win.onload = () => win.print();
     win.document.close();
   };
 
@@ -484,7 +485,7 @@ export function QuotesPage() {
   const quoteStatusLabel = (q: QuoteRow) => {
     if (q.status === 'converted') return 'Facturada';
     if (q.status === 'cancelled') return 'Cancelada';
-    const today = new Date().toISOString().slice(0, 10);
+    const today = toLocalDayKey(new Date());
     return q.valid_until < today ? 'Vencida' : 'Vigente';
   };
   const quoteExportCols: ExportColumn<QuoteRow>[] = [

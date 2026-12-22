@@ -8,6 +8,8 @@
  *  - `sync_queue`: cola FIFO persistente de operaciones pendientes de subir a Supabase.
  */
 
+import { getCachedAuthUser } from '@/lib/supabase';
+
 const DB_NAME = 'ferreteria_el_cabo_offline';
 const DB_VERSION = 1;
 const SNAPSHOTS = 'cache_snapshots';
@@ -44,6 +46,8 @@ export interface SyncQueueItem {
   lastError: string | null;
   /** Descripción corta para el panel de sincronización. */
   label: string;
+  /** Usuario que hizo la operación: solo él (o un administrador) la sube, para no registrarla a nombre de otro. */
+  userId?: string | null;
 }
 
 export interface SnapshotRecord<T = unknown> {
@@ -150,6 +154,7 @@ export async function enqueueSync(input: EnqueueInput): Promise<SyncQueueItem> {
     retries: 0,
     lastError: null,
     label: input.label,
+    userId: getCachedAuthUser()?.id ?? null,
   };
   if (!hasIdb()) throw new Error('El navegador no permite almacenamiento local (IndexedDB) para trabajar sin conexión.');
   const db = await openDb();

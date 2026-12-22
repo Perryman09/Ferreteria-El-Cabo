@@ -13,6 +13,7 @@ import { PillTabs } from '@/components/dashboard/PillTabs';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
+import { toLocalDayKey } from '@/lib/dateRange';
 import {
   fetchDeadStockReport,
   fetchReceivablesReport,
@@ -37,9 +38,9 @@ export function ReportsPage() {
   const [fromDate, setFromDate] = useState(() => {
     const d = new Date();
     d.setDate(d.getDate() - 30);
-    return d.toISOString().slice(0, 10);
+    return toLocalDayKey(d);
   });
-  const [toDate, setToDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [toDate, setToDate] = useState(() => toLocalDayKey(new Date()));
   const [groupBy, setGroupBy] = useState<'day' | 'brand' | 'category' | 'subcategory' | 'product'>('category');
   const [deadDays, setDeadDays] = useState(60);
 

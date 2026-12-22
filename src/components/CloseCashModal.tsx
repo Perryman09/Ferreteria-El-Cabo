@@ -264,6 +264,14 @@ export function CloseCashModal({
                   <span className="tabular-nums">-{formatMoney(summary?.returns_total ?? 0)}</span>
                 </div>
               )}
+              {(['cash', 'card', 'transfer', 'store_credit'] as const)
+                .filter((k) => (summary?.returns_by_method?.[k] ?? 0) > 0)
+                .map((k) => (
+                  <div key={k} className="flex items-center justify-between pl-6 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                    <span>{{ cash: 'En efectivo', card: 'A tarjeta', transfer: 'Por transferencia', store_credit: 'Nota de crédito' }[k]}</span>
+                    <span className="tabular-nums">-{formatMoney(summary?.returns_by_method?.[k] ?? 0)}</span>
+                  </div>
+                ))}
             </div>
           </div>
 

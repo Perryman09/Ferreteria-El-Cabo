@@ -131,6 +131,8 @@ export interface PosSalePayload {
   quote_id?: string | null;
   notes?: string;
   offline?: boolean;
+  /** Momento real de una venta hecha sin conexión. */
+  occurred_at?: string;
   items: Array<{
     product_id: string;
     presentation_id?: string | null;
@@ -171,6 +173,7 @@ export interface CashSessionSummary {
   discount_total: number;
   by_method: Partial<Record<PaymentMethod, number>>;
   returns_total: number;
+  returns_by_method?: Partial<Record<'cash' | 'card' | 'transfer' | 'store_credit', number>>;
   credit_payments_total: number;
   movements: Array<{ type: 'deposit' | 'withdrawal'; amount: number; reason: string | null; created_at: string }>;
   cash_by_type: Record<string, number>;

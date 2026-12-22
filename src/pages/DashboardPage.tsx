@@ -44,6 +44,7 @@ import { ProductFormModal } from '@/components/ProductFormModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, type ExportColumn } from '@/lib/exportUtils';
 import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
+import { toLocalDayKey } from '@/lib/dateRange';
 import { normalizeSearch } from '@/lib/search';
 import {
   fetchDashboardRawDataset,
@@ -199,6 +200,9 @@ export function DashboardPage() {
 
   const [filters, setFilters] = useState<DashboardFilters>(() => ({ ...DEFAULT_FILTERS, customFrom: localDay(), customTo: localDay() }));
   const [opsTab, setOpsTab] = useState<OpsTableTab>('top_products');
+  // Mismo criterio que can_view_cost() en la base: sin permiso los costos llegan en 0 y no se muestran.
+  const canViewCost =
+    hasPermission('reports.view') || hasPermission('catalog.edit_cost') || hasPermission('catalog.edit') || hasPermission('purchases.manage');
   const [topRankBy, setTopRankBy] = useState<'revenue' | 'profit' | 'units'>('revenue');
   const [reorderSubFilter, setReorderSubFilter] = useState<'all' | 'out' | 'low'>('all');
   const [stagnantDays, setStagnantDays] = useState<'30' | '60' | '90'>('30');
@@ -665,7 +669,7 @@ export function DashboardPage() {
     urgentReorderRows.sort((a, b) => Number(b.isOut) - Number(a.isOut) || a.stock - b.stock);
 
     // Cuentas por cobrar globales activas/vencidas
-    const todayStr = new Date().toISOString().slice(0, 10);
+    const todayStr = toLocalDayKey(new Date());
     let receivablesActive = 0;
     let receivablesOverdue = 0;
     let overdueInvoicesCount = 0;
@@ -898,14 +902,19 @@ export function DashboardPage() {
 
   const handleExportActiveTableCsv = () => {
     if (opsTab === 'top_products') {
-      const cols: ExportColumn<(typeof analytics.topProducts)[number]>[] = [
+      type TopCols = ExportColumn<(typeof analytics.topProducts)[number]>[];
+      const cols: TopCols = [
         { header: 'SKU', value: (r) => r.sku },
         { header: 'Producto', value: (r) => r.name },
         { header: 'Categoría', value: (r) => r.categoryName },
         { header: 'Unidades vendidas', value: (r) => r.units },
         { header: 'Ingresos (C$)', value: (r) => r.billed },
-        { header: 'Utilidad (C$)', value: (r) => r.profit },
-        { header: 'Margen %', value: (r) => r.marginPct },
+        ...(canViewCost
+          ? ([
+              { header: 'Utilidad (C$)', value: (r) => r.profit },
+              { header: 'Margen %', value: (r) => r.marginPct },
+            ] as TopCols)
+          : []),
         { header: 'Stock actual', value: (r) => (r.isKit ? 'KIT' : r.stock) },
       ];
       exportToCsv('dashboard-top-productos', cols, analytics.topProducts);
@@ -917,7 +926,7 @@ export function DashboardPage() {
         { header: 'Stock actual', value: (r) => r.stock },
         { header: 'Stock mínimo', value: (r) => r.minStock },
         { header: 'Pedido sugerido', value: (r) => r.suggestedOrder },
-        { header: 'Último costo (C$)', value: (r) => r.cost },
+        { header: 'Último costo (C$)', value: (r) => (canViewCost ? r.cost : '') },
         { header: 'Proveedor', value: (r) => r.supplierName },
       ];
       exportToCsv('dashboard-reposicion-urgente', cols, filteredReorderRows);
@@ -927,7 +936,7 @@ export function DashboardPage() {
         { header: 'Producto', value: (r) => r.name },
         { header: 'Categoría', value: (r) => r.categoryName },
         { header: 'Stock actual', value: (r) => r.stock },
-        { header: 'Capital inmovilizado (C$)', value: (r) => r.tiedCapital },
+        { header: 'Capital inmovilizado (C$)', value: (r) => (canViewCost ? r.tiedCapital : '') },
         { header: 'Días sin venta', value: (r) => r.daysIdle },
       ];
       exportToCsv(`dashboard-baja-rotacion-${stagnantDays}d`, cols, analytics.stagnantProducts);
@@ -1068,7 +1077,7 @@ export function DashboardPage() {
           </BentoCard>
 
           {/* 2. Utilidad Bruta con margen % */}
-          <BentoCard className="flex flex-col justify-between p-5">
+          {canViewCost && <BentoCard className="flex flex-col justify-between p-5">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-semibold" style={{ color: 'var(--ink-muted)' }}>
                 Utilidad Bruta
@@ -1089,7 +1098,7 @@ export function DashboardPage() {
               </span>
               {filters.comparePrevious && <DeltaBadge deltaPct={analytics.deltas.profit} />}
             </div>
-          </BentoCard>
+          </BentoCard>}
 
           {/* 3. Balance Operativo (Flujo Neto): cobrado por ventas − compras y egresos */}
           <BentoCard
@@ -1186,7 +1195,7 @@ export function DashboardPage() {
               <Boxes size={17} style={{ color: 'var(--ink-subtle)' }} />
             </div>
             <div className="mt-3 text-2xl font-bold tracking-tight">
-              <AnimatedCounter value={analytics.inventoryCostValue} format="currency" />
+              {canViewCost ? <AnimatedCounter value={analytics.inventoryCostValue} format="currency" /> : '—'}
             </div>
           </BentoCard>
 
@@ -1284,6 +1293,7 @@ export function DashboardPage() {
         <BentoGrid className="grid gap-4 lg:grid-cols-12">
           <BentoCard largeRadius className="p-5 lg:col-span-8">
             <ProfitLossChart
+              showProfit={canViewCost}
               data={analytics.timeSeries}
               granularityLabel={dateWindow.granularityLabel}
             />
@@ -1302,6 +1312,7 @@ export function DashboardPage() {
 
           <BentoCard largeRadius className="p-5 lg:col-span-7">
             <CategoryPerformanceChart
+              showProfit={canViewCost}
               data={analytics.categorySeries}
               onSelectCategory={(categoryId) => {
                 const already = filters.categoryIds.length === 1 && filters.categoryIds[0] === categoryId;
@@ -1367,7 +1378,7 @@ export function DashboardPage() {
                     onChange={setTopRankBy}
                     options={[
                       { value: 'revenue', label: 'Más Ingresos' },
-                      { value: 'profit', label: 'Más Utilidad' },
+                      ...(canViewCost ? [{ value: 'profit' as const, label: 'Más Utilidad' }] : []),
                       { value: 'units', label: 'Más Unidades' },
                     ]}
                   />
@@ -1428,8 +1439,8 @@ export function DashboardPage() {
                         <th>Categoría</th>
                         <th className="text-right">Unidades</th>
                         <th className="text-right">Ingresos</th>
-                        <th className="text-right">Utilidad</th>
-                        <th className="text-right">Margen %</th>
+                        {canViewCost && <th className="text-right">Utilidad</th>}
+                        {canViewCost && <th className="text-right">Margen %</th>}
                         <th className="text-right">Stock actual</th>
                       </tr>
                     </thead>
@@ -1448,20 +1459,20 @@ export function DashboardPage() {
                           <td style={{ color: 'var(--ink-muted)' }}>{row.categoryName}</td>
                           <td className="text-right font-medium tabular-nums">{formatQty(row.units)}</td>
                           <td className="text-right font-semibold tabular-nums">{formatMoney(row.billed)}</td>
-                          <td
+                          {canViewCost && <td
                             className="text-right font-semibold tabular-nums"
                             style={{ color: 'var(--ok-ink)' }}
                           >
                             {formatMoney(row.profit)}
-                          </td>
-                          <td className="text-right tabular-nums">
+                          </td>}
+                          {canViewCost && <td className="text-right tabular-nums">
                             <span
                               className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
                               style={{ backgroundColor: 'var(--ok-bg)', color: 'var(--ok-ink)' }}
                             >
                               {row.marginPct.toFixed(1)}%
                             </span>
-                          </td>
+                          </td>}
                           <td className="text-right font-medium tabular-nums">
                             {row.isKit ? 'Kit' : formatQty(row.stock)}
                           </td>
@@ -1521,9 +1532,9 @@ export function DashboardPage() {
                             {formatQty(row.stock)}
                           </td>
                           <td className="text-right tabular-nums">{formatQty(row.minStock)}</td>
-                          <td className="text-right tabular-nums">{formatMoney(row.cost)}</td>
+                          <td className="text-right tabular-nums">{canViewCost ? formatMoney(row.cost) : '—'}</td>
                           <td className="text-right font-semibold tabular-nums">
-                            {formatMoney(row.suggestedOrder * row.cost)} ({formatQty(row.suggestedOrder)} u.)
+                            {canViewCost && formatMoney(row.suggestedOrder * row.cost)} ({formatQty(row.suggestedOrder)} u.)
                           </td>
                           <td
                             className="text-right"
@@ -1576,7 +1587,7 @@ export function DashboardPage() {
                           <td style={{ color: 'var(--ink-muted)' }}>{row.categoryName}</td>
                           <td className="text-right tabular-nums">{formatQty(row.stock)}</td>
                           <td className="text-right font-semibold tabular-nums">
-                            {formatMoney(row.tiedCapital)}
+                            {canViewCost ? formatMoney(row.tiedCapital) : '—'}
                           </td>
                           <td className="text-right font-semibold tabular-nums" style={{ color: 'var(--warn-ink)' }}>
                             {row.daysIdle} días
@@ -1690,7 +1701,7 @@ export function DashboardPage() {
         }
         canEdit={hasPermission('catalog.edit')}
         canAdjust={hasPermission('inventory.adjust')}
-        canViewCost={hasPermission('catalog.edit_cost') || hasPermission('reports.view')}
+        canViewCost={canViewCost}
         canSell={hasPermission('pos.sell')}
         onClose={() => setProductModalId(null)}
         onViewProduct={(item) => {
@@ -1723,7 +1734,7 @@ export function DashboardPage() {
             {[
               { label: 'Unidades vendidas (período)', value: formatQty(productModalPerf?.units ?? 0) },
               { label: 'Ventas (período)', value: formatMoney(productModalPerf?.billed ?? productModalPerf?.revenue ?? 0) },
-              { label: 'Ganancia (período)', value: formatMoney(productModalPerf?.profit ?? 0) },
+              ...(canViewCost ? [{ label: 'Ganancia (período)', value: formatMoney(productModalPerf?.profit ?? 0) }] : []),
             ].map((c) => (
               <div
                 key={c.label}
@@ -1757,6 +1768,7 @@ export function DashboardPage() {
 
       {/* Drawer lateral deslizable para Ventas y Clientes */}
       <DetailDrawer
+        canViewCost={canViewCost}
         selection={drawerSelection}
         onClose={() => setDrawerSelection(null)}
         onReprintSale={(doc) => {

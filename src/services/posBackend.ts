@@ -1,5 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
-import { supabase, isSupabaseConfigured, isNetworkError, getCachedAuthUser } from '@/lib/supabase';
+import { supabase, supabaseAnonKey, supabaseUrl, isSupabaseConfigured, isNetworkError, getCachedAuthUser } from '@/lib/supabase';
 import { idbGet, idbSet, listOutbox, removeOutbox, type OutboxRecord } from '@/lib/offlineDb';
 import {
   enqueueSync,
@@ -9,11 +9,13 @@ import {
   setSnapshots,
   type SyncQueueItem,
 } from '@/services/offlineStore';
-import { ID_MAP_SNAPSHOT, reportConnectivity, syncNow, toErrorMessage } from '@/services/syncEngine';
+import { ID_MAP_SNAPSHOT, getSyncState, pendingSessionOps, reportConnectivity, syncNow, toErrorMessage } from '@/services/syncEngine';
+import { hasAuditSchema, readCosts, setSchemaVersion } from '@/lib/serverSchema';
+import { toLocalDayKey } from '@/lib/dateRange';
 import { breakdownTotal, compactBreakdown, lowCoinAlerts, mergeBreakdown, type Breakdown } from '@/lib/coinChange';
-import { round2, round3 } from '@/lib/money';
+import { round2, round3, round6 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
-import { priceCartLine } from '@/lib/pricing';
+import { priceCartLine, toBaseQuantity } from '@/lib/pricing';
 import type {
   AppRole,
   AuditLogRow,
@@ -293,12 +295,12 @@ function applyPendingToCatalog(bundle: CatalogBundle, queue: SyncQueueItem[]): C
         const p = byId.get(it.product_id);
         if (!p || p.is_kit) continue;
         const pres = it.presentation_id ? bundle.presentations.find((pp) => pp.id === it.presentation_id) : undefined;
-        p.stock = round3(p.stock - it.quantity * (pres?.factor ?? 1));
+        p.stock = round6(p.stock - toBaseQuantity(it.quantity, pres?.factor ?? 1));
       }
     } else if (item.entity === 'purchase' && item.action === 'create') {
       for (const it of (item.payload.items as Array<{ product_id: string; quantity: number; factor: number }>) ?? []) {
         const p = byId.get(it.product_id);
-        if (p) p.stock = round3(p.stock + it.quantity * (it.factor || 1));
+        if (p) p.stock = round6(p.stock + it.quantity * (it.factor || 1));
       }
     }
   }
@@ -944,7 +946,8 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
     const { data, error } = await supabase.rpc('get_my_context');
     if (error) throw error;
     if (!data || typeof data !== 'object') return null;
-    const raw = data as unknown as Omit<AppContextData, 'isLocalMode'>;
+    const raw = data as unknown as Omit<AppContextData, 'isLocalMode'> & { schema_version?: number };
+    setSchemaVersion(raw.schema_version);
     const ctx: AppContextData = {
       ...raw,
       denominations: filterSupportedDenominations(raw.denominations ?? []),
@@ -989,7 +992,7 @@ export async function fetchCatalogBundle(): Promise<CatalogBundle> {
   try {
     const [products, brands, categories, subcategories, units, suppliers, presentations, aliases, relations, kits, kitItems] =
       await Promise.all([
-        fetchAllPages((a, b) => supabase.from('products').select('*').order('name').order('id').range(a, b)),
+        fetchAllPages((a, b) => readCosts('products').select('*').order('name').order('id').range(a, b)),
         supabase.from('brands').select('*').order('name'),
         supabase.from('categories').select('*').order('name'),
         supabase.from('subcategories').select('*').order('name'),
@@ -997,9 +1000,9 @@ export async function fetchCatalogBundle(): Promise<CatalogBundle> {
         supabase.from('suppliers').select('*').order('name'),
         fetchAllPages((a, b) => supabase.from('product_presentations').select('*').order('sort').order('id').range(a, b)),
         fetchAllPages((a, b) => supabase.from('product_aliases').select('*').order('id').range(a, b)),
-        supabase.from('product_relations').select('*'),
+        fetchAllPages((a, b) => supabase.from('product_relations').select('*').order('product_id').order('related_id').order('relation').range(a, b)),
         supabase.from('product_kits').select('*'),
-        supabase.from('product_kit_items').select('*'),
+        fetchAllPages((a, b) => supabase.from('product_kit_items').select('*').order('id').range(a, b)),
       ]);
 
     for (const r of [products, brands, categories, subcategories, units, suppliers, presentations, aliases, relations, kits, kitItems]) {
@@ -1040,7 +1043,7 @@ export async function fetchCustomers(): Promise<CustomerRow[]> {
     return structuredClone(state.customers);
   }
   try {
-    const { data, error } = await supabase.from('customers').select('*').order('name');
+    const { data, error } = await fetchAllPages<CustomerRow>((a, b) => supabase.from('customers').select('*').order('name').order('id').range(a, b));
     if (error) throw error;
     reportConnectivity(true);
     const merged = applyPendingToCustomers(data ?? [], await pendingQueue());
@@ -1277,6 +1280,8 @@ export async function registerCashMovement(
   }
 
   sessionId = await resolveLocalId(sessionId);
+  // Mismo identificador en el envío directo y en la cola: si la red se corta a medio camino no se registra dos veces.
+  const clientUuid = uid();
   try {
     if (sessionId.startsWith('offline-')) throw new Error('offline: turno de caja pendiente de sincronizar');
     const { error } = await supabase.rpc('register_cash_movement', {
@@ -1285,6 +1290,7 @@ export async function registerCashMovement(
       p_breakdown: clean as unknown as Json,
       p_reason: reason.trim(),
       ...(amountOnly ? { p_amount: amount } : {}),
+      ...(hasAuditSchema() ? { p_client_uuid: clientUuid } : {}),
     });
     if (error) throw error;
     const active = await fetchActiveCashSession(registerId);
@@ -1299,7 +1305,7 @@ export async function registerCashMovement(
     await enqueueSync({
       entity: 'cash_movement',
       action: 'create',
-      payload: { sessionId, type, breakdown: clean, reason: reason.trim(), ...(amountOnly ? { amount } : {}) },
+      payload: { clientUuid, sessionId, type, breakdown: clean, reason: reason.trim(), ...(amountOnly ? { amount } : {}) },
       label: `${type === 'deposit' ? 'Ingreso' : 'Retiro'} de caja · ${money(amount)}`,
     });
     return { drawer: nextDrawer, queuedOffline: true };
@@ -1491,7 +1497,22 @@ export async function closeCashSessionBlind(
   }
 
   sessionId = await resolveLocalId(sessionId);
+  // No se cierra con operaciones del turno sin subir: quedarían fuera del cuadre y luego serían rechazadas.
+  let waiting = await pendingSessionOps(sessionId);
+  if (waiting.length > 0) {
+    await syncNow();
+    sessionId = await resolveLocalId(sessionId);
+    waiting = await pendingSessionOps(sessionId);
+    const blocker = waiting.find((i) => i.status === 'failed') ?? (getSyncState().online ? waiting[0] : undefined);
+    if (blocker) {
+      throw new Error(
+        `No se puede cerrar la caja: hay ${waiting.length} operación(es) de este turno sin subir. ` +
+          `«${blocker.label}»${blocker.lastError ? `: ${blocker.lastError}` : ''}. Abra el panel de sincronización y pulse Reintentar.`,
+      );
+    }
+  }
   try {
+    if (waiting.length > 0) throw new Error('offline: operaciones del turno pendientes de subir');
     if (sessionId.startsWith('offline-')) throw new Error('offline: turno abierto sin conexión');
     const { data, error } = await supabase.rpc('close_cash_session', {
       p_session_id: sessionId,
@@ -1601,11 +1622,13 @@ function localMoveStock(
 ): KardexMovementRow {
   const product = state.catalog.products.find((p) => p.id === productId);
   if (!product) throw new Error('Producto no encontrado');
-  if (checkStock && delta < 0 && !state.branch.allow_negative_stock && round3(product.stock + delta) < 0) {
+  // Residuo de redondeo de presentaciones fraccionadas: se lleva a cero exacto.
+  if (delta < 0 && product.stock > 0 && product.stock + delta >= -0.005 && product.stock + delta < 0.00005) delta = -product.stock;
+  if (checkStock && delta < 0 && !state.branch.allow_negative_stock && round6(product.stock + delta) < 0) {
     throw new Error(`Stock insuficiente para "${product.name}": disponible ${product.stock}, requerido ${-delta}`);
   }
   const before = product.stock;
-  const after = round3(before + delta);
+  const after = round6(before + delta);
   product.stock = after;
   const mov: KardexMovementRow = {
     id: state.counters.seq++,
@@ -1714,7 +1737,7 @@ function executeLocalPosSale(state: LocalStoreState, payload: PosSalePayload): S
         localMoveStock(
           state,
           comp.component_id,
-          -round3(comp.quantity * priced.baseQuantity),
+          -round6(comp.quantity * priced.baseQuantity),
           'sale',
           'sale',
           saleId,
@@ -1833,7 +1856,7 @@ function executeLocalPosSale(state: LocalStoreState, payload: PosSalePayload): S
 
   let dueDate: string | null = null;
   if (credit > 0 && customer) {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = toLocalDayKey(new Date());
     const overdue = state.sales
       .filter((s) => s.customer_id === customer.id && s.balance_due > 0 && s.due_date && s.due_date < today && s.status !== 'voided')
       .reduce((acc, s) => acc + s.balance_due, 0);
@@ -1845,7 +1868,7 @@ function executeLocalPosSale(state: LocalStoreState, payload: PosSalePayload): S
     customer.balance = round2(customer.balance + credit);
     const d = new Date();
     d.setDate(d.getDate() + customer.credit_days);
-    dueDate = d.toISOString().slice(0, 10);
+    dueDate = toLocalDayKey(d);
   }
 
   if (storeCredit > 0 && customer) {
@@ -2100,7 +2123,8 @@ export async function processPosSale(
     const customers = (await readSnap<CustomerRow[]>(SNAP.customers, 'cached_customers')) ?? [];
     if (!ctx || !cat || !sessCache?.session) throw err;
 
-    const offlinePayload: PosSalePayload = { ...payload, offline: true };
+    const now = new Date().toISOString();
+    const offlinePayload: PosSalePayload = { ...payload, offline: true, occurred_at: now };
     const cashPay = offlinePayload.payments.filter((p) => p.method === 'cash').reduce((a, b) => a + b.amount, 0);
     let nextDrawer = sessCache.drawer;
     if (cashPay > 0) {
@@ -2115,7 +2139,6 @@ export async function processPosSale(
       }
     }
 
-    const now = new Date().toISOString();
     let sub = 0;
     let disc = 0;
     let tax = 0;
@@ -2134,7 +2157,7 @@ export async function processPosSale(
         taxRate: prod.tax_rate,
         unitCostBase: prod.cost,
       });
-      prod.stock = round3(prod.stock - priced.baseQuantity);
+      prod.stock = round6(prod.stock - priced.baseQuantity);
       sub = round2(sub + priced.gross);
       disc = round2(disc + priced.discount);
       tax = round2(tax + priced.taxAmount);
@@ -2248,8 +2271,7 @@ export async function fetchSalesHistory(limit = 80): Promise<SaleRow[]> {
     const state = await getLocalState();
     return structuredClone(state.sales.slice(0, limit));
   }
-  const { data, error } = await supabase
-    .from('sales')
+  const { data, error } = await readCosts('sales')
     .select('*')
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -2305,7 +2327,7 @@ async function withOfflineSales(bundle: SalesHistoryBundle): Promise<SalesHistor
 
 async function fetchRemoteSalesHistoryBundle(limit: number): Promise<SalesHistoryBundle> {
   const [salesRes, returnsRes] = await Promise.all([
-    supabase.from('sales').select('*').order('created_at', { ascending: false }).limit(limit),
+    readCosts('sales').select('*').order('created_at', { ascending: false }).limit(limit),
     supabase.from('sale_returns').select('*').order('created_at', { ascending: false }).limit(limit),
   ]);
   if (salesRes.error) throw salesRes.error;
@@ -2317,7 +2339,9 @@ async function fetchRemoteSalesHistoryBundle(limit: number): Promise<SalesHistor
   const returnIds = returns.map((r) => r.id);
 
   const [itemsRes, paymentsRes, retItemsRes] = await Promise.all([
-    saleIds.length > 0 ? supabase.from('sale_items').select('*').in('sale_id', saleIds) : Promise.resolve({ data: [], error: null }),
+    saleIds.length > 0
+      ? fetchAllPages<SaleItemRow>((a, b) => readCosts('sale_items').select('*').in('sale_id', saleIds).order('id').range(a, b))
+      : Promise.resolve({ data: [], error: null }),
     saleIds.length > 0 ? supabase.from('sale_payments').select('*').in('sale_id', saleIds) : Promise.resolve({ data: [], error: null }),
     returnIds.length > 0 ? supabase.from('sale_return_items').select('*').in('return_id', returnIds) : Promise.resolve({ data: [], error: null }),
   ]);
@@ -2403,6 +2427,7 @@ export async function processSaleReturn(params: {
   refund_breakdown?: Breakdown;
   void?: boolean;
   items?: Array<{ sale_item_id: number; quantity: number }>;
+  client_uuid?: string;
 }): Promise<{ refund: number; applied_to_balance: number }> {
   if (!params.reason.trim()) throw new Error('El motivo es obligatorio');
 
@@ -2432,12 +2457,12 @@ export async function processSaleReturn(params: {
       const lineAmount = round2((item.total * qty) / item.quantity);
       const product = copy.catalog.products.find((p) => p.id === item.product_id);
       if (product) {
-        const baseBack = round3(qty * item.factor);
+        const baseBack = qty === item.quantity ? item.base_quantity : toBaseQuantity(qty, item.factor);
         if (product.is_kit) {
           const kit = copy.catalog.kits.find((k) => k.product_id === product.id);
           const comps = kit ? copy.catalog.kitItems.filter((ki) => ki.kit_id === kit.id) : [];
           for (const comp of comps) {
-            localMoveStock(copy, comp.component_id, round3(comp.quantity * baseBack), 'return', 'sale', sale.id, `Devolución kit ${product.name}`, false);
+            localMoveStock(copy, comp.component_id, round6(comp.quantity * baseBack), 'return', 'sale', sale.id, `Devolución kit ${product.name}`, false);
           }
         } else {
           localMoveStock(copy, product.id, baseBack, 'return', 'sale', sale.id, `Devolución venta #${sale.folio}`, false);
@@ -2454,7 +2479,7 @@ export async function processSaleReturn(params: {
       totalReturn = round2(totalReturn + lineAmount);
     }
 
-    if (totalReturn <= 0) throw new Error('No se indicaron artículos a devolver');
+    if (createdReturnItems.length === 0) throw new Error('No se indicaron artículos a devolver');
 
     let appliedToBalance = 0;
     if (sale.balance_due > 0) {
@@ -2465,7 +2490,8 @@ export async function processSaleReturn(params: {
     }
 
     const refund = round2(totalReturn - appliedToBalance);
-    let usedSessionId: string | null = null;
+    // Toda devolución queda ligada al turno abierto, aunque no salga efectivo.
+    let usedSessionId: string | null = copy.sessions.find((s) => s.id === params.session_id && s.status === 'open')?.id ?? null;
     if (refund > 0) {
       if (params.refund_method === 'cash') {
         const sess = copy.sessions.find((s) => s.id === params.session_id && s.status === 'open');
@@ -2530,6 +2556,7 @@ export async function processSaleReturn(params: {
     return { refund, applied_to_balance: appliedToBalance };
   }
 
+  params = { ...params, client_uuid: params.client_uuid ?? uid() };
   try {
     const { data, error } = await supabase.rpc('process_sale_return', {
       p_payload: params as unknown as Json,
@@ -2991,8 +3018,27 @@ export interface UpsertProductInput {
     unit_qty?: number | null;
   }>;
   aliases: string[];
+  /** Costo que tenía el producto al abrir el formulario: si no se editó, no se vuelve a escribir. */
+  original_cost?: number | null;
   kitComponents: Array<{ component_id: string; quantity: number }>;
   relations: Array<{ related_id: string; relation: 'similar' | 'complement' }>;
+}
+
+/** Guarda en la base todo el producto en una sola transacción: o queda completo o no cambia nada. */
+async function saveProductAtomic(input: UpsertProductInput, product: Record<string, unknown>): Promise<ProductRow> {
+  const { data, error } = await supabase.rpc('save_product', {
+    p_payload: {
+      id: input.id ?? null,
+      original_cost: input.original_cost ?? null,
+      product: input.id ? product : { ...product, stock: input.is_kit ? 0 : round3(input.initial_stock ?? 0) },
+      presentations: input.presentations.filter((p) => p.name.trim() && p.factor > 0),
+      aliases: input.aliases,
+      relations: input.relations,
+      kit_components: input.kitComponents,
+    } as unknown as Json,
+  });
+  if (error) throw error;
+  return data as unknown as ProductRow;
 }
 
 export async function saveProductComplete(input: UpsertProductInput): Promise<ProductRow> {
@@ -3228,6 +3274,8 @@ export async function saveProductComplete(input: UpsertProductInput): Promise<Pr
     preferred_supplier_id: input.preferred_supplier_id,
     active: input.active,
   };
+
+  if (hasAuditSchema()) return saveProductAtomic(input, basePayload);
 
   let saved: ProductRow;
   if (input.id) {
@@ -3482,7 +3530,7 @@ export async function registerPurchase(params: {
     return { purchase, margin_warnings: warnings };
   }
 
-  const remotePayload = { ...params, update_cost: shouldUpdateCost };
+  const remotePayload = { ...params, update_cost: shouldUpdateCost, client_uuid: uid() };
   try {
     const { data, error } = await supabase.rpc('process_purchase', {
       p_payload: remotePayload as unknown as Json,
@@ -3503,7 +3551,7 @@ export async function registerPurchase(params: {
   if (cat) {
     for (const it of params.items) {
       const prod = cat.products.find((p) => p.id === it.product_id);
-      if (prod) prod.stock = round3(prod.stock + it.quantity * (it.factor || 1));
+      if (prod) prod.stock = round6(prod.stock + it.quantity * (it.factor || 1));
     }
     await writeCatalogSnapshot(cat);
   }
@@ -4101,7 +4149,7 @@ export async function fetchKardex(productId?: string, limit = 150): Promise<Kard
     const filtered = productId ? state.kardex.filter((k) => k.product_id === productId) : state.kardex;
     return structuredClone(filtered.slice(0, limit));
   }
-  let query = supabase.from('kardex_movements').select('*').order('created_at', { ascending: false }).limit(limit);
+  let query = readCosts('kardex_movements').select('*').order('created_at', { ascending: false }).limit(limit);
   if (productId) query = query.eq('product_id', productId);
   const { data, error } = await query;
   if (error) throw error;
@@ -4208,9 +4256,11 @@ export async function createInventoryCount(
     .single();
   if (error) throw error;
 
-  let prodQuery = supabase.from('products').select('id, stock').eq('active', true).eq('is_kit', false);
-  if (productIds.length > 0) prodQuery = prodQuery.in('id', productIds);
-  const { data: prods, error: pErr } = await prodQuery;
+  const { data: prods, error: pErr } = await fetchAllPages((a, b) => {
+    let prodQuery = supabase.from('products').select('id, stock').eq('active', true).eq('is_kit', false);
+    if (productIds.length > 0) prodQuery = prodQuery.in('id', productIds);
+    return prodQuery.order('id').range(a, b);
+  });
   if (pErr) throw pErr;
 
   const { data: items, error: iErr } = await supabase
@@ -4226,11 +4276,12 @@ export async function fetchInventoryCounts(): Promise<{ counts: InventoryCountRo
     const state = await getLocalState();
     return { counts: structuredClone(state.counts), items: structuredClone(state.countItems) };
   }
-  const [counts, items] = await Promise.all([
-    supabase.from('inventory_counts').select('*').order('created_at', { ascending: false }).limit(25),
-    supabase.from('inventory_count_items').select('*'),
-  ]);
+  const counts = await supabase.from('inventory_counts').select('*').order('created_at', { ascending: false }).limit(25);
   if (counts.error) throw counts.error;
+  const countIds = (counts.data ?? []).map((c) => c.id);
+  const items = await fetchAllPages<InventoryCountItemRow>((a, b) =>
+    supabase.from('inventory_count_items').select('*').in('count_id', countIds).order('id').range(a, b),
+  );
   if (items.error) throw items.error;
   return { counts: counts.data ?? [], items: items.data ?? [] };
 }
@@ -4241,6 +4292,10 @@ export async function updateCountItem(itemId: number, counted: number | null, re
     assertLocalPerm(state, 'inventory.count');
     const row = state.countItems.find((i) => i.id === itemId);
     if (!row) throw new Error('Ítem no encontrado');
+    // El ajuste se calcula contra el stock del momento en que se contó, no el de cuando se aplica.
+    if (counted !== row.counted && counted !== null) {
+      row.expected = state.catalog.products.find((p) => p.id === row.product_id)?.stock ?? row.expected;
+    }
     row.counted = counted;
     row.reason = reason;
     await saveLocalState(state);
@@ -4261,7 +4316,7 @@ export async function applyInventoryCount(countId: string): Promise<number> {
     for (const item of copy.countItems.filter((i) => i.count_id === countId && i.counted !== null)) {
       const prod = copy.catalog.products.find((p) => p.id === item.product_id);
       if (!prod) continue;
-      const diff = round3((item.counted ?? 0) - prod.stock);
+      const diff = round3((item.counted ?? 0) - item.expected);
       if (diff === 0) continue;
       const reason = item.reason?.trim() || count.notes?.trim() || '';
       if (!reason) throw new Error(`Falta motivo del ajuste para "${prod.name}"`);
@@ -4393,6 +4448,9 @@ export async function saveCustomer(
   return row;
 }
 
+/** Identificador del abono cuyo envío falló por red: al reintentar el mismo abono no se cobra dos veces. */
+const unconfirmedPayments = new Map<string, string>();
+
 export async function registerCustomerPayment(params: {
   customer_id: string;
   sale_id?: string;
@@ -4473,7 +4531,13 @@ export async function registerCustomerPayment(params: {
     return { payment, customer: structuredClone(cust) };
   }
 
-  const { data, error } = await supabase.rpc('register_credit_payment', { p_payload: params as unknown as Json });
+  const key = JSON.stringify(params);
+  const clientUuid = unconfirmedPayments.get(key) ?? uid();
+  const { data, error } = await supabase.rpc('register_credit_payment', {
+    p_payload: { ...params, client_uuid: clientUuid } as unknown as Json,
+  });
+  if (error && isNetworkError(error)) unconfirmedPayments.set(key, clientUuid);
+  else unconfirmedPayments.delete(key);
   if (error) throw error;
   return data as unknown as { payment: CustomerCreditPaymentRow; customer: CustomerRow };
 }
@@ -4547,7 +4611,7 @@ export async function fetchCustomerStatement(customerId: string): Promise<{
     };
   }
   const [sales, payments, quotes] = await Promise.all([
-    supabase.from('sales').select('*').eq('customer_id', customerId).order('created_at', { ascending: false }),
+    readCosts('sales').select('*').eq('customer_id', customerId).order('created_at', { ascending: false }),
     supabase.from('customer_credit_payments').select('*').eq('customer_id', customerId).order('created_at', { ascending: false }),
     supabase.from('quotes').select('*').eq('customer_id', customerId).order('created_at', { ascending: false }),
   ]);
@@ -4580,7 +4644,7 @@ export async function createQuote(params: {
   if (params.items.length === 0) throw new Error('La cotización no tiene artículos');
   const validUntil = new Date();
   validUntil.setDate(validUntil.getDate() + params.valid_days);
-  const validUntilStr = validUntil.toISOString().slice(0, 10);
+  const validUntilStr = toLocalDayKey(validUntil);
   const subtotal = round2(params.items.reduce((a, i) => a + round2(i.quantity * i.unit_price), 0));
   const discountTotal = round2(params.items.reduce((a, i) => a + i.discount, 0));
   const taxTotal = round2(params.items.reduce((a, i) => a + i.tax_amount, 0));
@@ -4645,11 +4709,12 @@ export async function fetchQuotes(): Promise<{ quotes: QuoteRow[]; items: QuoteI
     const state = await getLocalState();
     return { quotes: structuredClone(state.quotes), items: structuredClone(state.quoteItems) };
   }
-  const [quotes, items] = await Promise.all([
-    supabase.from('quotes').select('*').order('created_at', { ascending: false }).limit(120),
-    supabase.from('quote_items').select('*'),
-  ]);
+  const quotes = await supabase.from('quotes').select('*').order('created_at', { ascending: false }).limit(120);
   if (quotes.error) throw quotes.error;
+  const quoteIds = (quotes.data ?? []).map((q) => q.id);
+  const items = await fetchAllPages<QuoteItemRow>((a, b) =>
+    supabase.from('quote_items').select('*').in('quote_id', quoteIds).order('id').range(a, b),
+  );
   if (items.error) throw items.error;
   return { quotes: quotes.data ?? [], items: items.data ?? [] };
 }
@@ -4676,7 +4741,7 @@ export async function fetchQuoteById(quoteId: string): Promise<{ quote: QuoteRow
 export function quoteValidUntil(createdAt: string, validDays: number): string {
   const d = new Date(createdAt);
   d.setDate(d.getDate() + validDays);
-  return d.toISOString().slice(0, 10);
+  return toLocalDayKey(d);
 }
 
 /**
@@ -4782,8 +4847,9 @@ export async function cancelQuote(quoteId: string): Promise<void> {
     await saveLocalState(state);
     return;
   }
-  const { error } = await supabase.from('quotes').update({ status: 'cancelled' }).eq('id', quoteId);
+  const { data, error } = await supabase.from('quotes').update({ status: 'cancelled' }).eq('id', quoteId).neq('status', 'converted').select('id');
   if (error) throw error;
+  if (!data || data.length === 0) throw new Error('No se puede cancelar: la cotización ya fue facturada o no tiene permiso');
 }
 
 // ---------------------------------------------------------------------
@@ -5271,8 +5337,8 @@ export async function createSystemUser(input: CreateSystemUserInput): Promise<Pr
   const cleanName = input.full_name.trim();
   if (!cleanName) throw new Error('El nombre completo es obligatorio');
   const { email, username } = parseUserIdentifier(input.identifier);
-  if (!input.password || input.password.length < 6) {
-    throw new Error('La contraseña debe tener al menos 6 caracteres');
+  if (!input.password || input.password.length < 8) {
+    throw new Error('La contraseña debe tener al menos 8 caracteres');
   }
 
   if (useLocalEngine()) {
@@ -5309,8 +5375,24 @@ export async function createSystemUser(input: CreateSystemUserInput): Promise<Pr
     return structuredClone(created);
   }
 
-  const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim() ?? '';
-  const supabaseAnonKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim() ?? '';
+  // Con la base actualizada la cuenta se crea en el servidor y el registro público puede quedar apagado.
+  if (hasAuditSchema()) {
+    const { data, error } = await supabase.rpc('admin_create_user', {
+      p_payload: {
+        full_name: cleanName,
+        email,
+        username,
+        password: input.password,
+        role: input.role,
+        max_discount_pct: Math.max(0, Math.min(100, round2(input.max_discount_pct))),
+        default_register_id: input.default_register_id || null,
+        active: input.active,
+      } as unknown as Json,
+    });
+    if (error) throw error;
+    return data as unknown as ProfileRow;
+  }
+
   if (!supabaseUrl || !supabaseAnonKey) {
     throw new Error('Configuración de Supabase no disponible');
   }
@@ -5375,8 +5457,8 @@ export async function updateSystemUser(userId: string, patch: UpdateSystemUserIn
   const cleanName = patch.full_name.trim();
   if (!cleanName) throw new Error('El nombre del usuario es obligatorio');
   const parsedId = patch.identifier?.trim() ? parseUserIdentifier(patch.identifier) : null;
-  if (patch.password && patch.password.trim().length > 0 && patch.password.trim().length < 6) {
-    throw new Error('La nueva contraseña debe tener al menos 6 caracteres');
+  if (patch.password && patch.password.trim().length > 0 && patch.password.trim().length < 8) {
+    throw new Error('La nueva contraseña debe tener al menos 8 caracteres');
   }
 
   if (useLocalEngine()) {
@@ -5497,6 +5579,8 @@ export async function updateBranchSettings(patch: {
   receipt_footer: string;
   default_tax_rate: number;
   allow_negative_stock: boolean;
+  return_max_days?: number;
+  return_max_amount?: number;
 }): Promise<void> {
   if (useLocalEngine()) {
     const state = await getLocalState();
@@ -5507,6 +5591,10 @@ export async function updateBranchSettings(patch: {
   }
   const ctx = await fetchAppContext();
   if (!ctx) throw new Error('Sesión no activa');
+  if (!hasAuditSchema()) {
+    const { return_max_days: _d, return_max_amount: _a, ...rest } = patch;
+    patch = rest;
+  }
   const { error } = await supabase.from('branches').update(patch).eq('id', ctx.branch.id);
   if (error) throw error;
 }
@@ -5584,11 +5672,12 @@ export async function fetchDashboardRawDataset(): Promise<DashboardRawDataset> {
 
   try {
     const [sales, saleItems, salePayments, purchases, cashMovements, profiles] = await Promise.all([
-      supabase.from('sales').select('*').order('created_at', { ascending: false }).limit(2000),
-      supabase.from('sale_items').select('*').limit(6000),
-      supabase.from('sale_payments').select('*').limit(4000),
-      supabase.from('purchases').select('*').order('created_at', { ascending: false }).limit(500),
-      supabase.from('cash_movements').select('*').order('created_at', { ascending: false }).limit(1000),
+      // Todo el historial por páginas: con un tope fijo los totales de períodos viejos salían incompletos.
+      fetchAllPages<SaleRow>((a, b) => readCosts('sales').select('*').order('created_at', { ascending: false }).order('id').range(a, b)),
+      fetchAllPages<SaleItemRow>((a, b) => readCosts('sale_items').select('*').order('id').range(a, b)),
+      fetchAllPages<SalePaymentRow>((a, b) => supabase.from('sale_payments').select('*').order('id').range(a, b)),
+      fetchAllPages<PurchaseRow>((a, b) => supabase.from('purchases').select('*').order('created_at', { ascending: false }).order('id').range(a, b)),
+      fetchAllPages<CashMovementRow>((a, b) => supabase.from('cash_movements').select('*').order('id', { ascending: false }).range(a, b)),
       supabase.from('profiles').select('*').order('full_name'),
     ]);
 

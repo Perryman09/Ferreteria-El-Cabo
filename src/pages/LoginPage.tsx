@@ -11,7 +11,6 @@ import {
   validateEmail,
 } from '@/lib/authSecurity';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
-import { PillTabs } from '@/components/dashboard/PillTabs';
 import { isSupabaseConfigured, supabase } from '@/lib/supabase';
 import { useApp } from '@/context/AppContext';
 
@@ -21,7 +20,10 @@ type LoginMode = 'signin' | 'signup' | 'reset';
 
 export function LoginPage() {
   const { enterLocalMode, refreshAll, authError } = useApp();
-  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
+  const [mode] = useState<'signin' | 'signup'>(() =>
+    // Las cuentas las crea un administrador en Usuarios. Solo un proyecto nuevo y vacío usa /?registro=1 para su primer usuario.
+    new URLSearchParams(window.location.search).has('registro') ? 'signup' : 'signin',
+  );
   const [resetMode, setResetMode] = useState(false);
   const [email, setEmail] = useState(() => localStorage.getItem(REMEMBER_KEY) ?? '');
   const [remember, setRemember] = useState(() => Boolean(localStorage.getItem(REMEMBER_KEY)));
@@ -57,16 +59,6 @@ export function LoginPage() {
         ? 'La contraseña no cumple los requisitos.'
         : null;
   const confirmError = touched.confirm && effectiveMode === 'signup' && confirm !== password ? 'Las contraseñas no coinciden.' : null;
-
-  const switchMode = (next: 'signin' | 'signup') => {
-    setMode(next);
-    setResetMode(false);
-    setError(null);
-    setMessage(null);
-    setTouched({});
-    setPassword('');
-    setConfirm('');
-  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -204,18 +196,6 @@ export function LoginPage() {
 
           {isSupabaseConfigured ? (
             <form onSubmit={handleSubmit} className="space-y-3.5" noValidate autoComplete="on">
-              {!resetMode && (
-                <PillTabs
-                  layoutId="login-auth-tabs"
-                  className="grid w-full grid-cols-2"
-                  value={mode}
-                  onChange={switchMode}
-                  options={[
-                    { value: 'signin', label: 'Iniciar sesión' },
-                    { value: 'signup', label: 'Crear cuenta' },
-                  ]}
-                />
-              )}
               {resetMode && (
                 <div>
                   <div className="text-sm font-bold">Restablecer contraseña</div>

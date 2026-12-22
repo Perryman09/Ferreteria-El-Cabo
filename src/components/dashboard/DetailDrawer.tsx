@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { ReceiptPaper } from '@/components/ReceiptModal';
 import { formatMoney, formatQty } from '@/lib/money';
+import { toLocalDayKey } from '@/lib/dateRange';
 import { computeMarginFromPrice } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
 import type { CustomerRow, SaleRow } from '@/types/database';
@@ -35,6 +36,7 @@ export type DrawerSelection =
   | null;
 
 interface DetailDrawerProps {
+  canViewCost: boolean;
   selection: DrawerSelection;
   onClose: () => void;
   onReprintSale: (doc: SaleDocument) => void;
@@ -52,9 +54,10 @@ export function DetailDrawer({
   onGoToPurchases,
   onGoToCustomers,
   onOpenCustomerFromSale,
+  canViewCost,
 }: DetailDrawerProps) {
   const open = Boolean(selection);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toLocalDayKey(new Date());
 
   return (
     <Dialog.Root open={open} onOpenChange={(next) => !next && onClose()}>
@@ -125,7 +128,7 @@ export function DetailDrawer({
                           <div style={{ color: 'var(--ink-muted)' }}>Total facturado</div>
                           <div className="mt-0.5 text-lg font-bold">{formatMoney(selection.doc.sale.total)}</div>
                           <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                            Utilidad: {formatMoney(selection.doc.sale.profit_total)}
+                            {canViewCost && <>Utilidad: {formatMoney(selection.doc.sale.profit_total)}</>}
                           </div>
                         </div>
 
@@ -211,7 +214,7 @@ export function DetailDrawer({
                             </div>
                             <div className="mt-0.5 text-lg font-bold">{formatMoney(snap.finalPrice)}</div>
                             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                              {p.cost > 0 ? <>Costo: {formatMoney(p.cost)} · Margen: {snap.marginPct}%</> : 'Sin costo registrado'}
+                              {!canViewCost ? null : p.cost > 0 ? <>Costo: {formatMoney(p.cost)} · Margen: {snap.marginPct}%</> : 'Sin costo registrado'}
                             </div>
                           </div>
                         </div>
@@ -229,7 +232,7 @@ export function DetailDrawer({
                             </div>
                             <div>
                               <div style={{ color: 'var(--ink-muted)' }}>Utilidad bruta</div>
-                              <div className="text-sm font-bold">{formatMoney(selection.profitInPeriod)}</div>
+                              <div className="text-sm font-bold">{canViewCost ? formatMoney(selection.profitInPeriod) : '—'}</div>
                             </div>
                           </div>
                         </div>

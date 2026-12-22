@@ -25,6 +25,7 @@ import { breakdownTotal, mergeBreakdown, planChange } from '@/lib/coinChange';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp } from '@/components/ui/ExportMenu';
 import { formatMoney, round2 } from '@/lib/money';
+import { toLocalDayKey } from '@/lib/dateRange';
 import { kickCashDrawer } from '@/services/hardwareService';
 import {
   deleteCustomer,
@@ -340,7 +341,7 @@ export function CustomersPage() {
     { header: 'Total factura', value: (r) => r.total },
   ];
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toLocalDayKey(new Date());
 
   return (
     <BentoGrid className="mx-auto max-w-[1440px] space-y-4 p-4 lg:p-6">

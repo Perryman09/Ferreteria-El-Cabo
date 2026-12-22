@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, FileDown, Printer, RotateCcw } from 'lucide-react';
 import { formatMoney, formatQty } from '@/lib/money';
+import { saleFolioLabel } from '@/lib/saleFolio';
 import type { PaymentMethod } from '@/types/database';
 import type { SaleDocument } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
@@ -81,7 +82,7 @@ export function SaleDetailModal({
   }, [saleId, startWithDateEdit]);
   if (!doc) return null;
   const { sale, items, payments, customer, cashier_name, register } = doc;
-  const folio = `#${String(sale.folio).padStart(6, '0')}`;
+  const folio = `#${saleFolioLabel(sale, 6)}`;
   const dateStr = new Date(sale.created_at).toLocaleString('es-NI', {
     year: 'numeric',
     month: '2-digit',

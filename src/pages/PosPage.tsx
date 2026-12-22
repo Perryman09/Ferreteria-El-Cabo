@@ -682,7 +682,7 @@ export function PosPage() {
       });
 
       const okTitle = queuedOffline
-        ? `Venta #${doc.sale.folio} guardada en cola offline`
+        ? `Venta guardada sin conexión (número provisional ${doc.sale.folio})`
         : `¡Venta #${doc.sale.folio} procesada con éxito!`;
       const okDetail =
         cashPaymentAmount > 0

@@ -20,7 +20,7 @@ import {
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
 import { DateRangeFilter } from '@/components/ui/DateRangeFilter';
-import { isInDateRange, makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
+import { toLocalDayKey, isInDateRange, makeDateRange, resolveDateRange, type DateRangeValue } from '@/lib/dateRange';
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { CloseCashModal, ORDERED_METHODS, PAYMENT_METHOD_LABELS, computeCloseMetrics } from '@/components/CloseCashModal';
@@ -467,7 +467,7 @@ export function CashPage() {
     );
 
     exportToPdf({
-      filename: `cierre-caja-${sum.register.code}-${new Date().toISOString().slice(0, 10)}`,
+      filename: `cierre-caja-${sum.register.code}-${toLocalDayKey(new Date())}`,
       title: `Cierre de Caja (Corte Z) · ${sum.register.name} (${sum.register.code})`,
       subtitle: `Cajero apertura: ${sum.opened_by_name} · Ventas emitidas: ${sum.sales_count}`,
       columns: [
@@ -1370,6 +1370,14 @@ export function CashPage() {
                           <span className="tabular-nums">-{formatMoney(closeSummary?.returns_total ?? 0)}</span>
                         </div>
                       )}
+                      {(['cash', 'card', 'transfer', 'store_credit'] as const)
+                .filter((k) => (closeSummary?.returns_by_method?.[k] ?? 0) > 0)
+                .map((k) => (
+                  <div key={k} className="flex items-center justify-between pl-6 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                    <span>{{ cash: 'En efectivo', card: 'A tarjeta', transfer: 'Por transferencia', store_credit: 'Nota de crédito' }[k]}</span>
+                    <span className="tabular-nums">-{formatMoney(closeSummary?.returns_by_method?.[k] ?? 0)}</span>
+                  </div>
+                ))}
                     </div>
                   </div>
 
