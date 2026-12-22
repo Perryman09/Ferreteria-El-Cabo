@@ -28,24 +28,12 @@ import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { priceCartLine } from '@/lib/pricing';
 import { cancelQuote, createQuote, fetchQuoteById, fetchQuotes, quoteValidUntil, updateQuote } from '@/services/posBackend';
 import type { QuoteItemRow, QuoteRow } from '@/types/database';
+import { QuoteProductResults } from '@/components/QuoteProductResults';
+import { EMPTY_QUOTE_FIELDS, quoteFingerprint, readQuoteDraft, writeQuoteDraft, type DraftQuoteLine } from '@/lib/quoteDraft';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
 
 type QuoteFilterTab = 'all' | 'open' | 'converted' | 'inactive';
-
-interface DraftQuoteLine {
-  id: string;
-  /** null si el producto ya no existe en el catálogo (cotizaciones anteriores). */
-  productId: string | null;
-  presentationId: string | null;
-  description: string;
-  quantity: number;
-  factor: number;
-  unitPrice: number;
-  discount: number;
-  taxRate: number;
-  isTaxable: boolean;
-}
 
 function escapeHtml(value: string): string {
   return value
@@ -72,16 +60,26 @@ export function QuotesPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
 
-  const [creating, setCreating] = useState(false);
+  // Borrador guardado en el equipo: salir de la pantalla, recargar o cerrar el formulario no borra lo escrito.
+  const userId = ctx?.profile.id;
+  const [saved] = useState(() => readQuoteDraft(userId));
+  const [creating, setCreating] = useState(saved?.open ?? false);
   /** Cotización que se está editando en el formulario; null = cotización nueva. */
-  const [editingQuote, setEditingQuote] = useState<QuoteRow | null>(null);
+  const [editingQuote, setEditingQuote] = useState<QuoteRow | null>(saved?.editingQuote ?? null);
   const formRef = useRef<HTMLFormElement | null>(null);
-  const [customerId, setCustomerId] = useState('');
-  const [customerName, setCustomerName] = useState('');
-  const [validDays, setValidDays] = useState(15);
-  const [notes, setNotes] = useState('');
-  const [searchQ, setSearchQ] = useState('');
-  const [lines, setLines] = useState<DraftQuoteLine[]>([]);
+  const [customerId, setCustomerId] = useState(saved?.customerId ?? '');
+  const [customerName, setCustomerName] = useState(saved?.customerName ?? '');
+  const [validDays, setValidDays] = useState(saved?.validDays ?? EMPTY_QUOTE_FIELDS.validDays);
+  const [notes, setNotes] = useState(saved?.notes ?? '');
+  const [searchQ, setSearchQ] = useState(saved?.searchQ ?? '');
+  const [lines, setLines] = useState<DraftQuoteLine[]>(saved?.lines ?? []);
+  const [baseline, setBaseline] = useState(saved?.baseline ?? quoteFingerprint(EMPTY_QUOTE_FIELDS));
+  const hasDraft = quoteFingerprint({ customerId, customerName, validDays, notes, lines }) !== baseline;
+  const [discardOpen, setDiscardOpen] = useState(false);
+
+  useEffect(() => {
+    writeQuoteDraft(userId, { open: creating, searchQ, editingQuote, baseline, customerId, customerName, validDays, notes, lines });
+  }, [userId, creating, searchQ, editingQuote, baseline, customerId, customerName, validDays, notes, lines]);
   const [busy, setBusy] = useState(false);
 
   const [viewingQuote, setViewingQuote] = useState<QuoteRow | null>(null);
@@ -120,10 +118,8 @@ export function QuotesPage() {
     return map;
   }, [quoteItems]);
 
-  const searchHits = useMemo(
-    () => (searchQ.trim() ? searchIndex.search(searchQ, 10).results : []),
-    [searchIndex, searchQ],
-  );
+  // Misma búsqueda que el Punto de Venta: solo productos activos, con equivalentes y complementarios.
+  const searchOut = useMemo(() => searchIndex.search(searchQ, 24, false), [searchIndex, searchQ]);
 
   const quoteStats = useMemo(() => {
     const openQuotes = quotes.filter((q) => q.status === 'open' && q.valid_until >= today);
@@ -200,27 +196,39 @@ export function QuotesPage() {
 
   const canManageQuotes = hasPermission('quotes.manage');
 
-  const closeEditor = () => {
+  const resetEditor = () => {
     setCreating(false);
-    setEditingQuote(null);
-    setLines([]);
-  };
-
-  const openNewQuoteEditor = () => {
     setEditingQuote(null);
     setCustomerId('');
     setCustomerName('');
-    setValidDays(15);
+    setValidDays(EMPTY_QUOTE_FIELDS.validDays);
     setNotes('');
     setSearchQ('');
     setLines([]);
-    setCreating(true);
+    setBaseline(quoteFingerprint(EMPTY_QUOTE_FIELDS));
+  };
+
+  /** Cierra el formulario; si hay algo escrito queda como borrador para continuarlo después. */
+  const closeEditor = () => {
+    if (!hasDraft) {
+      resetEditor();
+      return;
+    }
+    setCreating(false);
+    notify('Cotización guardada como borrador. Toque «Continuar Cotización» para seguir.', 'info');
   };
 
   const openEditQuote = async (q: QuoteRow) => {
     if (busy) return;
-    if (creating && lines.length > 0) {
-      notify('Guarde o cierre primero la cotización que tiene abierta en el formulario.', 'warn');
+    if (hasDraft && editingQuote?.id === q.id) {
+      setViewingQuote(null);
+      setCreating(true);
+      return;
+    }
+    if (hasDraft) {
+      notify('Tiene una cotización sin terminar. Guárdela o descártela antes de editar otra.', 'warn');
+      setViewingQuote(null);
+      setCreating(true);
       formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       return;
     }
@@ -232,13 +240,12 @@ export function QuotesPage() {
         await loadData();
         return;
       }
-      setCustomerId(quote.customer_id ?? '');
-      setCustomerName(quote.customer_name ?? '');
-      setValidDays(quote.valid_days);
-      setNotes(quote.notes ?? '');
-      setSearchQ('');
-      setLines(
-        items.map((it) => ({
+      const fields = {
+        customerId: quote.customer_id ?? '',
+        customerName: quote.customer_name ?? '',
+        validDays: quote.valid_days,
+        notes: quote.notes ?? '',
+        lines: items.map((it) => ({
           id: it.id,
           productId: it.product_id,
           presentationId: it.presentation_id,
@@ -250,7 +257,14 @@ export function QuotesPage() {
           taxRate: Number(it.tax_rate),
           isTaxable: Number(it.tax_rate) > 0,
         })),
-      );
+      };
+      setCustomerId(fields.customerId);
+      setCustomerName(fields.customerName);
+      setValidDays(fields.validDays);
+      setNotes(fields.notes);
+      setLines(fields.lines);
+      setSearchQ('');
+      setBaseline(quoteFingerprint(fields));
       setViewingQuote(null);
       setEditingQuote(quote);
       setCreating(true);
@@ -261,12 +275,13 @@ export function QuotesPage() {
     }
   };
 
-  const addDraftProduct = (productId: string) => {
+  const addDraftProduct = (productId: string, presentationId: string | null) => {
     const item = searchIndex.getById(productId);
     if (!item) return;
     const p = item.product;
+    const pres = presentationId ? item.presentations.find((x) => x.id === presentationId) : undefined;
     setLines((prev) => {
-      const existingIdx = prev.findIndex((x) => x.productId === p.id && x.presentationId === null);
+      const existingIdx = prev.findIndex((x) => x.productId === p.id && x.presentationId === (pres?.id ?? null));
       if (existingIdx >= 0) {
         const copy = [...prev];
         copy[existingIdx] = { ...copy[existingIdx], quantity: round2(copy[existingIdx].quantity + 1) };
@@ -277,11 +292,11 @@ export function QuotesPage() {
         {
           id: crypto.randomUUID(),
           productId: p.id,
-          presentationId: null,
-          description: p.name,
+          presentationId: pres?.id ?? null,
+          description: pres ? `${p.name} (${pres.name})` : p.name,
           quantity: 1,
-          factor: 1,
-          unitPrice: p.price,
+          factor: pres?.factor ?? 1,
+          unitPrice: pres?.price ?? p.price,
           discount: 0,
           taxRate: p.tax_rate,
           isTaxable: p.is_taxable,
@@ -336,10 +351,7 @@ export function QuotesPage() {
         ? await updateQuote(editingQuote.id, data)
         : (await createQuote({ branch_id: ctx.branch.id, ...data })).quote;
 
-      closeEditor();
-      setCustomerId('');
-      setCustomerName('');
-      setNotes('');
+      resetEditor();
       await loadData();
       const folio = String(quote.folio).padStart(5, '0');
       if (!editingQuote) {
@@ -611,10 +623,10 @@ export function QuotesPage() {
             <button
               type="button"
               className="btn btn-charge px-4 py-2.5 text-sm font-bold"
-              onClick={() => (creating ? closeEditor() : openNewQuoteEditor())}
+              onClick={() => (creating ? closeEditor() : setCreating(true))}
             >
               {creating ? <X size={17} strokeWidth={2.4} /> : <Plus size={17} strokeWidth={2.5} />}
-              <span>{creating ? 'Cerrar Formulario' : 'Agregar Cotización'}</span>
+              <span>{creating ? 'Cerrar Formulario' : hasDraft ? 'Continuar Cotización' : 'Agregar Cotización'}</span>
             </button>
           )}
         </div>
@@ -769,26 +781,16 @@ export function QuotesPage() {
                   placeholder="Buscar producto por nombre, SKU, código de barras o medida..."
                   value={searchQ}
                   onChange={(e) => setSearchQ(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key !== 'Enter') return;
+                    e.preventDefault(); // Enter agrega el producto; no guarda la cotización
+                    if (searchOut.results.length === 1) addDraftProduct(searchOut.results[0].product.id, null);
+                  }}
                 />
               </div>
-              {searchHits.length > 0 && (
-                <div
-                  className="mt-2 grid gap-1.5 rounded-xl border p-2.5 sm:grid-cols-2 lg:grid-cols-3"
-                  style={{ borderColor: 'var(--divider)', backgroundColor: 'var(--surface-muted)' }}
-                >
-                  {searchHits.map((h) => (
-                    <button
-                      key={h.product.id}
-                      type="button"
-                      className="btn justify-between px-3 py-2 text-left text-xs tabular-nums"
-                      onClick={() => addDraftProduct(h.product.id)}
-                    >
-                      <span className="truncate font-semibold">+ {h.product.name}</span>
-                      <span className="ml-2 shrink-0 font-bold" style={{ color: 'var(--charge)' }}>
-                        {formatMoney(h.product.price)}
-                      </span>
-                    </button>
-                  ))}
+              {searchQ.trim() !== '' && (
+                <div className="mt-2">
+                  <QuoteProductResults query={searchQ} results={searchOut} onAdd={addDraftProduct} />
                 </div>
               )}
             </div>
@@ -999,8 +1001,8 @@ export function QuotesPage() {
               </div>
 
               <div className="flex gap-2">
-                <button type="button" className="btn text-sm" onClick={closeEditor}>
-                  Cancelar
+                <button type="button" className="btn text-sm" onClick={() => (hasDraft ? setDiscardOpen(true) : resetEditor())}>
+                  {hasDraft ? 'Descartar' : 'Cancelar'}
                 </button>
                 <button type="submit" disabled={busy || lines.length === 0} className="btn btn-charge text-sm">
                   {busy ? 'Guardando...' : editingQuote ? 'Guardar Cambios' : 'Guardar Cotización'}
@@ -1108,7 +1110,7 @@ export function QuotesPage() {
           </p>
           {canManageQuotes && !creating && (
             <div>
-              <button type="button" className="btn btn-charge text-sm font-bold" onClick={openNewQuoteEditor}>
+              <button type="button" className="btn btn-charge text-sm font-bold" onClick={() => setCreating(true)}>
                 <Plus size={16} /> Agregar Cotización
               </button>
             </div>
@@ -1311,6 +1313,19 @@ export function QuotesPage() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        open={discardOpen}
+        title="Descartar cotización sin guardar"
+        message="Se borrará lo que escribió en el formulario. Las cotizaciones ya guardadas no cambian."
+        confirmLabel="Descartar"
+        cancelLabel="Seguir editando"
+        onConfirm={() => {
+          setDiscardOpen(false);
+          resetEditor();
+        }}
+        onCancel={() => setDiscardOpen(false)}
+      />
+
       <ConfirmDialog
         open={Boolean(cancelTarget)}
         title={cancelTarget ? `Cancelar cotización #${String(cancelTarget.folio).padStart(5, '0')}` : 'Cancelar cotización'}
