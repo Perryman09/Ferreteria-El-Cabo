@@ -250,6 +250,9 @@ export function PosPage() {
   // Conteo opcional de los billetes y monedas que entrega el cliente
   const [showReceivedDenoms, setShowReceivedDenoms] = useState(false);
   const [receivedCounts, setReceivedCounts] = useState<Record<string, number>>({});
+  // Conteo opcional de los billetes y monedas que se entregan de vuelto
+  const [showChangeDenoms, setShowChangeDenoms] = useState(false);
+  const [changeCounts, setChangeCounts] = useState<Record<string, number>>({});
 
   // Alerta visual destacada de confirmación positiva o negativa
   const [saleBanner, setSaleBanner] = useState<SaleFeedbackBanner | null>(null);
@@ -401,6 +404,7 @@ export function PosPage() {
 
   const handleReceivedCountsChange = (next: Record<string, number>) => {
     setReceivedCounts(next);
+    setChangeCounts({});
     const total = breakdownTotal(countsToBreakdown(denominations, next));
     setCashReceivedInput(total > 0 ? total.toFixed(2) : '');
   };
@@ -415,6 +419,30 @@ export function PosPage() {
     () => (cashPaymentAmount > 0 && cashReceivedAmount >= cashPaymentAmount ? Math.round(rawChangeAmount) : 0),
     [cashPaymentAmount, cashReceivedAmount, rawChangeAmount],
   );
+
+  const changeCountBreakdown = useMemo(
+    () => countsToBreakdown(denominations, changeCounts),
+    [denominations, changeCounts],
+  );
+  const changeCountTotal = breakdownTotal(changeCountBreakdown);
+  // Si se contó el vuelto, debe sumar exactamente lo que hay que entregar.
+  const changeCountMismatch =
+    changeCountBreakdown.length > 0 && Math.abs(changeCountTotal - integerChangeToDeliver) > 0.001;
+
+  // La gaveta (más lo que entrega el cliente) tiene que tener registradas las piezas contadas.
+  const changeCountMissingInDrawer = useMemo(() => {
+    if (!ctx || ctx.isLocalMode || changeCountBreakdown.length === 0) return false;
+    const received =
+      receivedCountBreakdown.length > 0 && Math.abs(breakdownTotal(receivedCountBreakdown) - cashReceivedAmount) < 0.001
+        ? receivedCountBreakdown
+        : greedyCashBreakdown(cashReceivedAmount, denominations);
+    try {
+      mergeBreakdown(mergeBreakdown(drawer, received, 1), changeCountBreakdown, -1);
+      return false;
+    } catch {
+      return true;
+    }
+  }, [ctx, changeCountBreakdown, receivedCountBreakdown, cashReceivedAmount, denominations, drawer]);
 
   // Diferencia de redondeo entre el vuelto entero entregado y el vuelto decimal exacto (máx ±0.50, aceptado por RPC)
   const integerCashRounding = useMemo(
@@ -495,6 +523,8 @@ export function PosPage() {
     setCashReceivedInput(cashPaymentAmount > 0 ? cashPaymentAmount.toFixed(2) : '');
     setReceivedCounts({});
     setShowReceivedDenoms(false);
+    setChangeCounts({});
+    setShowChangeDenoms(false);
     setProcessModalOpen(true);
     window.setTimeout(() => {
       cashInputRef.current?.focus();
@@ -522,6 +552,13 @@ export function PosPage() {
     }
 
     // Construimos desglose compatible con la arquitectura y el RPC de Supabase sin bloquear por piezas en gaveta
+    if (cashPaymentAmount > 0 && changeCountMismatch) {
+      const msg = `El vuelto contado (C$ ${changeCountTotal}) no cuadra con el vuelto a entregar (C$ ${integerChangeToDeliver}). Corrija el conteo o bórrelo.`;
+      triggerSaleFeedback('error', 'El vuelto no cuadra', msg);
+      notify(msg, 'warn');
+      return;
+    }
+
     // Si el cajero contó las piezas recibidas se registran esas; si solo escribió el monto, se reparte automáticamente.
     const hasReceivedCount =
       receivedCountBreakdown.length > 0 &&
@@ -543,7 +580,9 @@ export function PosPage() {
 
       if (integerChangeToDeliver > 0) {
         if (ctx.isLocalMode) {
-          changeBd = greedyCashBreakdown(integerChangeToDeliver, denominations);
+          changeBd = changeCountBreakdown.length > 0
+            ? changeCountBreakdown
+            : greedyCashBreakdown(integerChangeToDeliver, denominations);
         } else {
           // En modo Supabase intentamos armar el vuelto entero con las piezas disponibles en gaveta + recibido
           let mergedDrawer: Breakdown = drawer;
@@ -553,7 +592,9 @@ export function PosPage() {
             mergedDrawer = drawer;
           }
           const planned = planChange(integerChangeToDeliver, mergedDrawer);
-          if (planned.exact) {
+          if (changeCountBreakdown.length > 0 && !changeCountMissingInDrawer) {
+            changeBd = changeCountBreakdown;
+          } else if (changeCountBreakdown.length === 0 && planned.exact) {
             changeBd = planned.exact.breakdown;
           } else {
             // Caja abierta sin desglose de denominaciones (o sin sencillo registrado): no se bloquea la venta.
@@ -2385,6 +2426,7 @@ export function PosPage() {
                           onChange={(e) => {
                             setCashReceivedInput(sanitizeCashInput(e.target.value));
                             setReceivedCounts({});
+                            setChangeCounts({});
                           }}
                           onBlur={() => {
                             if (cashReceivedInput && !cashReceivedInput.endsWith('.')) {
@@ -2466,6 +2508,59 @@ export function PosPage() {
                           Vuelto redondeado automáticamente a número entero
                         </div>
                       </div>
+
+                      {(integerChangeToDeliver > 0 || changeCountBreakdown.length > 0) && (
+                        <div>
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            onClick={() => setShowChangeDenoms((v) => !v)}
+                            aria-expanded={showChangeDenoms}
+                            aria-controls="pos-change-denominations"
+                            className="btn w-full rounded-xl text-sm font-bold"
+                          >
+                            {showChangeDenoms ? <Minus size={16} /> : <Plus size={16} />}
+                            <span>
+                              {showChangeDenoms ? 'Ocultar denominaciones del vuelto' : 'Agregar denominación del vuelto (opcional)'}
+                            </span>
+                          </button>
+                          {showChangeDenoms && (
+                            <div id="pos-change-denominations" className="mt-2.5 max-h-72 overflow-y-auto pr-1">
+                              <DenominationGrid
+                                denominations={denominations}
+                                counts={changeCounts}
+                                onChange={setChangeCounts}
+                                compact
+                              />
+                            </div>
+                          )}
+                          {changeCountBreakdown.length > 0 && (
+                            <div className="mt-2 flex items-center justify-between gap-2">
+                              <p
+                                className="text-sm font-bold"
+                                style={{
+                                  color: changeCountMismatch
+                                    ? 'var(--danger-ink)'
+                                    : changeCountMissingInDrawer
+                                      ? 'var(--warn-ink)'
+                                      : 'var(--ok-ink)',
+                                }}
+                              >
+                                {changeCountMismatch
+                                  ? changeCountTotal < integerChangeToDeliver
+                                    ? `No cuadra: faltan C$ ${round2(integerChangeToDeliver - changeCountTotal)} del vuelto.`
+                                    : `No cuadra: sobran C$ ${round2(changeCountTotal - integerChangeToDeliver)} del vuelto.`
+                                  : changeCountMissingInDrawer
+                                    ? 'El monto cuadra, pero la gaveta no tiene registradas esas piezas. Se guardará solo el efectivo neto.'
+                                    : 'El vuelto cuadra con la caja.'}
+                              </p>
+                              <button type="button" className="btn text-xs font-bold" onClick={() => setChangeCounts({})}>
+                                Borrar conteo
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </>
                   ) : (
                     <div
@@ -2496,7 +2591,7 @@ export function PosPage() {
                     type="button"
                     disabled={
                       submitting ||
-                      (cashPaymentAmount > 0 && cashReceivedAmount + 0.001 < cashPaymentAmount)
+                      (cashPaymentAmount > 0 && (cashReceivedAmount + 0.001 < cashPaymentAmount || changeCountMismatch))
                     }
                     onClick={() => void handleExecuteSale()}
                     className="btn btn-charge h-12 flex-1 rounded-xl text-sm font-extrabold"
