@@ -38,7 +38,7 @@ import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { useApp } from '@/context/AppContext';
-import { greedyCashBreakdown, mergeBreakdown, planChange, type Breakdown } from '@/lib/coinChange';
+import { breakdownPieces, breakdownTotal, greedyCashBreakdown, mergeBreakdown, planChange, type Breakdown } from '@/lib/coinChange';
 import { formatMoney, formatNumber, formatQty, parseDecimal, round2, round3 } from '@/lib/money';
 import { computeMarginFromPrice, priceCartLine } from '@/lib/pricing';
 import { getHardwareConfig, kickCashDrawer } from '@/services/hardwareService';
@@ -247,6 +247,9 @@ export function PosPage() {
   // Modal de Procesar Venta
   const [processModalOpen, setProcessModalOpen] = useState(false);
   const [cashReceivedInput, setCashReceivedInput] = useState('');
+  // Conteo opcional de los billetes y monedas que entrega el cliente
+  const [showReceivedDenoms, setShowReceivedDenoms] = useState(false);
+  const [receivedCounts, setReceivedCounts] = useState<Record<string, number>>({});
 
   // Alerta visual destacada de confirmación positiva o negativa
   const [saleBanner, setSaleBanner] = useState<SaleFeedbackBanner | null>(null);
@@ -391,6 +394,17 @@ export function PosPage() {
     return Number.isFinite(parsed) && parsed >= 0 ? round2(parsed) : 0;
   }, [cashReceivedInput]);
 
+  const receivedCountBreakdown = useMemo(
+    () => countsToBreakdown(denominations, receivedCounts),
+    [denominations, receivedCounts],
+  );
+
+  const handleReceivedCountsChange = (next: Record<string, number>) => {
+    setReceivedCounts(next);
+    const total = breakdownTotal(countsToBreakdown(denominations, next));
+    setCashReceivedInput(total > 0 ? total.toFixed(2) : '');
+  };
+
   // Vuelto exacto sin redondear y vuelto redondeado SIEMPRE a número entero (sin decimales)
   const rawChangeAmount = useMemo(
     () => (cashPaymentAmount > 0 ? Math.max(0, round2(cashReceivedAmount - cashPaymentAmount)) : 0),
@@ -479,6 +493,8 @@ export function PosPage() {
     }
 
     setCashReceivedInput(cashPaymentAmount > 0 ? cashPaymentAmount.toFixed(2) : '');
+    setReceivedCounts({});
+    setShowReceivedDenoms(false);
     setProcessModalOpen(true);
     window.setTimeout(() => {
       cashInputRef.current?.focus();
@@ -506,8 +522,16 @@ export function PosPage() {
     }
 
     // Construimos desglose compatible con la arquitectura y el RPC de Supabase sin bloquear por piezas en gaveta
-    let receivedBd: Breakdown =
-      cashPaymentAmount > 0 ? greedyCashBreakdown(cashReceivedAmount, denominations) : [];
+    // Si el cajero contó las piezas recibidas se registran esas; si solo escribió el monto, se reparte automáticamente.
+    const hasReceivedCount =
+      receivedCountBreakdown.length > 0 &&
+      Math.abs(breakdownTotal(receivedCountBreakdown) - cashReceivedAmount) < 0.001;
+    let receivedBd: Breakdown = [];
+    if (cashPaymentAmount > 0) {
+      receivedBd = hasReceivedCount
+        ? receivedCountBreakdown
+        : greedyCashBreakdown(cashReceivedAmount, denominations);
+    }
 
     let changeBd: Breakdown = [];
     let effectiveChangeAmount = 0;
@@ -2360,6 +2384,7 @@ export function PosPage() {
                           }}
                           onChange={(e) => {
                             setCashReceivedInput(sanitizeCashInput(e.target.value));
+                            setReceivedCounts({});
                           }}
                           onBlur={() => {
                             if (cashReceivedInput && !cashReceivedInput.endsWith('.')) {
@@ -2378,6 +2403,34 @@ export function PosPage() {
                           <p className="mt-1.5 text-xs font-bold" style={{ color: 'var(--danger-ink)' }}>
                             Faltan {formatMoney(round2(cashPaymentAmount - cashReceivedAmount))} para cubrir el monto en efectivo.
                           </p>
+                        )}
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          onClick={() => setShowReceivedDenoms((v) => !v)}
+                          aria-expanded={showReceivedDenoms}
+                          aria-controls="pos-received-denominations"
+                          className="btn mt-2.5 w-full rounded-xl text-sm font-bold"
+                        >
+                          {showReceivedDenoms ? <Minus size={16} /> : <Plus size={16} />}
+                          <span>
+                            {showReceivedDenoms ? 'Ocultar denominaciones' : 'Agregar denominación'}
+                            {receivedCountBreakdown.length > 0
+                              ? ` (${breakdownPieces(receivedCountBreakdown)} ${
+                                  breakdownPieces(receivedCountBreakdown) === 1 ? 'pieza' : 'piezas'
+                                })`
+                              : ''}
+                          </span>
+                        </button>
+                        {showReceivedDenoms && (
+                          <div id="pos-received-denominations" className="mt-2.5 max-h-72 overflow-y-auto pr-1">
+                            <DenominationGrid
+                              denominations={denominations}
+                              counts={receivedCounts}
+                              onChange={handleReceivedCountsChange}
+                              compact
+                            />
+                          </div>
                         )}
                       </div>
 
