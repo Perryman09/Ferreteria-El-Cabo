@@ -6,6 +6,24 @@ export interface BreakdownEntry {
 }
 export type Breakdown = BreakdownEntry[];
 
+/** Tasa de cambio: C$ por cada US$ 1. Si cambia, hay que registrar los nuevos valores en la base (supabase/cambio_dolares.sql). */
+export const USD_RATE = 36.6;
+
+/** Billetes de dólares. En la caja cada uno se guarda por su valor en córdobas (US$ 20 = C$ 732.00). */
+export const USD_BILLS: ReadonlyArray<{ usd: number; value: number }> = [100, 50, 20, 10, 5, 2, 1].map((usd) => ({
+  usd,
+  value: toCents(usd * USD_RATE) / 100,
+}));
+
+export function isUsdValue(value: number): boolean {
+  return USD_BILLS.some((b) => toCents(b.value) === toCents(value));
+}
+
+export function denominationLabel(value: number): string {
+  const bill = USD_BILLS.find((b) => toCents(b.value) === toCents(value));
+  return bill ? `US$ ${bill.usd}` : `C$ ${value}`;
+}
+
 export interface ChangeResult {
   breakdown: Breakdown;
   amount: number;
@@ -43,7 +61,7 @@ export function mergeBreakdown(base: Breakdown, delta: Breakdown, sign: 1 | -1):
   for (const e of delta) {
     const key = toCents(e.value);
     const next = (map.get(key) ?? 0) + sign * e.qty;
-    if (next < 0) throw new Error(`No hay suficientes piezas de C$ ${e.value}`);
+    if (next < 0) throw new Error(`No hay suficientes piezas de ${denominationLabel(e.value)}`);
     map.set(key, next);
   }
   return [...map.entries()]
@@ -62,6 +80,7 @@ export function compactBreakdown(breakdown: Breakdown): Breakdown {
  * denominación (1, 2, 4, ... piezas), en unidades del MCD de las denominaciones para reducir la tabla.
  * Minimiza la cantidad de piezas físicas y encuentra soluciones que un algoritmo voraz pierde cuando
  * falta una denominación intermedia (p. ej. 30 con piezas de 25, 10 y 10 y 10, sin monedas de 5).
+ * Nunca propone dólares: solo salen de la caja si el cajero los cuenta a mano.
  */
 export function planChange(target: number, available: Breakdown, maxSearchCents = 200_000): ChangePlan {
   const targetCents = toCents(target);
@@ -73,7 +92,7 @@ export function planChange(target: number, available: Breakdown, maxSearchCents 
 
   const denoms = available
     .map((e) => ({ cents: toCents(e.value), qty: Math.max(0, Math.floor(e.qty)) }))
-    .filter((e) => e.cents > 0 && e.qty > 0);
+    .filter((e) => e.cents > 0 && e.qty > 0 && !isUsdValue(e.cents / 100));
   if (denoms.length === 0) return plan;
 
   const unit = denoms.reduce((g, d) => gcd(g, d.cents), denoms[0].cents);
@@ -151,6 +170,7 @@ export function planChange(target: number, available: Breakdown, maxSearchCents 
 /**
  * Desglosa un monto de efectivo libre en denominaciones estándar (voraz descendente)
  * para construir `received_breakdown` o `change_breakdown` compatibles con el RPC de ventas.
+ * Un monto escrito a mano se reparte solo en córdobas, nunca en dólares.
  */
 export function greedyCashBreakdown(
   amount: number,
@@ -170,7 +190,7 @@ export function greedyCashBreakdown(
   const denomCents = Array.from(
     new Set(
       denominations
-        .filter((d) => d.active !== false && d.value > 0)
+        .filter((d) => d.active !== false && d.value > 0 && !isUsdValue(d.value))
         .map((d) => toCents(d.value))
         .concat([100, 1]),
     ),

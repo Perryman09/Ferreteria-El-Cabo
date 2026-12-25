@@ -594,6 +594,10 @@ export type Database = {
         Args: { p_session_id: string; p_type: 'deposit' | 'withdrawal'; p_breakdown: Json; p_reason: string; p_amount?: number };
         Returns: CashMovementRow;
       };
+      exchange_cash_bills: {
+        Args: { p_session_id: string; p_received: Json; p_delivered: Json; p_client_uuid: string };
+        Returns: Json;
+      };
       cash_session_summary: { Args: { p_session_id: string }; Returns: Json };
       close_cash_session: { Args: { p_session_id: string; p_counted: Json; p_notes: string }; Returns: Json };
       log_manual_drawer_open: { Args: { p_register_id: string; p_reason: string }; Returns: undefined };

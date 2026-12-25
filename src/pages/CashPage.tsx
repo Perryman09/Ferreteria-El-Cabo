@@ -13,6 +13,7 @@ import {
   FileSpreadsheet,
   Lock,
   RefreshCw,
+  Repeat,
   ShieldCheck,
   Vault,
   Wallet,
@@ -24,8 +25,9 @@ import { isInDateRange, makeDateRange, resolveDateRange, type DateRangeValue } f
 import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { CloseCashModal, ORDERED_METHODS, PAYMENT_METHOD_LABELS, computeCloseMetrics } from '@/components/CloseCashModal';
+import { ExchangeBillsPanel } from '@/components/ExchangeBillsPanel';
 import { useApp } from '@/context/AppContext';
-import { breakdownTotal, greedyCashBreakdown, planChange, type Breakdown } from '@/lib/coinChange';
+import { breakdownTotal, denominationLabel, greedyCashBreakdown, isUsdValue, planChange, type Breakdown } from '@/lib/coinChange';
 import { exportToPdf } from '@/lib/exportUtils';
 import { formatMoney, round2 } from '@/lib/money';
 import {
@@ -41,7 +43,7 @@ import type { CashMovementRow, CashSessionRow, PaymentMethod } from '@/types/dat
 import type { CashSessionSummary } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
 
-type CashTab = 'drawer' | 'movement' | 'x_cut' | 'z_close';
+type CashTab = 'drawer' | 'movement' | 'exchange' | 'x_cut' | 'z_close';
 
 export function CashPage() {
   const {
@@ -301,6 +303,9 @@ export function CashPage() {
     };
   }, [activeSession, sessionCashPayments, liveSummary, denominations]);
 
+  // Los dólares no cuentan para la salud de sencillo
+  const sencilloCount = denominations.filter((d) => !isUsdValue(d.value)).length;
+
   const drawerStats = useMemo(() => {
     let billsTotal = 0;
     let coinsTotal = 0;
@@ -311,9 +316,9 @@ export function CashPage() {
       if (d.kind === 'bill') billsTotal += d.value * qty;
       else coinsTotal += d.value * qty;
     }
-    const optimalDenoms = Math.max(0, denominations.length - validLowCoins.length);
+    const optimalDenoms = Math.max(0, sencilloCount - validLowCoins.length);
     return { billsTotal, coinsTotal, totalPieces, optimalDenoms };
-  }, [denominations, drawer, validLowCoins.length]);
+  }, [denominations, drawer, sencilloCount, validLowCoins.length]);
 
   const openGridTotal = useMemo(
     () => breakdownTotal(countsToBreakdown(denominations, openCounts)),
@@ -501,7 +506,7 @@ export function CashPage() {
   };
 
   const healthyDenomPct =
-    denominations.length > 0 ? Math.round((drawerStats.optimalDenoms / denominations.length) * 100) : 100;
+    sencilloCount > 0 ? Math.round((drawerStats.optimalDenoms / sencilloCount) * 100) : 100;
 
   const isBalanced = Math.abs(closeMetrics.difference) < 0.005;
   const isSurplus = !isBalanced && closeMetrics.difference > 0;
@@ -642,7 +647,7 @@ export function CashPage() {
           </div>
           <div className="mt-2 flex items-baseline justify-between gap-2 tabular-nums">
             <span className="text-2xl font-bold" style={{ color: 'var(--ink)' }}>
-              {drawerStats.optimalDenoms}/{denominations.length}
+              {drawerStats.optimalDenoms}/{sencilloCount}
             </span>
             <span
               className="rounded-full border px-2.5 py-0.5 text-xs font-bold"
@@ -898,7 +903,7 @@ export function CashPage() {
                 <div className="font-bold">Denominaciones por debajo del mínimo configurado (RF-13)</div>
                 <div className="mt-0.5 font-medium">
                   {validLowCoins
-                    .map((c) => `C$ ${c.value}: ${c.qty} disponibles (umbral ${c.threshold})`)
+                    .map((c) => `${denominationLabel(c.value)}: ${c.qty} disponibles (umbral ${c.threshold})`)
                     .join(' · ')}
                 </div>
               </div>
@@ -912,6 +917,7 @@ export function CashPage() {
             options={[
               { value: 'drawer', label: 'Inventario en gaveta', icon: <Vault size={14} /> },
               { value: 'movement', label: 'Entrada / Retiro', icon: <ArrowUpDown size={14} /> },
+              { value: 'exchange', label: 'Cambiar billete', icon: <Repeat size={14} /> },
               { value: 'x_cut', label: 'Corte parcial X', icon: <BarChart3 size={14} /> },
               { value: 'z_close', label: 'Cerrar Caja', icon: <Lock size={14} /> },
             ]}
@@ -969,6 +975,11 @@ export function CashPage() {
                         <tr key={d.value}>
                           <td className="text-sm font-bold tabular-nums" style={{ color: 'var(--ink)' }}>
                             {d.label}
+                            {isUsdValue(d.value) && (
+                              <span className="ml-1.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                                = {formatMoney(d.value)}
+                              </span>
+                            )}
                           </td>
                           <td>
                             <span className="status-pill text-xs font-semibold">
@@ -1093,6 +1104,12 @@ export function CashPage() {
                   </button>
                 </div>
               </form>
+            </BentoCard>
+          )}
+
+          {tab === 'exchange' && (
+            <BentoCard largeRadius className="p-5">
+              <ExchangeBillsPanel denominations={denominations} />
             </BentoCard>
           )}
 

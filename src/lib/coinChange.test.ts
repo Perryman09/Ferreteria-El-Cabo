@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { breakdownTotal, mergeBreakdown, planChange } from './coinChange';
+import {
+  USD_BILLS,
+  breakdownTotal,
+  denominationLabel,
+  greedyCashBreakdown,
+  isUsdValue,
+  mergeBreakdown,
+  planChange,
+} from './coinChange';
 
 describe('planChange', () => {
   it('calcula el vuelto del ejemplo C$ 237 pagado con C$ 250', () => {
@@ -93,5 +101,23 @@ describe('mergeBreakdown', () => {
       { value: 5, qty: 1 },
     ]);
     expect(() => mergeBreakdown([{ value: 1, qty: 1 }], [{ value: 1, qty: 2 }], -1)).toThrow();
+  });
+});
+
+describe('billetes de dólares', () => {
+  const usd20 = 732;
+
+  it('valen lo que indica la tasa de 36.60 y no chocan con billetes en córdobas', () => {
+    expect(USD_BILLS.map((b) => b.value)).toEqual([3660, 1830, 732, 366, 183, 73.2, 36.6]);
+    expect(denominationLabel(usd20)).toBe('US$ 20');
+    expect(denominationLabel(500)).toBe('C$ 500');
+  });
+
+  it('nunca se usan al repartir un monto ni al sugerir vuelto', () => {
+    const denoms = [1000, 500, 200, 100, 50, 20, 10, 5, 1, ...USD_BILLS.map((b) => b.value)].map((value) => ({ value }));
+    const paid = greedyCashBreakdown(usd20, denoms);
+    expect(breakdownTotal(paid)).toBe(usd20);
+    expect(paid.some((e) => isUsdValue(e.value))).toBe(false);
+    expect(planChange(usd20, [{ value: usd20, qty: 1 }]).exact).toBeNull();
   });
 });

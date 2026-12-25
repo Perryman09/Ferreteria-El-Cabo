@@ -36,6 +36,7 @@ import {
   updateDenominationThreshold,
   updateSystemUser,
 } from '@/services/posBackend';
+import { isUsdValue } from '@/lib/coinChange';
 import type { AppRole, ProfileRow } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
@@ -840,7 +841,7 @@ export function SettingsPage() {
               </p>
             </div>
             <div className="grid gap-2 text-sm sm:grid-cols-2">
-              {ctx.denominations.map((d) => (
+              {ctx.denominations.filter((d) => !isUsdValue(d.value)).map((d) => (
                 <div
                   key={d.value}
                   className="flex items-center justify-between gap-2 rounded-xl border px-3 py-2"
