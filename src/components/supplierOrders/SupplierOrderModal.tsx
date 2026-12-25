@@ -143,6 +143,8 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
   }, [catalog.presentations]);
 
   const baseUnitOf = (p: ProductRow) => (p.base_unit_id ? unitLabelById.get(p.base_unit_id) ?? '' : '');
+  /** Stock con su unidad base, ej. «12 m» o «3 und». */
+  const stockLabel = (p: ProductRow) => `${formatQty(p.stock)} ${baseUnitOf(p) || 'und'}`;
 
   /** Opciones de unidad del producto: base, presentaciones (con su equivalencia, ej. «Metro · 1 m (0.1667 und)») y sus unidades. */
   const unitOptionsOf = (p: ProductRow): UnitOption[] => {
@@ -309,7 +311,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
         [p.barcode || p.sku, p.brand_id ? brandName.get(p.brand_id) : null, p.category_id ? categoryName.get(p.category_id) : null]
           .filter(Boolean)
           .join(' · ') || undefined,
-      meta: `Stock: ${formatQty(p.stock)}`,
+      meta: `Stock: ${stockLabel(p)}`,
     }));
     // Producto que no está en el catálogo: se agrega con el texto escrito
     if (query) {
@@ -750,9 +752,9 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                         className="text-right font-bold tabular-nums"
                         style={{ color: p.stock <= 0 ? 'var(--danger-ink)' : 'var(--warn-ink)' }}
                       >
-                        {formatQty(p.stock)}
+                        {stockLabel(p)}
                       </td>
-                      <td className="text-right font-semibold tabular-nums">{p.min_stock > 0 ? formatQty(p.min_stock) : '—'}</td>
+                      <td className="text-right font-semibold tabular-nums">{p.min_stock > 0 ? `${formatQty(p.min_stock)} ${baseUnitOf(p)}`.trim() : '—'}</td>
                       <td className="text-right font-bold tabular-nums">{suggestedQty(p)}</td>
                       <td className="text-right">
                         <button
@@ -826,7 +828,7 @@ export function SupplierOrderModal({ open, initial, onClose, onSaved }: Supplier
                               : 'var(--ink)',
                       }}
                     >
-                      {p ? formatQty(p.stock) : '—'}
+                      {p ? stockLabel(p) : '—'}
                     </td>
                     <td className="text-right">
                       <input
