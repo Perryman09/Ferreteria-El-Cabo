@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { formatMoney } from '@/lib/money';
-import { breakdownTotal, type Breakdown } from '@/lib/coinChange';
+import { USD_RATE, breakdownTotal, isUsdValue, type Breakdown } from '@/lib/coinChange';
 import { isSupportedDenomination } from '@/services/posBackend';
 import type { CurrencyDenominationRow } from '@/types/database';
 
@@ -16,7 +16,7 @@ interface DenominationGridProps {
 }
 
 /**
- * Reparte un monto en las denominaciones vigentes (de mayor a menor). Devuelve el sobrante que no se
+ * Reparte un monto en las denominaciones vigentes en córdobas (de mayor a menor). Devuelve el sobrante que no se
  * puede formar (p. ej. centavos: no hay monedas de 0.50).
  */
 export function amountToDenominationCounts(
@@ -27,7 +27,7 @@ export function amountToDenominationCounts(
   let remaining = Math.round(Math.max(0, amount) * 100);
   const valid = denominations
     .filter(isSupportedDenomination)
-    .filter((d) => d.active !== false)
+    .filter((d) => d.active !== false && !isUsdValue(d.value))
     .sort((a, b) => b.value - a.value);
   for (const d of valid) {
     const cents = Math.round(d.value * 100);
@@ -100,6 +100,73 @@ export function DenominationGrid({
     onChange(next);
   };
 
+  const usdDenominations = validDenominations.filter((d) => isUsdValue(d.value));
+  const gridClass = `grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`;
+
+  const renderCard = (d: CurrencyDenominationRow) => {
+    const key = String(d.value);
+    const qty = counts[key] ?? 0;
+    const avail = availableInDrawer?.find((a) => a.value === d.value)?.qty;
+    const isLow = avail !== undefined && d.low_threshold > 0 && avail < d.low_threshold;
+
+    return (
+      <div
+        key={key}
+        className="flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors"
+        style={{
+          backgroundColor: qty > 0 ? 'var(--surface-muted)' : 'var(--surface)',
+          borderColor: isLow ? 'var(--warn-border)' : qty > 0 ? 'var(--ink-muted)' : 'var(--border)',
+        }}
+      >
+        <div className="flex items-baseline justify-between gap-1.5">
+          <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--ink)' }}>
+            {d.label}
+          </span>
+          <span className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            {isUsdValue(d.value) ? `${formatMoney(d.value)}${avail !== undefined ? ` · Disp: ${avail}` : ''}` : avail !== undefined ? `Disp: ${avail}` : d.kind === 'bill' ? 'Billete' : 'Moneda'}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between gap-1.5">
+          <button
+            type="button"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border font-semibold transition-colors"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+            onClick={() => setQty(d.value, qty - 1)}
+            aria-label={`Restar pieza de ${d.label}`}
+          >
+            <Minus size={14} />
+          </button>
+          <input
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            autoComplete="off"
+            value={qty === 0 ? '' : String(qty)}
+            placeholder="0"
+            onFocus={(e) => e.currentTarget.select()}
+            onChange={(e) => {
+              const digits = e.target.value.replace(/\D/g, '');
+              setQty(d.value, digits === '' ? 0 : Number(digits));
+            }}
+            aria-label={`Cantidad de ${d.label}`}
+            className="h-9 w-20 rounded-lg border text-center text-base font-bold tabular-nums"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+          />
+          <button
+            type="button"
+            className="flex h-8 w-8 items-center justify-center rounded-lg border font-semibold transition-colors"
+            style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
+            onClick={() => setQty(d.value, qty + 1)}
+            aria-label={`Sumar pieza de ${d.label}`}
+          >
+            <Plus size={14} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div>
       {showDirectTotal && (
@@ -133,71 +200,18 @@ export function DenominationGrid({
           )}
         </div>
       )}
-      <div className={`grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`}>
-        {validDenominations.map((d) => {
-          const key = String(d.value);
-          const qty = counts[key] ?? 0;
-          const avail = availableInDrawer?.find((a) => a.value === d.value)?.qty;
-          const isLow = avail !== undefined && d.low_threshold > 0 && avail < d.low_threshold;
-
-          return (
-            <div
-              key={key}
-              className="flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition-colors"
-              style={{
-                backgroundColor: qty > 0 ? 'var(--surface-muted)' : 'var(--surface)',
-                borderColor: isLow ? 'var(--warn-border)' : qty > 0 ? 'var(--ink-muted)' : 'var(--border)',
-              }}
-            >
-              <div className="flex items-baseline justify-between gap-1.5">
-                <span className="text-sm font-bold tabular-nums" style={{ color: 'var(--ink)' }}>
-                  {d.label}
-                </span>
-                <span className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                  {avail !== undefined ? `Disp: ${avail}` : d.kind === 'bill' ? 'Billete' : 'Moneda'}
-                </span>
-              </div>
-
-              <div className="flex items-center justify-between gap-1.5">
-                <button
-                  type="button"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border font-semibold transition-colors"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                  onClick={() => setQty(d.value, qty - 1)}
-                  aria-label={`Restar pieza de ${d.label}`}
-                >
-                  <Minus size={14} />
-                </button>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  pattern="[0-9]*"
-                  autoComplete="off"
-                  value={qty === 0 ? '' : String(qty)}
-                  placeholder="0"
-                  onFocus={(e) => e.currentTarget.select()}
-                  onChange={(e) => {
-                    const digits = e.target.value.replace(/\D/g, '');
-                    setQty(d.value, digits === '' ? 0 : Number(digits));
-                  }}
-                  aria-label={`Cantidad de ${d.label}`}
-                  className="h-9 w-20 rounded-lg border text-center text-base font-bold tabular-nums"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                />
-                <button
-                  type="button"
-                  className="flex h-8 w-8 items-center justify-center rounded-lg border font-semibold transition-colors"
-                  style={{ borderColor: 'var(--border)', backgroundColor: 'var(--surface)', color: 'var(--ink)' }}
-                  onClick={() => setQty(d.value, qty + 1)}
-                  aria-label={`Sumar pieza de ${d.label}`}
-                >
-                  <Plus size={14} />
-                </button>
-              </div>
-            </div>
-          );
-        })}
-      </div>
+      <div className={gridClass}>{validDenominations.filter((d) => !isUsdValue(d.value)).map(renderCard)}</div>
+      {usdDenominations.length > 0 && (
+        <>
+          <div className="mb-2 mt-3 flex items-baseline justify-between gap-2 text-sm font-bold" style={{ color: 'var(--ink)' }}>
+            <span>Billetes de dólares</span>
+            <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+              US$ 1 = {formatMoney(USD_RATE)}
+            </span>
+          </div>
+          <div className={gridClass}>{usdDenominations.map(renderCard)}</div>
+        </>
+      )}
 
       <div
         className="mt-3 flex items-center justify-between rounded-xl border px-4 py-2.5 text-sm"

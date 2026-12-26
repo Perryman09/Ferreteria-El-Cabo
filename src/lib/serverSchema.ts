@@ -27,6 +27,25 @@ export function hasAuditSchema(): boolean {
   return version >= 2;
 }
 
+const USD_KEY = 'fec_usd_bills';
+
+/** Los billetes de dólares se muestran solo si la base ya los tiene (supabase/cambio_dolares.sql). */
+export function setUsdBillsReady(ready: boolean): void {
+  try {
+    localStorage.setItem(USD_KEY, ready ? '1' : '0');
+  } catch {
+    // almacenamiento bloqueado: quedan ocultos
+  }
+}
+
+export function hasUsdBills(): boolean {
+  try {
+    return localStorage.getItem(USD_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 const fromTable = <T extends CostTable>(table: T) => supabase.from(table);
 
 type CostTable = 'products' | 'sales' | 'sale_items' | 'kardex_movements';

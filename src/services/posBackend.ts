@@ -10,9 +10,17 @@ import {
   type SyncQueueItem,
 } from '@/services/offlineStore';
 import { ID_MAP_SNAPSHOT, getSyncState, pendingSessionOps, reportConnectivity, syncNow, toErrorMessage } from '@/services/syncEngine';
-import { hasAuditSchema, readCosts, setSchemaVersion } from '@/lib/serverSchema';
+import { hasAuditSchema, hasUsdBills, readCosts, setSchemaVersion, setUsdBillsReady } from '@/lib/serverSchema';
 import { toLocalDayKey } from '@/lib/dateRange';
-import { breakdownTotal, compactBreakdown, lowCoinAlerts, mergeBreakdown, type Breakdown } from '@/lib/coinChange';
+import {
+  USD_BILLS,
+  breakdownTotal,
+  compactBreakdown,
+  isUsdValue,
+  lowCoinAlerts,
+  mergeBreakdown,
+  type Breakdown,
+} from '@/lib/coinChange';
 import { round2, round3, round6 } from '@/lib/money';
 import { normalizeSearch } from '@/lib/search';
 import { priceCartLine, toBaseQuantity } from '@/lib/pricing';
@@ -129,6 +137,14 @@ const DEFAULT_DENOMINATIONS: CurrencyDenominationRow[] = [
   { value: 1, kind: 'coin', label: 'C$ 1', low_threshold: 15, active: true },
 ];
 
+const USD_DENOMINATIONS: CurrencyDenominationRow[] = USD_BILLS.map((b) => ({
+  value: b.value,
+  kind: 'bill',
+  label: `US$ ${b.usd}`,
+  low_threshold: 0,
+  active: true,
+}));
+
 export function isSupportedDenomination(d: Pick<CurrencyDenominationRow, 'value' | 'kind'>): boolean {
   if (Math.abs(d.value - 0.5) < 0.001) return false;
   return true;
@@ -142,8 +158,15 @@ function normalizeDenomination(d: CurrencyDenominationRow): CurrencyDenomination
   return d;
 }
 
+/** Córdobas vigentes primero y, al final, los billetes de dólares (si la base ya los tiene). */
 export function filterSupportedDenominations(list: CurrencyDenominationRow[]): CurrencyDenominationRow[] {
-  return list.filter(isSupportedDenomination).map(normalizeDenomination);
+  const supported = list.filter(isSupportedDenomination).map(normalizeDenomination);
+  const cordobas = supported.filter((d) => !isUsdValue(d.value));
+  if (!useLocalEngine() && !hasUsdBills()) return cordobas;
+  return [
+    ...cordobas,
+    ...USD_DENOMINATIONS.map((usd) => supported.find((d) => Math.abs(d.value - usd.value) < 0.001) ?? usd),
+  ];
 }
 
 export function amountToBreakdown(amount: number, denominations: CurrencyDenominationRow[]): Breakdown {
@@ -151,7 +174,7 @@ export function amountToBreakdown(amount: number, denominations: CurrencyDenomin
   if (cleanAmount <= 0) return [];
   const candidateValues = [
     ...filterSupportedDenominations(denominations)
-      .filter((d) => d.active)
+      .filter((d) => d.active && !isUsdValue(d.value))
       .map((d) => d.value),
     0.5,
     0.25,
@@ -908,9 +931,9 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
       branch: state.branch,
       permissions: state.activeRole === 'admin' ? ALL_PERMISSIONS : state.rolePermissions[state.activeRole],
       registers: state.registers.filter((r) => r.active),
-      denominations: filterSupportedDenominations(state.denominations)
-        .filter((d) => d.active)
-        .sort((a, b) => b.value - a.value),
+      denominations: filterSupportedDenominations(
+        state.denominations.filter((d) => d.active).sort((a, b) => b.value - a.value),
+      ),
       isLocalMode: true,
     };
   }
@@ -943,9 +966,16 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
   }
 
   try {
-    const { data, error } = await supabase.rpc('get_my_context');
+    const [{ data, error }, usd] = await Promise.all([
+      supabase.rpc('get_my_context'),
+      supabase
+        .from('currency_denominations')
+        .select('value')
+        .in('value', USD_BILLS.map((b) => b.value)),
+    ]);
     if (error) throw error;
     if (!data || typeof data !== 'object') return null;
+    if (!usd.error) setUsdBillsReady((usd.data ?? []).length === USD_BILLS.length);
     const raw = data as unknown as Omit<AppContextData, 'isLocalMode'> & { schema_version?: number };
     setSchemaVersion(raw.schema_version);
     const ctx: AppContextData = {
@@ -1310,6 +1340,91 @@ export async function registerCashMovement(
     });
     return { drawer: nextDrawer, queuedOffline: true };
   }
+}
+
+/**
+ * Cambia billetes en caja: entran unas piezas y salen otras por el mismo valor. No es venta, entrada ni
+ * retiro. Con dólares puede quedar una diferencia de centavos (< C$ 1), que se registra para que la caja cuadre.
+ * `clientUuid` evita duplicar el cambio si se reintenta tras un corte de internet.
+ */
+export async function exchangeCashBills(
+  sessionId: string,
+  registerId: string,
+  received: Breakdown,
+  delivered: Breakdown,
+  clientUuid: string,
+): Promise<{ piecesMoved: boolean }> {
+  const cleanIn = compactBreakdown(received);
+  const cleanOut = compactBreakdown(delivered);
+  const amountIn = round2(breakdownTotal(cleanIn));
+  const amountOut = round2(breakdownTotal(cleanOut));
+  const diff = round2(amountIn - amountOut);
+  if (amountIn <= 0 || amountOut <= 0) throw new Error('Indique los billetes que recibe y los que entrega');
+  if (Math.abs(diff) >= 1) throw new Error('Lo que recibe y lo que entrega deben valer lo mismo');
+
+  if (useLocalEngine()) {
+    const state = await getLocalState();
+    const profile = assertLocalPerm(state, 'cash.movements');
+    const session = state.sessions.find((s) => s.id === sessionId && s.status === 'open');
+    if (!session) throw new Error('La sesión de caja no está abierta');
+    let piecesMoved = true;
+    try {
+      const drawer = state.drawerBySession[sessionId] ?? [];
+      state.drawerBySession[sessionId] = mergeBreakdown(mergeBreakdown(drawer, cleanOut, -1), cleanIn, 1);
+    } catch {
+      piecesMoved = false;
+    }
+    if (diff !== 0) {
+      state.cashMovements.push({
+        id: state.counters.seq++,
+        session_id: sessionId,
+        branch_id: session.branch_id,
+        register_id: session.register_id,
+        movement_type: diff > 0 ? 'deposit' : 'withdrawal',
+        amount: diff,
+        breakdown: [],
+        reason: 'Redondeo por cambio de billete',
+        sale_id: null,
+        user_id: profile.id,
+        created_at: new Date().toISOString(),
+      });
+    }
+    pushLocalAudit(
+      state,
+      'cash.exchange',
+      'cash_sessions',
+      clientUuid,
+      { amount: amountIn, received: cleanIn, delivered: cleanOut, rounding: diff, pieces_moved: piecesMoved },
+      session.register_id,
+    );
+    await saveLocalState(state);
+    return { piecesMoved };
+  }
+
+  const serverSessionId = await resolveLocalId(sessionId);
+  if (
+    serverSessionId.startsWith('offline-') ||
+    hasPendingCashOps(await pendingQueue(), registerId, serverSessionId)
+  ) {
+    throw new Error('Hay operaciones de caja sin sincronizar. Sincronice antes de cambiar billetes.');
+  }
+  const { data, error } = await supabase.rpc('exchange_cash_bills', {
+    p_session_id: serverSessionId,
+    p_received: cleanIn as unknown as Json,
+    p_delivered: cleanOut as unknown as Json,
+    p_client_uuid: clientUuid,
+  });
+  if (error) {
+    if (isNetworkError(error)) {
+      reportConnectivity(false);
+      throw new Error('Sin internet: no se pudo confirmar el cambio. Toque «Registrar cambio» otra vez; no se duplicará.');
+    }
+    if (error.code === 'PGRST202') {
+      throw new Error('Falta correr cambio_dolares.sql en Supabase para poder cambiar billetes.');
+    }
+    throw error;
+  }
+  return { piecesMoved: (data as { pieces_moved?: boolean } | null)?.pieces_moved !== false };
 }
 
 function buildLocalSessionSummary(state: LocalStoreState, sessionId: string, includeExpected: boolean): CashSessionSummary {
