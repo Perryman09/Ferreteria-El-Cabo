@@ -82,6 +82,9 @@ function toLocalDateStr(iso: string): string {
   return `${year}-${month}-${day}`;
 }
 
+/** Tope de búsqueda de piezas para un reembolso en efectivo (C$ 50,000); el de los vueltos es C$ 2,000. */
+const REFUND_SEARCH_CENTS = 5_000_000;
+
 export function SalesPage() {
   const {
     ctx,
@@ -580,7 +583,8 @@ export function SalesPage() {
       for (const item of doc.items) initQtys[item.id] = 0;
       setReturnQtys(initQtys);
       setReturnReason('');
-      setRefundMethod(doc.customer ? 'store_credit' : 'transfer');
+      // Por defecto se devuelve en efectivo de la gaveta: casi no se hacen transferencias. Se puede cambiar.
+      setRefundMethod('cash');
       setRefundCounts(emptyDenominationCounts(denominations));
       setIsVoid(false);
     } catch (err) {
@@ -614,7 +618,7 @@ export function SalesPage() {
 
   const autoFillRefundCoins = () => {
     if (cashRefundNeeded <= 0) return;
-    const plan = planChange(cashRefundNeeded, drawer);
+    const plan = planChange(Math.floor(cashRefundNeeded), drawer, REFUND_SEARCH_CENTS);
     if (!plan.exact) {
       notify('La gaveta actual no tiene combinación exacta para ese reembolso.', 'warn');
       return;
@@ -629,8 +633,24 @@ export function SalesPage() {
     if (!returnDoc) return;
     setSubmitting(true);
     try {
-      const bd = countsToBreakdown(denominations, refundCounts);
+      let bd = countsToBreakdown(denominations, refundCounts);
       if (refundMethod === 'cash' && cashRefundNeeded > 0) {
+        // Sin conteo manual, las piezas se calculan solas con lo que hay en la gaveta.
+        const wholeRefund = Math.floor(cashRefundNeeded);
+        if (bd.length === 0 && wholeRefund > 0) {
+          const plan = planChange(wholeRefund, drawer, REFUND_SEARCH_CENTS);
+          if (!plan.exact) {
+            throw new Error(
+              `La gaveta no tiene registradas las piezas exactas para devolver ${formatMoney(wholeRefund)}. Elija «Reembolso por transferencia» y registre un retiro por ese monto en Control de Caja.`,
+            );
+          }
+          bd = plan.exact.breakdown;
+        }
+        // Los centavos no existen como moneda: se suman al monto sin contarlos como piezas.
+        const cents = Math.round((cashRefundNeeded - wholeRefund) * 100);
+        if (cents > 0 && Math.abs(breakdownTotal(bd) - wholeRefund) < 0.004) {
+          bd = [...bd, { value: 0.01, qty: cents }];
+        }
         if (Math.abs(breakdownTotal(bd) - cashRefundNeeded) > 0.004) {
           throw new Error(`El desglose de efectivo debe sumar ${formatMoney(cashRefundNeeded)}`);
         }
@@ -1546,7 +1566,7 @@ export function SalesPage() {
                     </option>
                     <option value="transfer">Reembolso por transferencia</option>
                     <option value="card">Reversión a tarjeta</option>
-                    <option value="cash">Efectivo de gaveta (excepción autorizada)</option>
+                    <option value="cash">Efectivo de gaveta</option>
                   </select>
                 </div>
               </div>
@@ -1554,7 +1574,7 @@ export function SalesPage() {
               {refundMethod === 'cash' && cashRefundNeeded > 0 && (
                 <div className="space-y-2 rounded-xl border p-3.5" style={{ borderColor: 'var(--divider)' }}>
                   <div className="flex items-center justify-between text-xs">
-                    <span className="font-bold">Piezas que salen de gaveta ({formatMoney(cashRefundNeeded)})</span>
+                    <span className="font-bold">Piezas que salen de gaveta ({formatMoney(cashRefundNeeded)}) · opcional</span>
                     <button type="button" className="font-bold underline" onClick={autoFillRefundCoins}>
                       Calcular óptimo de gaveta
                     </button>
