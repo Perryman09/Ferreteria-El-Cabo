@@ -107,7 +107,12 @@ export function ProductsPage() {
   const [brandFilter, setBrandFilter] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [subcategoryFilter, setSubcategoryFilter] = useState('');
-  const [stockFilter, setStockFilter] = useState<'all' | 'in_stock' | 'low' | 'out' | 'kits' | 'no_price'>('all');
+  const [stockFilter, setStockFilter] = useState<
+    'all' | 'in_stock' | 'low' | 'out' | 'range' | 'kits' | 'no_price'
+  >('all');
+  // Rango de stock (desde / hasta, inclusive) para la opción «Rango de stock»; vacío = sin límite
+  const [stockFrom, setStockFrom] = useState('');
+  const [stockTo, setStockTo] = useState('');
   // Recién agregados: por fecha de alta del producto
   const [recentFilter, setRecentFilter] = useState<'all' | 'today' | '7d' | '30d'>('all');
   // Selección múltiple para acciones masivas
@@ -168,6 +173,17 @@ export function ProductsPage() {
     return d.getTime();
   }, [recentFilter]);
 
+  const stockRange = useMemo(() => {
+    const parse = (raw: string, fallback: number) => {
+      // «1,000» = mil; «1,5» = uno y medio
+      const n = Number.parseFloat(raw.replace(/,(?=\d{3}(\D|$))/g, '').replace(',', '.'));
+      return Number.isFinite(n) ? n : fallback;
+    };
+    const from = parse(stockFrom, -Infinity);
+    const to = parse(stockTo, Infinity);
+    return { min: Math.min(from, to), max: Math.max(from, to) };
+  }, [stockFrom, stockTo]);
+
   const filteredItems = useMemo(() => {
     const base = query.trim()
       ? searchIndex.search(query, 500, true).results
@@ -181,6 +197,7 @@ export function ProductsPage() {
       if (stockFilter === 'in_stock' && (p.is_kit || p.stock <= 0)) return false;
       if (stockFilter === 'low' && (p.is_kit || p.min_stock <= 0 || p.stock > p.min_stock)) return false;
       if (stockFilter === 'out' && (p.is_kit || p.stock > 0)) return false;
+      if (stockFilter === 'range' && (p.is_kit || p.stock < stockRange.min || p.stock > stockRange.max)) return false;
       if (stockFilter === 'kits' && !p.is_kit) return false;
       if (stockFilter === 'no_price' && p.price > 0) return false;
       if (recentFilter !== 'all' && new Date(p.created_at).getTime() < recentSince) return false;
@@ -188,7 +205,7 @@ export function ProductsPage() {
       if (!p.active) return false;
       return true;
     });
-  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, recentFilter, recentSince]);
+  }, [searchIndex, query, brandFilter, categoryFilter, subcategoryFilter, stockFilter, stockRange, recentFilter, recentSince]);
 
   const sortedItems = useMemo(() => {
     if (!sort) {
@@ -859,6 +876,7 @@ export function ProductsPage() {
             <option value="in_stock">Con existencia (&gt; 0)</option>
             <option value="low">En punto de reorden</option>
             <option value="out">Agotados</option>
+            <option value="range">Rango de stock…</option>
             <option value="kits">Kits / Combos</option>
             <option value="no_price">Sin precio de venta</option>
           </select>
@@ -874,6 +892,34 @@ export function ProductsPage() {
             <option value="30d">Recién agregados: últimos 30 días</option>
           </select>
         </div>
+        {stockFilter === 'range' && (
+          <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label className="block">
+              <span className="mb-1 block text-sm font-semibold">Stock desde</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                className="field-input w-28 text-right text-base font-bold tabular-nums"
+                placeholder="0"
+                aria-label="Stock desde"
+                value={stockFrom}
+                onChange={(e) => setStockFrom(e.target.value.replace(/[^0-9.,-]/g, ''))}
+              />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-sm font-semibold">hasta</span>
+              <input
+                type="text"
+                inputMode="decimal"
+                className="field-input w-28 text-right text-base font-bold tabular-nums"
+                placeholder="10"
+                aria-label="Stock hasta"
+                value={stockTo}
+                onChange={(e) => setStockTo(e.target.value.replace(/[^0-9.,-]/g, ''))}
+              />
+            </label>
+          </div>
+        )}
       </BentoCard>
 
       {sortedItems.length === 0 ? (
