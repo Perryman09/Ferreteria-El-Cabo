@@ -1109,7 +1109,7 @@ export function CashPage() {
 
           {tab === 'exchange' && (
             <BentoCard largeRadius className="p-5">
-              <ExchangeBillsPanel denominations={denominations} />
+              <ExchangeBillsPanel denominations={denominations} onCancel={() => setTab('drawer')} />
             </BentoCard>
           )}
 

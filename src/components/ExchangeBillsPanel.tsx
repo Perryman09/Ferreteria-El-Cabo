@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownCircle, ArrowUpCircle, Repeat } from 'lucide-react';
+import { ArrowDownCircle, ArrowUpCircle, Eraser, Repeat, X } from 'lucide-react';
 import { DenominationGrid, countsToBreakdown } from '@/components/DenominationGrid';
 import { useApp } from '@/context/AppContext';
 import { breakdownTotal, mergeBreakdown, planChange } from '@/lib/coinChange';
@@ -9,7 +9,14 @@ import { toErrorMessage } from '@/services/syncEngine';
 import type { CurrencyDenominationRow } from '@/types/database';
 
 /** Cambiar un billete por otros del mismo valor (o dólares por córdobas) sin alterar el total de la caja. */
-export function ExchangeBillsPanel({ denominations }: { denominations: CurrencyDenominationRow[] }) {
+export function ExchangeBillsPanel({
+  denominations,
+  onCancel,
+}: {
+  denominations: CurrencyDenominationRow[];
+  /** Sale de la pestaña sin registrar nada. */
+  onCancel: () => void;
+}) {
   const { activeSession, selectedRegister, drawer, refreshSession, notify } = useApp();
   const [inCounts, setInCounts] = useState<Record<string, number>>({});
   const [outCounts, setOutCounts] = useState<Record<string, number>>({});
@@ -41,6 +48,12 @@ export function ExchangeBillsPanel({ denominations }: { denominations: CurrencyD
     setOperationId(crypto.randomUUID());
   };
 
+  const clear = () => {
+    setInCounts({});
+    setOutCounts({});
+    setOperationId(crypto.randomUUID());
+  };
+
   const suggest = () => {
     const available = drawer.filter((d) => !received.some((r) => r.value === d.value));
     const target = Math.round(totalIn);
@@ -64,9 +77,7 @@ export function ExchangeBillsPanel({ denominations }: { denominations: CurrencyD
         delivered,
         operationId,
       );
-      setInCounts({});
-      setOutCounts({});
-      setOperationId(crypto.randomUUID());
+      clear();
       notify(
         piecesMoved
           ? 'Cambio de billete registrado.'
@@ -148,9 +159,22 @@ export function ExchangeBillsPanel({ denominations }: { denominations: CurrencyD
         <p className="text-sm font-bold" role="status" style={{ color: status.color }}>
           {status.text}
         </p>
-        <button type="submit" disabled={busy || !matches} className="btn btn-primary text-sm font-bold">
-          <Repeat size={15} /> {busy ? 'Guardando...' : 'Registrar cambio'}
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" disabled={busy} className="btn text-sm font-bold" onClick={onCancel}>
+            <X size={15} /> Cancelar
+          </button>
+          <button
+            type="button"
+            disabled={busy || (totalIn <= 0 && totalOut <= 0)}
+            className="btn text-sm font-bold"
+            onClick={clear}
+          >
+            <Eraser size={15} /> Limpiar
+          </button>
+          <button type="submit" disabled={busy || !matches} className="btn btn-primary text-sm font-bold">
+            <Repeat size={15} /> {busy ? 'Guardando...' : 'Registrar cambio'}
+          </button>
+        </div>
       </div>
     </form>
   );
