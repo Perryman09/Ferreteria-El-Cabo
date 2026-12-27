@@ -4,6 +4,7 @@ import { useApp } from '@/context/AppContext';
 import { ScanConfirmer, parseLinkUrl } from '@/lib/cameraScan';
 import { formatMoney, formatQty } from '@/lib/money';
 import { computeMarginFromPrice } from '@/lib/pricing';
+import { isSupabaseConfigured } from '@/lib/supabase';
 import { playNoticeSound } from '@/lib/sounds';
 import { setCountedStock } from '@/services/posBackend';
 import {
@@ -43,7 +44,7 @@ function cameraErrorText(err: unknown): string {
 
 /** Escáner con la cámara del celular: consulta, venta y conteo en el mismo teléfono, o envío a la PC vinculada. */
 export function CameraScannerModal({ startLinked, screenAction, onUseInScreen, onCreateNew, onClose }: CameraScannerModalProps) {
-  const { ctx, searchIndex, addProductToCart, hasPermission, notify, refreshCatalog } = useApp();
+  const { searchIndex, addProductToCart, hasPermission, notify, refreshCatalog } = useApp();
   const videoRef = useRef<HTMLVideoElement>(null);
   const trackRef = useRef<MediaStreamTrack | null>(null);
   const senderRef = useRef<PhoneSender | null>(null);
@@ -61,7 +62,7 @@ export function CameraScannerModal({ startLinked, screenAction, onUseInScreen, o
   const [counted, setCounted] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const canLink = !ctx?.isLocalMode;
+  const canLink = isSupabaseConfigured;
   const toPc = canLink && target === 'pc';
 
   const handleCode = async (text: string) => {

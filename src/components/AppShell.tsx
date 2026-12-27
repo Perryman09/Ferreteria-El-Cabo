@@ -863,7 +863,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <ScannerTestModal />
-      {!ctx.isLocalMode && <PhoneLinkHost onScan={(code) => handleScannedCode(code, true)} />}
+      <PhoneLinkHost onScan={(code) => handleScannedCode(code, true)} />
 
       {/* Escanear con la cámara: solo en pantallas de celular o tableta */}
       <button

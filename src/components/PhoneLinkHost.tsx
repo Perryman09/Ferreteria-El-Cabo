@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2, Smartphone, X } from 'lucide-react';
 import { encode } from 'uqr';
+import { useApp } from '@/context/AppContext';
+import { isSupabaseConfigured } from '@/lib/supabase';
 import { buildLinkUrl, newLinkId } from '@/lib/cameraScan';
 import { getPcLink, receiveScans, setPcLink, type ScanOutcome } from '@/services/phoneScanLink';
 
@@ -9,6 +11,7 @@ export const OPEN_PHONE_LINK_EVENT = 'open-phone-link';
 
 /** Lado PC del escáner del celular: recibe los códigos en cualquier pantalla y muestra el QR para vincular. */
 export function PhoneLinkHost({ onScan }: { onScan: (code: string) => ScanOutcome }) {
+  const { notify } = useApp();
   const [linkId, setLinkId] = useState<string | null>(getPcLink);
   const [open, setOpen] = useState(false);
   const [phoneSeen, setPhoneSeen] = useState(false);
@@ -18,6 +21,10 @@ export function PhoneLinkHost({ onScan }: { onScan: (code: string) => ScanOutcom
 
   useEffect(() => {
     const show = () => {
+      if (!isSupabaseConfigured) {
+        notify('No se puede vincular el celular: a esta copia del sistema le falta la configuración de Supabase.', 'warn');
+        return;
+      }
       setLinkId((prev) => {
         const id = prev ?? newLinkId();
         setPcLink(id);
@@ -27,10 +34,10 @@ export function PhoneLinkHost({ onScan }: { onScan: (code: string) => ScanOutcom
     };
     window.addEventListener(OPEN_PHONE_LINK_EVENT, show);
     return () => window.removeEventListener(OPEN_PHONE_LINK_EVENT, show);
-  }, []);
+  }, [notify]);
 
   useEffect(() => {
-    if (!linkId) return;
+    if (!linkId || !isSupabaseConfigured) return;
     setPhoneSeen(false);
     setOnline(false);
     return receiveScans(linkId, (code) => onScanRef.current(code), () => setPhoneSeen(true), setOnline);
