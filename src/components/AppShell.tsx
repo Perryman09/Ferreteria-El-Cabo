@@ -2,9 +2,13 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { AnimatePresence, motion } from 'motion/react';
 import { logoMain } from '@/assets/logos';
+import { CameraScannerModal } from '@/components/CameraScannerModal';
+import { PhoneLinkHost } from '@/components/PhoneLinkHost';
 import { ScannerTestModal } from '@/components/ScannerTestModal';
 import { ConfirmHost } from '@/components/ConfirmDialog';
 import { getLeaveGuard, setLeaveGuard } from '@/lib/leaveGuard';
+import { parseLinkUrl } from '@/lib/cameraScan';
+import { setPhoneLink, type ScanOutcome } from '@/services/phoneScanLink';
 import {
   AlertTriangle,
   Award,
@@ -29,6 +33,7 @@ import {
   RefreshCw,
   RotateCcw,
   Ruler,
+  ScanLine,
   Settings,
   ShoppingCart,
   Sun,
@@ -230,6 +235,12 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [quickCreateBarcode, setQuickCreateBarcode] = useState<string | null>(null);
   const [pendingLeaveTarget, setPendingLeaveTarget] = useState<string | null>(null);
   const [closeCashOpen, setCloseCashOpen] = useState(false);
+  // Si el celular abrió la dirección del QR de la PC, la cámara arranca ya vinculada
+  const [openedLink] = useState(() => parseLinkUrl(window.location.hash));
+  const [cameraOpen, setCameraOpen] = useState(Boolean(openedLink));
+  useEffect(() => {
+    if (openedLink) setPhoneLink(openedLink);
+  }, [openedLink]);
   const headerRef = useRef<HTMLElement | null>(null);
   // Posición de desplazamiento de la barra lateral desplegada: se guarda mientras el usuario
   // navega por ella y se restaura al volver a desplegarla, para que no salte al inicio
@@ -323,45 +334,61 @@ export function AppShell({ children }: { children: ReactNode }) {
     navigate(to);
   };
 
+  /** Qué hace el sistema con un código, venga del lector USB o de la cámara del celular (`fromPhone`). */
+  const handleScannedCode = (code: string, fromPhone = false): ScanOutcome => {
+    // Campo de código de barras aislado (p. ej. fila de Nueva Compra): la lectura queda solo en ese campo.
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.closest('[data-scan-isolated="true"]')) {
+      // El lector USB ya escribió el código ahí; el del celular hay que escribirlo.
+      if (fromPhone && focused instanceof HTMLInputElement) {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(focused, code);
+        focused.dispatchEvent(new Event('input', { bubbles: true }));
+        return { ok: true, text: `Código ${code} escrito en el campo seleccionado de la PC` };
+      }
+      return { ok: false, text: 'El cursor de la PC está en un campo que no acepta el código' };
+    }
+    const hit = searchIndex.findByBarcode(code);
+    const name = hit?.item.product.name ?? `Código ${code}`;
+    // Catálogo de productos: la propia página decide (detalle si existe, alta si no existe).
+    if (location.pathname === '/products') {
+      window.dispatchEvent(new CustomEvent<string>('catalog:barcode-scan', { detail: code }));
+      return { ok: Boolean(hit), text: hit ? `${name}: abierto en Productos` : `${name} no está registrado` };
+    }
+    // Nueva Compra: si el código existe, la página lo agrega directo a la compra (sin modal de detalle).
+    if (location.pathname === '/purchases/new') {
+      const handled = !window.dispatchEvent(
+        new CustomEvent<string>('purchases:barcode-scan', { detail: code, cancelable: true }),
+      );
+      if (handled) return { ok: true, text: `Agregado a la compra: ${name}` };
+    }
+    // Pedido a proveedor abierto: si el código existe, la ventana lo agrega directo al pedido.
+    if (
+      !window.dispatchEvent(new CustomEvent<string>('supplier-order:barcode-scan', { detail: code, cancelable: true }))
+    ) {
+      return { ok: true, text: `Agregado al pedido: ${name}` };
+    }
+    if (isPosFocus && directPosScan && hit) {
+      // Solo confirmar «Agregado» si realmente se agregó (si supera el stock, queda solo la advertencia)
+      if (addProductToCart(hit.item.product.id, hit.presentation?.id ?? null, 1)) {
+        notify(`Agregado: ${name}`, 'ok');
+        return { ok: true, text: `Agregado a la venta: ${name}` };
+      }
+      return { ok: false, text: `No se agregó ${name}. Vea el aviso en la PC (existencia o precio).` };
+    }
+    const inactive = hit ? null : searchIndex.findInactiveByBarcode(code);
+    if (inactive) {
+      const text = `Producto desactivado: ${inactive.product.name}. Escanéelo en Productos para reactivarlo y poder usarlo.`;
+      notify(text, 'warn');
+      return { ok: false, text };
+    }
+    setScannedCode(code);
+    return { ok: Boolean(hit), text: hit ? `${name}: abierto en la PC` : `${name} no está registrado` };
+  };
+
   useGlobalBarcodeScanner({
     enabled: Boolean(ctx),
     onScan: (code) => {
-      // Campo de código de barras aislado (p. ej. fila de Nueva Compra): la lectura queda solo en ese campo.
-      if (document.activeElement instanceof HTMLElement && document.activeElement.closest('[data-scan-isolated="true"]')) {
-        return;
-      }
-      // Catálogo de productos: la propia página decide (detalle si existe, alta si no existe).
-      if (location.pathname === '/products') {
-        window.dispatchEvent(new CustomEvent<string>('catalog:barcode-scan', { detail: code }));
-        return;
-      }
-      // Nueva Compra: si el código existe, la página lo agrega directo a la compra (sin modal de detalle).
-      if (location.pathname === '/purchases/new') {
-        const handled = !window.dispatchEvent(
-          new CustomEvent<string>('purchases:barcode-scan', { detail: code, cancelable: true }),
-        );
-        if (handled) return;
-      }
-      // Pedido a proveedor abierto: si el código existe, la ventana lo agrega directo al pedido.
-      if (
-        !window.dispatchEvent(new CustomEvent<string>('supplier-order:barcode-scan', { detail: code, cancelable: true }))
-      ) {
-        return;
-      }
-      const hit = searchIndex.findByBarcode(code);
-      if (isPosFocus && directPosScan && hit) {
-        // Solo confirmar «Agregado» si realmente se agregó (si supera el stock, queda solo la advertencia)
-        if (addProductToCart(hit.item.product.id, hit.presentation?.id ?? null, 1)) {
-          notify(`Agregado: ${hit.item.product.name}`, 'ok');
-        }
-        return;
-      }
-      const inactive = hit ? null : searchIndex.findInactiveByBarcode(code);
-      if (inactive) {
-        notify(`Producto desactivado: ${inactive.product.name}. Escanéelo en Productos para reactivarlo y poder usarlo.`, 'warn');
-        return;
-      }
-      setScannedCode(code);
+      handleScannedCode(code);
     },
   });
 
@@ -836,6 +863,33 @@ export function AppShell({ children }: { children: ReactNode }) {
       )}
 
       <ScannerTestModal />
+      {!ctx.isLocalMode && <PhoneLinkHost onScan={(code) => handleScannedCode(code, true)} />}
+
+      {/* Escanear con la cámara: solo en pantallas de celular o tableta */}
+      <button
+        type="button"
+        className="btn btn-primary fixed left-4 z-20 rounded-full px-5 py-3 text-base font-bold shadow-xl lg:hidden"
+        style={{ bottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
+        onClick={() => setCameraOpen(true)}
+      >
+        <ScanLine size={20} strokeWidth={2.4} /> Escanear
+      </button>
+      {cameraOpen && (
+        <CameraScannerModal
+          startLinked={Boolean(openedLink)}
+          screenAction={
+            location.pathname === '/purchases/new' || location.pathname === '/inventory/orders'
+              ? 'Usar en esta pantalla'
+              : null
+          }
+          onUseInScreen={(code) => handleScannedCode(code)}
+          onCreateNew={(code) => {
+            setCameraOpen(false);
+            setQuickCreateBarcode(code);
+          }}
+          onClose={() => setCameraOpen(false)}
+        />
+      )}
       <ConfirmHost />
 
       <GlobalScannerModal

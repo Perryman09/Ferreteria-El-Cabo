@@ -14,6 +14,7 @@ import {
   Save,
   Search,
   ShieldCheck,
+  Smartphone,
   UserCheck,
   UserCog,
   Users,
@@ -22,6 +23,7 @@ import {
 } from 'lucide-react';
 import { AnimatedCounter } from '@/components/dashboard/AnimatedCounter';
 import { OPEN_SCANNER_TEST_EVENT } from '@/components/ScannerTestModal';
+import { OPEN_PHONE_LINK_EVENT } from '@/components/PhoneLinkHost';
 import { HardwareSettingsModal } from '@/components/HardwareSettingsModal';
 import { AppearanceSettings } from '@/components/AppearanceSettings';
 import { BentoCard, BentoGrid } from '@/components/dashboard/BentoCard';
@@ -388,6 +390,14 @@ export function SettingsPage() {
             title="Ver qué manda el lector de códigos y qué producto encuentra (atajo Ctrl+Alt+B)"
           >
             Probar escáner
+          </button>
+          <button
+            type="button"
+            className="btn px-3 py-2 text-sm font-bold"
+            onClick={() => window.dispatchEvent(new Event(OPEN_PHONE_LINK_EVENT))}
+            title="Mandar a esta PC lo que escanee con la cámara del celular"
+          >
+            <Smartphone size={16} /> Vincular celular
           </button>
           <button
             type="button"

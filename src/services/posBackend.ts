@@ -4299,6 +4299,32 @@ export async function adjustInventoryStock(
   return data;
 }
 
+/** Conteo rápido de un producto: ajusta la existencia a lo contado, comparando contra el stock actual del servidor. */
+export async function setCountedStock(productId: string, counted: number): Promise<{ before: number; after: number }> {
+  if (!Number.isFinite(counted) || counted < 0) throw new Error('Escriba una cantidad contada válida');
+  let before: number;
+  if (useLocalEngine()) {
+    const prod = (await getLocalState()).catalog.products.find((p) => p.id === productId);
+    if (!prod) throw new Error('Producto no encontrado');
+    before = prod.stock;
+  } else {
+    const { data, error } = await supabase.from('products').select('stock').eq('id', productId).single();
+    if (error) throw error;
+    before = data.stock;
+  }
+  const after = round3(counted);
+  const delta = round3(after - before);
+  if (delta !== 0) {
+    await adjustInventoryStock(
+      productId,
+      delta,
+      delta > 0 ? 'adjustment_in' : 'adjustment_out',
+      `Conteo con celular: sistema ${round3(before)}, contado ${after}`,
+    );
+  }
+  return { before, after };
+}
+
 export async function fetchReorderList(): Promise<ReorderRow[]> {
   if (useLocalEngine()) {
     const state = await getLocalState();
