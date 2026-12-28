@@ -108,7 +108,7 @@ export function QuoteProductResults({
                       {formatMoney(p.price)}
                     </div>
                     <div className="text-xs font-semibold" style={{ color: 'var(--ok-ink)' }}>
-                      Clic para agregar ({item.unitAbbr ?? 'Base'})
+                      Clic para agregar ({item.unitAbbr ?? 'und'})
                     </div>
                   </div>
 

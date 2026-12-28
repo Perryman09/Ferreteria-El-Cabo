@@ -24,8 +24,10 @@ import { logoTicket as ticketLogo } from '@/assets/logos';
 import { ConfirmDialog } from '@/components/ConfirmDialog';
 import { exportToPdf, exportToPdfFile, exportToXlsx, type ExportColumn, type PdfExportParams } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
+import { defaultUnit } from '@/lib/defaultUnit';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { toLocalDayKey } from '@/lib/dateRange';
+import { equivalenceLabel } from '@/lib/presentationUnit';
 import { priceCartLine } from '@/lib/pricing';
 import { cancelQuote, createQuote, fetchQuoteById, fetchQuotes, quoteValidUntil, updateQuote } from '@/services/posBackend';
 import type { QuoteItemRow, QuoteRow } from '@/types/database';
@@ -47,7 +49,45 @@ function escapeHtml(value: string): string {
 
 export function QuotesPage() {
   const { ctx, catalog, customers, searchIndex, hasPermission, loadQuoteIntoCart, cartQuoteId, notify } = useApp();
-  const qtyAllowsDecimal = (id: string | null | undefined) => {
+  const fallbackUnitAbbr = useMemo(
+    () => defaultUnit(catalog.units)?.abbreviation?.trim() || 'und',
+    [catalog.units],
+  );
+  const resolveQuoteUnit = useCallback(
+    (productId: string | null | undefined, presentationId: string | null | undefined): string => {
+      if (presentationId) {
+        const pres = catalog.presentations.find((p) => p.id === presentationId);
+        if (pres) {
+          if (pres.factor !== 1) return pres.name.trim() || fallbackUnitAbbr;
+          if (pres.unit_id) {
+            const presUnit = catalog.units.find((u) => u.id === pres.unit_id);
+            if (presUnit?.abbreviation?.trim()) return presUnit.abbreviation.trim();
+          }
+          if (pres.name.trim()) return pres.name.trim();
+        }
+      }
+      const prod = productId ? catalog.products.find((p) => p.id === productId) : undefined;
+      const unit = prod?.base_unit_id ? catalog.units.find((u) => u.id === prod.base_unit_id) : undefined;
+      return unit?.abbreviation?.trim() || fallbackUnitAbbr;
+    },
+    [catalog.presentations, catalog.products, catalog.units, fallbackUnitAbbr],
+  );
+  const quoteUnitOf = useCallback(
+    (it: Pick<QuoteItemRow, 'product_id' | 'presentation_id'>): string =>
+      resolveQuoteUnit(it.product_id, it.presentation_id),
+    [resolveQuoteUnit],
+  );
+  const formatQuoteQty = useCallback(
+    (it: Pick<QuoteItemRow, 'quantity' | 'product_id' | 'presentation_id'>): string =>
+      `${formatQty(it.quantity)} ${quoteUnitOf(it)}`,
+    [quoteUnitOf],
+  );
+  const qtyAllowsDecimal = (id: string | null | undefined, presentationId?: string | null) => {
+    if (presentationId) {
+      const pres = catalog.presentations.find((p) => p.id === presentationId);
+      const presUnit = pres?.unit_id ? catalog.units.find((u) => u.id === pres.unit_id) : undefined;
+      if (presUnit?.allows_decimal) return true;
+    }
     const it = id ? searchIndex.getById(id) : null;
     return Boolean(it && (it.product.allow_fraction || it.unitAllowsDecimal));
   };
@@ -378,19 +418,8 @@ export function QuotesPage() {
       return;
     }
     // Unidad del producto junto a la cantidad, igual que en el ticket de venta
-    const quoteUnitOf = (it: QuoteItemRow): string | null => {
-      if (it.presentation_id) {
-        const pres = catalog.presentations.find((p) => p.id === it.presentation_id);
-        if (pres && pres.factor !== 1) return pres.name;
-      }
-      const prod = catalog.products.find((p) => p.id === it.product_id);
-      const unit = prod?.base_unit_id ? catalog.units.find((u) => u.id === prod.base_unit_id) : undefined;
-      return unit?.abbreviation?.trim() || null;
-    };
-    const qtyUnitHtml = (it: QuoteItemRow): string => {
-      const unit = quoteUnitOf(it);
-      return unit ? `<span class="qty-unit"> ${escapeHtml(unit)}</span>` : '';
-    };
+    const qtyUnitHtml = (it: QuoteItemRow): string =>
+      `<span class="qty-unit"> ${escapeHtml(quoteUnitOf(it))}</span>`;
     const rowsHtml = items
       .map(
         (it) => `
@@ -479,7 +508,7 @@ export function QuotesPage() {
       subtitle: `Cliente: ${q.customer_name ?? 'Consumidor final'} · Vigente hasta: ${q.valid_until}`,
       columns: [
         { header: 'Descripción', value: (r) => r.description },
-        { header: 'Cantidad', value: (r) => formatQty(r.quantity) },
+        { header: 'Cantidad', value: (r) => formatQuoteQty(r) },
         { header: 'Precio Unitario', value: (r) => formatMoney(r.unit_price) },
         { header: 'Importe', value: (r) => formatMoney(round2(r.quantity * r.unit_price)) },
       ],
@@ -520,6 +549,7 @@ export function QuotesPage() {
       { header: 'Cliente', value: (r) => r.q.customer_name ?? 'Consumidor final' },
       { header: 'Descripción', value: (r) => r.it.description },
       { header: 'Cantidad', value: (r) => r.it.quantity },
+      { header: 'Unidad', value: (r) => quoteUnitOf(r.it) },
       { header: 'Precio unitario (C$)', value: (r) => amount2(r.it.unit_price) },
       { header: 'Descuento (C$)', value: (r) => amount2(r.it.discount) },
       { header: 'Importe (C$)', value: (r) => amount2(r.it.subtotal) },
@@ -814,6 +844,10 @@ export function QuotesPage() {
                     {lines.map((l, idx) => {
                       const prod = catalog.products.find((p) => p.id === l.productId);
                       const prodPres = catalog.presentations.filter((pr) => pr.product_id === l.productId && (pr.active || pr.id === l.presentationId));
+                      const baseUnit = prod?.base_unit_id ? catalog.units.find((u) => u.id === prod.base_unit_id) : undefined;
+                      const baseUnitAbbr = baseUnit?.abbreviation?.trim() || fallbackUnitAbbr;
+                      const lineUnit = resolveQuoteUnit(l.productId, l.presentationId);
+                      const allowDec = qtyAllowsDecimal(l.productId, l.presentationId);
                       const calc = priceCartLine({
                         quantity: l.quantity,
                         factor: l.factor,
@@ -828,9 +862,9 @@ export function QuotesPage() {
                         <tr key={l.id}>
                           <td>
                             <div className="font-bold">{l.description}</div>
-                            {prodPres.length > 0 && (
+                            {prodPres.length > 0 ? (
                               <select
-                                className="field-input mt-1 h-8 py-1 text-xs"
+                                className="field-input mt-1 h-8 py-1 text-xs font-semibold"
                                 value={l.presentationId ?? ''}
                                 onChange={(e) => {
                                   const nextPres = prodPres.find((pr) => pr.id === e.target.value) ?? null;
@@ -848,13 +882,19 @@ export function QuotesPage() {
                                   setLines(copy);
                                 }}
                               >
-                                <option value="">Unidad base ({formatMoney(prod?.price ?? l.unitPrice)})</option>
+                                <option value="">
+                                  Unidad base ({baseUnitAbbr}) — {formatMoney(prod?.price ?? l.unitPrice)}
+                                </option>
                                 {prodPres.map((pr) => (
                                   <option key={pr.id} value={pr.id}>
-                                    {pr.name} (×{pr.factor}) — {formatMoney(pr.price)}
+                                    {pr.name} ({equivalenceLabel(pr, catalog.units, prod?.base_unit_id ?? null)}) — {formatMoney(pr.price)}
                                   </option>
                                 ))}
                               </select>
+                            ) : (
+                              <div className="mt-0.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                                Unidad: {baseUnit?.name ? `${baseUnit.name} (${baseUnitAbbr})` : lineUnit}
+                              </div>
                             )}
                           </td>
 
@@ -919,20 +959,24 @@ export function QuotesPage() {
                           </td>
 
                           <td className="text-right">
-                            <input
-                              type="number"
-                              min={qtyAllowsDecimal(l.productId) ? 0.001 : 1}
-                              step={qtyAllowsDecimal(l.productId) ? '0.001' : '1'}
-                              className="field-input ml-auto h-9 w-24 text-right text-sm font-semibold tabular-nums"
-                              value={l.quantity}
-                              onChange={(e) => {
-                                const copy = [...lines];
-                                const dec = qtyAllowsDecimal(l.productId);
-                                const n = Number(e.target.value);
-                                copy[idx] = { ...l, quantity: dec ? Math.max(0.001, n) : Math.max(1, Math.round(n)) };
-                                setLines(copy);
-                              }}
-                            />
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <input
+                                type="number"
+                                min={allowDec ? 0.001 : 1}
+                                step={allowDec ? '0.001' : '1'}
+                                className="field-input h-9 w-24 text-right text-sm font-semibold tabular-nums"
+                                value={l.quantity}
+                                onChange={(e) => {
+                                  const copy = [...lines];
+                                  const n = Number(e.target.value);
+                                  copy[idx] = { ...l, quantity: allowDec ? Math.max(0.001, n) : Math.max(1, Math.round(n)) };
+                                  setLines(copy);
+                                }}
+                              />
+                              <span className="min-w-8 text-left text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
+                                {lineUnit}
+                              </span>
+                            </div>
                           </td>
 
                           <td className="text-right">
@@ -1277,7 +1321,7 @@ export function QuotesPage() {
                     {(itemsByQuoteId.get(viewingQuote.id) ?? []).map((it) => (
                       <tr key={it.id}>
                         <td className="font-semibold">{it.description}</td>
-                        <td className="text-right tabular-nums">{formatQty(it.quantity)}</td>
+                        <td className="whitespace-nowrap text-right font-semibold tabular-nums">{formatQuoteQty(it)}</td>
                         <td className="text-right tabular-nums">{formatMoney(it.unit_price)}</td>
                         <td className="text-right font-bold tabular-nums">{formatMoney(it.subtotal)}</td>
                       </tr>
