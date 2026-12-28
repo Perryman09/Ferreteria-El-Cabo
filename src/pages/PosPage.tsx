@@ -86,6 +86,16 @@ const FRACTION_PRESETS: ReadonlyArray<readonly [string, number]> = [
   ['1', 1],
 ];
 
+/** Menos de una unidad (1/4, 1/2, 3/4...): el precio se muestra y se edita por la fracción vendida. */
+const isFractionalSale = (quantity: number) => quantity > 0 && quantity < 1;
+
+const displayPrice = (unitPrice: number, quantity: number) =>
+  isFractionalSale(quantity) ? round2(unitPrice * quantity) : unitPrice;
+
+/** Inverso de displayPrice: el carrito y la base siempre guardan el precio por unidad completa. */
+const toUnitPrice = (shownPrice: number, quantity: number) =>
+  isFractionalSale(quantity) ? shownPrice / quantity : shownPrice;
+
 const METHOD_NAMES: Record<PaymentMethod, string> = {
   cash: 'Efectivo',
   transfer: 'Transf.',
@@ -1791,16 +1801,18 @@ export function PosPage() {
                                 min={0}
                                 step="0.01"
                                 disabled={!isPriceEditable}
-                                aria-label={`Precio unitario de ${line.name}`}
+                                aria-label={`Precio de venta de ${line.name}`}
                                 className="h-9 w-24 rounded-lg border px-2.5 text-right text-xs font-bold tabular-nums"
                                 style={{
                                   borderColor: isPriceEditable ? 'var(--border-strong)' : 'var(--divider)',
                                   backgroundColor: isPriceEditable ? 'var(--surface)' : 'var(--surface-muted)',
                                   color: 'var(--ink)',
                                 }}
-                                value={line.unitPrice}
+                                value={displayPrice(line.unitPrice, line.quantity)}
                                 onChange={(e) =>
-                                  updateCartLine(line.lineId, { unitPrice: Number(e.target.value) })
+                                  updateCartLine(line.lineId, {
+                                    unitPrice: toUnitPrice(Number(e.target.value), line.quantity),
+                                  })
                                 }
                               />
                               {canEditPrice ? (
@@ -2344,7 +2356,7 @@ export function PosPage() {
                             {formatQty(line.quantity)} {line.unitAbbr ?? 'und'}
                           </td>
                           <td className="text-right font-semibold tabular-nums">
-                            {formatMoney(line.unitPrice)}
+                            {formatMoney(displayPrice(line.unitPrice, line.quantity))}
                           </td>
                           <td className="text-right font-extrabold tabular-nums">
                             {formatMoney(calc.total)}
