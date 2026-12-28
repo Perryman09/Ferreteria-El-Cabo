@@ -4,7 +4,10 @@ import {
   breakdownTotal,
   denominationLabel,
   greedyCashBreakdown,
+  formatAsUsd,
   isUsdValue,
+  toUsd,
+  usdBillsValue,
   mergeBreakdown,
   planChange,
 } from './coinChange';
@@ -105,6 +108,14 @@ describe('mergeBreakdown', () => {
 });
 
 describe('billetes de dólares', () => {
+  it('convierte córdobas a dólares y separa los billetes de dólares recibidos', () => {
+    expect(toUsd(732)).toBe(20);
+    expect(toUsd(500)).toBe(13.66);
+    expect(formatAsUsd(232)).toBe('US$ 6.34');
+    expect(usdBillsValue([{ value: 732, qty: 1 }, { value: 100, qty: 2 }])).toBe(732);
+    expect(usdBillsValue(null)).toBe(0);
+  });
+
   const usd20 = 732;
 
   it('valen lo que indica la tasa de 36.60 y no chocan con billetes en córdobas', () => {

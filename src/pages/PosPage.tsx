@@ -38,7 +38,17 @@ import { PillTabs } from '@/components/dashboard/PillTabs';
 import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/components/DenominationGrid';
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { useApp } from '@/context/AppContext';
-import { breakdownPieces, breakdownTotal, greedyCashBreakdown, mergeBreakdown, planChange, type Breakdown } from '@/lib/coinChange';
+import {
+  USD_RATE,
+  breakdownPieces,
+  breakdownTotal,
+  formatAsUsd,
+  greedyCashBreakdown,
+  mergeBreakdown,
+  planChange,
+  usdBillsValue,
+  type Breakdown,
+} from '@/lib/coinChange';
 import { formatMoney, formatNumber, formatQty, parseDecimal, round2, round3 } from '@/lib/money';
 import { computeMarginFromPrice, priceCartLine } from '@/lib/pricing';
 import { getHardwareConfig, kickCashDrawer } from '@/services/hardwareService';
@@ -573,6 +583,9 @@ export function PosPage() {
     let changeBd: Breakdown = [];
     let effectiveChangeAmount = 0;
     let effectiveRounding = 0;
+    // Lo que de verdad entregó el cliente, para la factura, aunque en la gaveta solo se registre el neto.
+    const receivedOnTicket = receivedBd;
+    let savedNetOnly = false;
 
     if (cashPaymentAmount > 0) {
       effectiveChangeAmount = integerChangeToDeliver;
@@ -601,6 +614,7 @@ export function PosPage() {
             // Se registra solo el efectivo neto (recibido - vuelto) como ingreso, sin descontar piezas de la gaveta.
             receivedBd = greedyCashBreakdown(round2(cashReceivedAmount - integerChangeToDeliver), denominations);
             changeBd = [];
+            savedNetOnly = true;
           }
         }
       }
@@ -691,7 +705,20 @@ export function PosPage() {
 
       triggerSaleFeedback('success', okTitle, okDetail);
       notify(`${okTitle} (${formatMoney(doc.sale.total)}).`, 'ok');
-      openReceipt(doc, printTicket);
+      openReceipt(
+        savedNetOnly
+          ? {
+              ...doc,
+              sale: {
+                ...doc.sale,
+                cash_received: cashReceivedAmount,
+                change_given: integerChangeToDeliver,
+                received_breakdown: receivedOnTicket as unknown as typeof doc.sale.received_breakdown,
+              },
+            }
+          : doc,
+        printTicket,
+      );
     } catch (err) {
       const raw = toErrorMessage(err, 'No se pudo procesar la venta. Intente de nuevo.');
       // El servidor valida piezas de la gaveta: se traduce a un mensaje claro con el vuelto pendiente.
@@ -2373,6 +2400,9 @@ export function PosPage() {
                       Total a pagar
                     </div>
                     <div className="mt-1 text-3xl font-extrabold">{formatMoney(totals.total)}</div>
+                    <div className="mt-1 text-sm font-bold">
+                      {formatAsUsd(totals.total)} · Tasa {formatMoney(USD_RATE)}
+                    </div>
                     {cashPaymentAmount > 0 && cashPaymentAmount !== totals.total && (
                       <div className="mt-1 text-xs font-semibold" style={{ color: 'var(--hero-muted)' }}>
                         Porción en efectivo: {formatMoney(cashPaymentAmount)}
@@ -2446,6 +2476,14 @@ export function PosPage() {
                           className="field-input h-14 rounded-xl px-4 text-right text-2xl font-extrabold tabular-nums"
                           style={{ borderColor: 'var(--border-strong)' }}
                         />
+                        {cashReceivedAmount > 0 && (
+                          <p className="mt-1.5 text-right text-sm font-bold tabular-nums" style={{ color: 'var(--ink)' }}>
+                            Recibido en dólares: {formatAsUsd(cashReceivedAmount)}
+                            {usdBillsValue(receivedCountBreakdown) > 0
+                              ? ` · Billetes: ${formatAsUsd(usdBillsValue(receivedCountBreakdown))}`
+                              : ''}
+                          </p>
+                        )}
                         {cashReceivedAmount + 0.001 < cashPaymentAmount && (
                           <p className="mt-1.5 text-xs font-bold" style={{ color: 'var(--danger-ink)' }}>
                             Faltan {formatMoney(round2(cashPaymentAmount - cashReceivedAmount))} para cubrir el monto en efectivo.
@@ -2508,6 +2546,9 @@ export function PosPage() {
                           }}
                         >
                           C$ {new Intl.NumberFormat('es-NI', { maximumFractionDigits: 0 }).format(integerChangeToDeliver)}
+                        </div>
+                        <div className="mt-1.5 text-sm font-bold" style={{ color: 'var(--ink)' }}>
+                          Vuelto en dólares: {formatAsUsd(integerChangeToDeliver)}
                         </div>
                         <div className="mt-1.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
                           Vuelto redondeado automáticamente a número entero

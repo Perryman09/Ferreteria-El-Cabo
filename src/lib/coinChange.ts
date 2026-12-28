@@ -1,4 +1,4 @@
-import { toCents } from './money';
+import { formatNumber, round2, toCents } from './money';
 
 export interface BreakdownEntry {
   value: number;
@@ -17,6 +17,22 @@ export const USD_BILLS: ReadonlyArray<{ usd: number; value: number }> = [100, 50
 
 export function isUsdValue(value: number): boolean {
   return USD_BILLS.some((b) => toCents(b.value) === toCents(value));
+}
+
+/** Equivalente en dólares de un monto en córdobas, según USD_RATE. */
+export function toUsd(cordobas: number): number {
+  return round2(cordobas / USD_RATE);
+}
+
+/** Monto en córdobas mostrado como su equivalente en dólares («US$ 20.00»). */
+export function formatAsUsd(cordobas: number): string {
+  return `US$ ${formatNumber(toUsd(cordobas))}`;
+}
+
+/** Valor en córdobas de los billetes de dólares que hay en un desglose guardado (0 si no hay). */
+export function usdBillsValue(breakdown: unknown): number {
+  if (!Array.isArray(breakdown)) return 0;
+  return breakdownTotal((breakdown as Breakdown).filter((e) => isUsdValue(Number(e.value))));
 }
 
 export function denominationLabel(value: number): string {
