@@ -3,7 +3,8 @@ import { createPortal } from 'react-dom';
 import { CheckCircle2, Package, Search, X } from 'lucide-react';
 import { useApp } from '@/context/AppContext';
 import { equivalenceLabel } from '@/lib/presentationUnit';
-import { formatMoney, formatQty, round2 } from '@/lib/money';
+import { formatCost, formatMoney, formatQty, round2 } from '@/lib/money';
+import { costWithTax as withTax } from '@/lib/pricing';
 
 interface ProductPickerModalProps {
   open: boolean;
@@ -60,7 +61,7 @@ export function ProductPickerModal({
   if (!open) return null;
 
   const p = current?.product;
-  const costWithTax = p ? round2(p.cost * (1 + purchaseTaxRate / 100)) : 0;
+  const costWithTax = p ? withTax(p.cost, purchaseTaxRate) : 0;
   const margin = p && p.price > 0 ? round2(((p.price - costWithTax) / p.price) * 100) : null;
   const supplier = p?.preferred_supplier_id ? catalog.suppliers.find((s) => s.id === p.preferred_supplier_id)?.name : null;
 
@@ -198,8 +199,8 @@ export function ProductPickerModal({
                   <Info label="Stock actual" value={`${formatQty(p.stock)} ${current.unitAbbr ?? 'und'}`} />
                   <Info label="Stock mínimo" value={formatQty(p.min_stock)} />
                   <Info label="Proveedor preferido" value={supplier} />
-                  <Info label="Costo (sin IVA)" value={formatMoney(p.cost)} />
-                  <Info label="Costo con IVA" value={formatMoney(costWithTax)} />
+                  <Info label="Costo (sin IVA)" value={formatCost(p.cost)} />
+                  <Info label="Costo con IVA" value={formatCost(costWithTax)} />
                   <Info label="Precio de venta" value={p.price > 0 ? formatMoney(p.price) : 'Sin precio'} />
                   <Info
                     label="Margen"

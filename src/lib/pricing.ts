@@ -9,6 +9,27 @@ export function salesTaxRate(_isTaxable: boolean, _taxRate: number): number {
   return 0;
 }
 
+/** Costo sin IVA a partir del costo con IVA escrito. Con 6 decimales, un valor con IVA de hasta 4 decimales se recupera exacto. */
+export function costFromTaxed(costWithIva: number, taxRate: number): number {
+  return round6(Math.max(0, costWithIva || 0) / (1 + taxRate / 100));
+}
+
+/**
+ * Costo con IVA tal como se escribió (hasta 4 decimales). Los costos antiguos se guardaron sin IVA con 4 decimales
+ * (35.77 quedó como 31.1043, que da 35.7699): se devuelve el valor más corto que produce ese mismo costo guardado.
+ */
+export function costWithTax(cost: number, taxRate: number): number {
+  const safeCost = Math.max(0, cost || 0);
+  const taxed = safeCost * (1 + taxRate / 100);
+  const isLegacy = Math.abs(Math.round(safeCost * 1e4) / 1e4 - safeCost) < 1e-9;
+  const tolerance = (isLegacy ? 5e-5 : 5e-7) + 1e-9;
+  for (const scale of [1e2, 1e3]) {
+    const candidate = Math.round(taxed * scale + 1e-7) / scale;
+    if (Math.abs(candidate / (1 + taxRate / 100) - safeCost) <= tolerance) return candidate;
+  }
+  return Math.round(taxed * 1e4 + 1e-7) / 1e4;
+}
+
 export interface MarginSnapshot {
   cost: number;
   priceExTax: number;

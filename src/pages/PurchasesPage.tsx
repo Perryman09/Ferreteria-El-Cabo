@@ -28,7 +28,8 @@ import { useApp } from '@/context/AppContext';
 import { askConfirm } from '@/components/ConfirmDialog';
 import { exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp, localDateTime } from '@/components/ui/ExportMenu';
-import { formatMoney, formatQty, round2, round3 } from '@/lib/money';
+import { formatCost, formatMoney, formatQty, round2, round3, round6 } from '@/lib/money';
+import { costFromTaxed, costWithTax } from '@/lib/pricing';
 import {
   deleteSupplier,
   fetchPurchasesBundle,
@@ -374,7 +375,7 @@ export function PurchasesPage() {
         unit_name: unitName,
         quantity: 1,
         factor,
-        unit_cost: round2(prod.cost * factor),
+        unit_cost: round6(prod.cost * factor),
         barcode: prod.barcode ?? '',
       };
       if (emptyIdx >= 0) {
@@ -1487,10 +1488,10 @@ export function PurchasesPage() {
                           <input
                             type="number"
                             min={0}
-                            step="0.01"
+                            step="any"
                             className="field-input ml-auto w-28 text-right text-sm font-semibold tabular-nums"
                             aria-label="Costo del producto sin IVA"
-                            value={line.unit_cost}
+                            value={Math.round((line.unit_cost || 0) * 10000) / 10000}
                             onChange={(e) => {
                               const copy = [...lines];
                               copy[idx] = { ...line, unit_cost: Number(e.target.value) };
@@ -1503,16 +1504,16 @@ export function PurchasesPage() {
                           <input
                             type="number"
                             min={0}
-                            step="0.01"
+                            step="any"
                             className="field-input ml-auto w-28 text-right text-sm tabular-nums"
                             aria-label="Costo con IVA"
                             title={`Calculado automáticamente con IVA ${purchaseTaxRate}%`}
-                            value={round2((line.unit_cost || 0) * (1 + purchaseTaxRate / 100))}
+                            value={costWithTax(line.unit_cost, purchaseTaxRate)}
                             onChange={(e) => {
                               const copy = [...lines];
                               copy[idx] = {
                                 ...line,
-                                unit_cost: Math.round((Number(e.target.value) / (1 + purchaseTaxRate / 100)) * 10000) / 10000,
+                                unit_cost: costFromTaxed(Number(e.target.value), purchaseTaxRate),
                               };
                               setLines(copy);
                             }}
@@ -1864,7 +1865,7 @@ export function PurchasesPage() {
                             <td className="text-right font-bold tabular-nums" style={{ color: 'var(--ok-ink)' }}>
                               +{formatQty(it.base_quantity)}
                             </td>
-                            <td className="text-right tabular-nums">{formatMoney(it.unit_cost)}</td>
+                            <td className="text-right tabular-nums">{formatCost(it.unit_cost)}</td>
                             <td className="text-right text-xs tabular-nums">
                               {formatMoney(it.previous_cost)} → <strong>{formatMoney(it.new_cost)}</strong>
                             </td>
