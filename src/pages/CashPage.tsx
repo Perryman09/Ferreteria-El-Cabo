@@ -306,11 +306,22 @@ export function CashPage() {
   // Los dólares no cuentan para la salud de sencillo
   const sencilloCount = denominations.filter((d) => !isUsdValue(d.value)).length;
 
+  // Dólares que entraron con otra tasa: siguen en la gaveta con el valor que tenían ese momento
+  const drawerRows = useMemo(
+    () => [
+      ...denominations,
+      ...drawer
+        .filter((d) => d.qty > 0 && isUsdValue(d.value) && !denominations.some((x) => x.value === d.value))
+        .map((d) => ({ value: d.value, kind: 'bill' as const, label: denominationLabel(d.value), low_threshold: 0, active: true })),
+    ],
+    [denominations, drawer],
+  );
+
   const drawerStats = useMemo(() => {
     let billsTotal = 0;
     let coinsTotal = 0;
     let totalPieces = 0;
-    for (const d of denominations) {
+    for (const d of drawerRows) {
       const qty = drawer.find((x) => x.value === d.value)?.qty ?? 0;
       totalPieces += qty;
       if (d.kind === 'bill') billsTotal += d.value * qty;
@@ -318,7 +329,7 @@ export function CashPage() {
     }
     const optimalDenoms = Math.max(0, sencilloCount - validLowCoins.length);
     return { billsTotal, coinsTotal, totalPieces, optimalDenoms };
-  }, [denominations, drawer, sencilloCount, validLowCoins.length]);
+  }, [drawerRows, drawer, sencilloCount, validLowCoins.length]);
 
   const openGridTotal = useMemo(
     () => breakdownTotal(countsToBreakdown(denominations, openCounts)),
@@ -330,8 +341,8 @@ export function CashPage() {
   const effectiveOpenAmount = hasDirectOpening ? round2(parsedDirectOpening) : openGridTotal;
 
   const countedCloseCash = useMemo(
-    () => breakdownTotal(countsToBreakdown(denominations, zCounts)),
-    [denominations, zCounts],
+    () => breakdownTotal(countsToBreakdown(denominations, zCounts, drawer)),
+    [denominations, zCounts, drawer],
   );
 
   const closeMetrics = useMemo(
@@ -393,7 +404,7 @@ export function CashPage() {
     if (!activeSession) return;
     setBusy(true);
     try {
-      let bd = countsToBreakdown(denominations, movCounts);
+      let bd = countsToBreakdown(denominations, movCounts, movType === 'withdrawal' ? drawer : undefined);
       const direct = round2(Math.max(0, Number(movDirectAmount) || 0));
       if (direct > 0) {
         // Monto directo: se intenta armar el desglose automáticamente; si no es posible
@@ -968,7 +979,7 @@ export function CashPage() {
                     </tr>
                   </thead>
                   <tbody>
-                    {denominations.map((d) => {
+                    {drawerRows.map((d) => {
                       const qty = drawer.find((x) => x.value === d.value)?.qty ?? 0;
                       const low = d.low_threshold > 0 && qty < d.low_threshold;
                       return (
@@ -1095,6 +1106,7 @@ export function CashPage() {
                     counts={movCounts}
                     onChange={setMovCounts}
                     availableInDrawer={drawer}
+                    usdFromDrawer={movType === 'withdrawal' ? drawer : undefined}
                   />
                 )}
 
@@ -1500,7 +1512,7 @@ export function CashPage() {
                     </div>
                   </div>
 
-                  <DenominationGrid denominations={denominations} counts={zCounts} onChange={setZCounts} showDirectTotal />
+                  <DenominationGrid denominations={denominations} counts={zCounts} onChange={setZCounts} usdFromDrawer={drawer} showDirectTotal />
 
                   {/* Comparativa en vivo: Total esperado vs Efectivo contado vs Diferencia */}
                   <div className="grid gap-3.5 sm:grid-cols-3">

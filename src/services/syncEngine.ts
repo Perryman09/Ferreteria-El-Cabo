@@ -259,7 +259,7 @@ const handlers: Record<string, Handler> = {
   },
   'sale:create': async (item) => {
     // process_pos_sale es idempotente por client_uuid: si la venta ya existe devuelve el documento.
-    const { data, error } = await supabase.rpc('process_pos_sale', {
+    const { data, error } = await supabase.rpc(item.payload.usd_rate ? 'process_pos_sale_usd' : 'process_pos_sale', {
       p_payload: { ...item.payload, ...(item.userId ? { sold_by: item.userId } : {}) } as unknown as Json,
     });
     if (error) {

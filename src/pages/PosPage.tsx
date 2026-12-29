@@ -39,14 +39,17 @@ import { DenominationGrid, countsToBreakdown, emptyDenominationCounts } from '@/
 import { ProductFormModal } from '@/components/ProductFormModal';
 import { useApp } from '@/context/AppContext';
 import {
-  USD_RATE,
+  DEFAULT_USD_RATE,
   breakdownPieces,
   breakdownTotal,
   formatAsUsd,
   greedyCashBreakdown,
   mergeBreakdown,
   planChange,
-  usdBillsValue,
+  formatUsdRate,
+  parseUsdRate,
+  usdBillsTotal,
+  usdRateError,
   type Breakdown,
 } from '@/lib/coinChange';
 import { formatMoney, formatNumber, formatQty, parseDecimal, round2, round3 } from '@/lib/money';
@@ -55,6 +58,7 @@ import { getHardwareConfig, kickCashDrawer } from '@/services/hardwareService';
 import {
   closeCashSessionBlind,
   createQuote,
+  filterSupportedDenominations,
   logClientAuditEvent,
   processPosSale,
   saveCustomer,
@@ -311,6 +315,14 @@ export function PosPage() {
 
   const denominations = useMemo(() => ctx?.denominations ?? [], [ctx]);
 
+  // Tasa del dólar: la general viene de Configuración y aquí se puede ajustar solo para la venta en curso
+  const generalUsdRate = ctx?.branch.usd_rate ?? DEFAULT_USD_RATE;
+  const usdRateEditable = Boolean(ctx && (ctx.isLocalMode || ctx.branch.usd_rate !== undefined));
+  const [saleRateInput, setSaleRateInput] = useState<string | null>(null);
+  const saleRateProblem = saleRateInput === null ? null : usdRateError(parseUsdRate(saleRateInput));
+  const usdRate = saleRateInput === null || saleRateProblem ? generalUsdRate : parseUsdRate(saleRateInput);
+  const saleDenominations = useMemo(() => filterSupportedDenominations(denominations, usdRate), [denominations, usdRate]);
+
   useEffect(() => {
     if (denominations.length > 0 && Object.keys(zCounts).length === 0) {
       setZCounts(emptyDenominationCounts(denominations));
@@ -418,15 +430,25 @@ export function PosPage() {
   }, [cashReceivedInput]);
 
   const receivedCountBreakdown = useMemo(
-    () => countsToBreakdown(denominations, receivedCounts),
-    [denominations, receivedCounts],
+    () => countsToBreakdown(saleDenominations, receivedCounts),
+    [saleDenominations, receivedCounts],
   );
 
   const handleReceivedCountsChange = (next: Record<string, number>) => {
     setReceivedCounts(next);
     setChangeCounts({});
-    const total = breakdownTotal(countsToBreakdown(denominations, next));
+    const total = breakdownTotal(countsToBreakdown(saleDenominations, next));
     setCashReceivedInput(total > 0 ? total.toFixed(2) : '');
+  };
+
+  // Con billetes de dólares ya contados, el efectivo recibido se recalcula a la nueva tasa
+  const handleSaleRateChange = (text: string | null) => {
+    setSaleRateInput(text);
+    setChangeCounts({});
+    const nextRate = text === null ? generalUsdRate : parseUsdRate(text);
+    if (usdRateError(nextRate) || usdBillsTotal(receivedCountBreakdown) === 0) return;
+    const total = breakdownTotal(countsToBreakdown(filterSupportedDenominations(denominations, nextRate), receivedCounts));
+    setCashReceivedInput(total.toFixed(2));
   };
 
   // Vuelto exacto sin redondear y vuelto redondeado SIEMPRE a número entero (sin decimales)
@@ -441,8 +463,8 @@ export function PosPage() {
   );
 
   const changeCountBreakdown = useMemo(
-    () => countsToBreakdown(denominations, changeCounts),
-    [denominations, changeCounts],
+    () => countsToBreakdown(saleDenominations, changeCounts),
+    [saleDenominations, changeCounts],
   );
   const changeCountTotal = breakdownTotal(changeCountBreakdown);
   // Si se contó el vuelto, debe sumar exactamente lo que hay que entregar.
@@ -542,6 +564,7 @@ export function PosPage() {
 
     setCashReceivedInput(cashPaymentAmount > 0 ? cashPaymentAmount.toFixed(2) : '');
     setReceivedCounts({});
+    setSaleRateInput(null);
     setShowReceivedDenoms(false);
     setChangeCounts({});
     setShowChangeDenoms(false);
@@ -568,6 +591,12 @@ export function PosPage() {
       triggerSaleFeedback('error', 'Efectivo recibido insuficiente', msg);
       notify(msg, 'danger');
       cashInputRef.current?.focus();
+      return;
+    }
+
+    if (saleRateProblem) {
+      triggerSaleFeedback('error', 'Tasa del dólar no válida', saleRateProblem);
+      notify(saleRateProblem, 'warn');
       return;
     }
 
@@ -619,6 +648,10 @@ export function PosPage() {
             changeBd = changeCountBreakdown;
           } else if (changeCountBreakdown.length === 0 && planned.exact) {
             changeBd = planned.exact.breakdown;
+          } else if (usdRate !== generalUsdRate && usdBillsTotal(receivedBd) > 0) {
+            // Dólares a una tasa distinta de la general: deben quedar en la gaveta con ese valor para que el cierre
+            // cuadre. El vuelto se registra solo como monto (centavos), sin descontar piezas que no están registradas.
+            changeBd = [{ value: 0.01, qty: Math.round(integerChangeToDeliver * 100) }];
           } else {
             // Caja abierta sin desglose de denominaciones (o sin sencillo registrado): no se bloquea la venta.
             // Se registra solo el efectivo neto (recibido - vuelto) como ingreso, sin descontar piezas de la gaveta.
@@ -672,6 +705,7 @@ export function PosPage() {
         received_breakdown: receivedBd,
         change_breakdown: changeBd,
         cash_rounding: effectiveRounding,
+        ...(usdRateEditable ? { usd_rate: usdRate } : {}),
       };
 
       const { doc, queuedOffline } = await processPosSale(payload, selectedRegister.id);
@@ -778,7 +812,7 @@ export function PosPage() {
     if (!activeSession) return;
     setClosingRegister(true);
     try {
-      const bd = countsToBreakdown(denominations, zCounts);
+      const bd = countsToBreakdown(denominations, zCounts, drawer);
       const summary = await closeCashSessionBlind(activeSession.id, bd, zNotes);
       await refreshSession();
       setCloseRegisterModalOpen(false);
@@ -2413,8 +2447,42 @@ export function PosPage() {
                     </div>
                     <div className="mt-1 text-3xl font-extrabold">{formatMoney(totals.total)}</div>
                     <div className="mt-1 text-sm font-bold">
-                      {formatAsUsd(totals.total)} · Tasa {formatMoney(USD_RATE)}
+                      {formatAsUsd(totals.total, usdRate)}
+                      {!usdRateEditable && ` · Tasa ${formatUsdRate(usdRate)}`}
                     </div>
+                    {usdRateEditable && (
+                      <div className="mt-2 flex flex-wrap items-center gap-2 text-sm font-bold">
+                        <label htmlFor="pos-usd-rate">Tasa del dólar C$</label>
+                        <input
+                          id="pos-usd-rate"
+                          type="text"
+                          inputMode="decimal"
+                          autoComplete="off"
+                          disabled={submitting}
+                          value={saleRateInput ?? String(generalUsdRate)}
+                          onFocus={(e) => e.currentTarget.select()}
+                          onChange={(e) => handleSaleRateChange(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') e.preventDefault();
+                          }}
+                          aria-describedby="pos-usd-rate-help"
+                          className="field-input h-9 w-28 text-right text-base font-bold tabular-nums"
+                        />
+                        {saleRateInput !== null && (
+                          <button
+                            type="button"
+                            disabled={submitting}
+                            className="btn min-h-0 px-2.5 py-1.5 text-xs font-bold"
+                            onClick={() => handleSaleRateChange(null)}
+                          >
+                            Usar {formatUsdRate(generalUsdRate)}
+                          </button>
+                        )}
+                        <p id="pos-usd-rate-help" className="w-full text-xs font-semibold" style={{ color: 'var(--hero-muted)' }}>
+                          {saleRateProblem ?? 'El cambio vale solo para esta venta.'}
+                        </p>
+                      </div>
+                    )}
                     {cashPaymentAmount > 0 && cashPaymentAmount !== totals.total && (
                       <div className="mt-1 text-xs font-semibold" style={{ color: 'var(--hero-muted)' }}>
                         Porción en efectivo: {formatMoney(cashPaymentAmount)}
@@ -2490,9 +2558,9 @@ export function PosPage() {
                         />
                         {cashReceivedAmount > 0 && (
                           <p className="mt-1.5 text-right text-sm font-bold tabular-nums" style={{ color: 'var(--ink)' }}>
-                            Recibido en dólares: {formatAsUsd(cashReceivedAmount)}
-                            {usdBillsValue(receivedCountBreakdown) > 0
-                              ? ` · Billetes: ${formatAsUsd(usdBillsValue(receivedCountBreakdown))}`
+                            Recibido en dólares: {formatAsUsd(cashReceivedAmount, usdRate)}
+                            {usdBillsTotal(receivedCountBreakdown) > 0
+                              ? ` · Billetes: US$ ${usdBillsTotal(receivedCountBreakdown).toFixed(2)}`
                               : ''}
                           </p>
                         )}
@@ -2522,7 +2590,7 @@ export function PosPage() {
                         {showReceivedDenoms && (
                           <div id="pos-received-denominations" className="mt-2.5 max-h-72 overflow-y-auto pr-1">
                             <DenominationGrid
-                              denominations={denominations}
+                              denominations={saleDenominations}
                               counts={receivedCounts}
                               onChange={handleReceivedCountsChange}
                               compact
@@ -2560,7 +2628,7 @@ export function PosPage() {
                           C$ {new Intl.NumberFormat('es-NI', { maximumFractionDigits: 0 }).format(integerChangeToDeliver)}
                         </div>
                         <div className="mt-1.5 text-sm font-bold" style={{ color: 'var(--ink)' }}>
-                          Vuelto en dólares: {formatAsUsd(integerChangeToDeliver)}
+                          Vuelto en dólares: {formatAsUsd(integerChangeToDeliver, usdRate)}
                         </div>
                         <div className="mt-1.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
                           Vuelto redondeado automáticamente a número entero
@@ -2585,7 +2653,7 @@ export function PosPage() {
                           {showChangeDenoms && (
                             <div id="pos-change-denominations" className="mt-2.5 max-h-72 overflow-y-auto pr-1">
                               <DenominationGrid
-                                denominations={denominations}
+                                denominations={saleDenominations}
                                 counts={changeCounts}
                                 onChange={setChangeCounts}
                                 compact
@@ -2895,7 +2963,7 @@ export function PosPage() {
             </div>
 
             <div className="flex-1 space-y-4 overflow-y-auto p-5">
-              <DenominationGrid denominations={denominations} counts={zCounts} onChange={setZCounts} compact />
+              <DenominationGrid denominations={denominations} counts={zCounts} onChange={setZCounts} usdFromDrawer={drawer} compact />
 
               <div>
                 <label className="mb-1 block text-xs font-bold">Observaciones de cierre</label>

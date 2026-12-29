@@ -128,8 +128,8 @@ export function CloseCashModal({
 
   const drawerTotal = useMemo(() => breakdownTotal(drawer), [drawer]);
   const countedCash = useMemo(
-    () => breakdownTotal(countsToBreakdown(denominations, effectiveCounts)),
-    [denominations, effectiveCounts],
+    () => breakdownTotal(countsToBreakdown(denominations, effectiveCounts, drawer)),
+    [denominations, effectiveCounts, drawer],
   );
 
   const closeMetrics = useMemo(
@@ -145,7 +145,7 @@ export function CloseCashModal({
   const handleConfirm = async () => {
     setBusy(true);
     try {
-      const bd = countsToBreakdown(denominations, effectiveCounts);
+      const bd = countsToBreakdown(denominations, effectiveCounts, drawer);
       const result = await closeCashSessionBlind(activeSession.id, bd, effectiveNotes);
       await refreshSession();
       notify('Cierre de caja confirmado correctamente.', 'ok');
@@ -199,6 +199,7 @@ export function CloseCashModal({
                 denominations={denominations}
                 counts={internalCounts}
                 onChange={setInternalCounts}
+                usdFromDrawer={drawer}
                 showDirectTotal
               />
               <div>

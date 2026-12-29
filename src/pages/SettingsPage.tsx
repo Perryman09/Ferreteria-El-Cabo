@@ -38,7 +38,7 @@ import {
   updateDenominationThreshold,
   updateSystemUser,
 } from '@/services/posBackend';
-import { isUsdValue } from '@/lib/coinChange';
+import { DEFAULT_USD_RATE, USD_RATE_MAX, USD_RATE_MIN, formatUsdRate, isUsdValue, parseUsdRate, usdRateError } from '@/lib/coinChange';
 import type { AppRole, ProfileRow } from '@/types/database';
 import type { PermissionKey } from '@/types/domain';
 import { ActionsMenu } from '@/components/ui/ActionsMenu';
@@ -141,6 +141,7 @@ export function SettingsPage() {
     allow_negative_stock: false,
     return_max_days: 15,
     return_max_amount: 1000,
+    usd_rate: '',
   });
 
   const [regName, setRegName] = useState('');
@@ -179,6 +180,7 @@ export function SettingsPage() {
       allow_negative_stock: ctx.branch.allow_negative_stock,
       return_max_days: ctx.branch.return_max_days ?? 15,
       return_max_amount: ctx.branch.return_max_amount ?? 1000,
+      usd_rate: String(ctx.branch.usd_rate ?? DEFAULT_USD_RATE),
     });
     void loadUsers();
   }, [ctx, loadUsers]);
@@ -295,6 +297,9 @@ export function SettingsPage() {
     }
   };
 
+  const usdRateEditable = ctx.isLocalMode || ctx.branch.usd_rate !== undefined;
+  const usdRateProblem = usdRateError(parseUsdRate(branchForm.usd_rate));
+
   const handleSaveBranch = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -310,6 +315,7 @@ export function SettingsPage() {
         allow_negative_stock: branchForm.allow_negative_stock,
         return_max_days: Math.max(0, Math.round(branchForm.return_max_days || 0)),
         return_max_amount: Math.max(0, branchForm.return_max_amount || 0),
+        ...(usdRateEditable ? { usd_rate: parseUsdRate(branchForm.usd_rate) } : {}),
       });
       await refreshAll();
       notify('Configuración de sucursal y pie de ticket actualizada.', 'ok');
@@ -757,6 +763,32 @@ export function SettingsPage() {
                   value={branchForm.default_tax_rate}
                   onChange={(e) => setBranchForm({ ...branchForm, default_tax_rate: Number(e.target.value) })}
                 />
+              </div>
+              <div>
+                <label className="mb-1 block text-sm font-bold" htmlFor="branch-usd-rate">
+                  Tasa de cambio del dólar (C$ por US$ 1)
+                </label>
+                <input
+                  id="branch-usd-rate"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  className="field-input text-sm font-bold tabular-nums"
+                  value={branchForm.usd_rate}
+                  disabled={!usdRateEditable}
+                  onChange={(e) => setBranchForm({ ...branchForm, usd_rate: e.target.value })}
+                  aria-describedby="branch-usd-rate-help"
+                />
+                <p
+                  id="branch-usd-rate-help"
+                  className="mt-1 text-xs font-semibold"
+                  style={{ color: usdRateProblem ? 'var(--danger-ink)' : 'var(--ink-muted)' }}
+                >
+                  {!usdRateEditable
+                    ? 'Para cambiarla, corra primero tasa_dolar.sql en Supabase.'
+                    : usdRateProblem ??
+                      `De ${USD_RATE_MIN} a ${USD_RATE_MAX}. Vale para lo nuevo: las ventas hechas y los dólares que ya están en caja conservan su tasa. Actual: ${formatUsdRate(ctx.branch.usd_rate ?? DEFAULT_USD_RATE)}.`}
+                </p>
               </div>
               <div className="flex items-end pb-2">
                 <label className="flex cursor-pointer items-center gap-2 text-sm font-semibold">

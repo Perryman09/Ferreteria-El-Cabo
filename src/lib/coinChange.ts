@@ -6,38 +6,101 @@ export interface BreakdownEntry {
 }
 export type Breakdown = BreakdownEntry[];
 
-/** Tasa de cambio: C$ por cada US$ 1. Si cambia, hay que registrar los nuevos valores en la base (supabase/cambio_dolares.sql). */
-export const USD_RATE = 36.6;
+/** Tasa por defecto (C$ por US$ 1) y tasa de las ventas anteriores a que se pudiera cambiar en Configuración. */
+export const DEFAULT_USD_RATE = 36.6;
+export const USD_RATE_MIN = 26;
+export const USD_RATE_MAX = 49;
+export const USD_FACES = [100, 50, 20, 10, 5, 2, 1] as const;
 
-/** Billetes de dólares. En la caja cada uno se guarda por su valor en córdobas (US$ 20 = C$ 732.00). */
-export const USD_BILLS: ReadonlyArray<{ usd: number; value: number }> = [100, 50, 20, 10, 5, 2, 1].map((usd) => ({
-  usd,
-  value: toCents(usd * USD_RATE) / 100,
-}));
+/** Córdobas que por su valor podrían confundirse con un billete de dólares (US$ 5 a tasa 40 = C$ 200). */
+const CORDOBA_CENTS = new Set([1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.5, 0.25, 0.1].map(toCents));
 
-export function isUsdValue(value: number): boolean {
-  return USD_BILLS.some((b) => toCents(b.value) === toCents(value));
+/** Valor en córdobas de un billete de dólares: así se guarda en la caja (US$ 20 = C$ 732.00 a 36.60). */
+export function usdBillValue(usd: number, rate: number): number {
+  return toCents(usd * rate) / 100;
 }
 
-/** Equivalente en dólares de un monto en córdobas, según USD_RATE. */
-export function toUsd(cordobas: number): number {
-  return round2(cordobas / USD_RATE);
+/**
+ * Billete de dólares al que corresponde un valor guardado, o null si es córdoba. Funciona con cualquier
+ * tasa permitida: como el máximo no llega al doble del mínimo, un valor corresponde a un solo billete.
+ */
+export function usdFace(value: number): number | null {
+  const cents = toCents(value);
+  if (CORDOBA_CENTS.has(cents)) return null;
+  return USD_FACES.find((usd) => cents >= toCents(usd * USD_RATE_MIN) && cents <= toCents(usd * USD_RATE_MAX)) ?? null;
+}
+
+export function isUsdValue(value: number): boolean {
+  return usdFace(value) !== null;
+}
+
+/** Mensaje de error si la tasa no se puede usar, o null si es válida. */
+export function usdRateError(rate: number): string | null {
+  if (!Number.isFinite(rate) || rate < USD_RATE_MIN || rate > USD_RATE_MAX) {
+    return `La tasa del dólar debe estar entre ${USD_RATE_MIN} y ${USD_RATE_MAX}.`;
+  }
+  if (USD_FACES.some((usd) => CORDOBA_CENTS.has(toCents(usd * rate)))) {
+    return 'Con esa tasa US$ 5 vale igual que el billete de C$ 200. Use, por ejemplo, 39.99 o 40.01.';
+  }
+  return null;
+}
+
+/** Tasa escrita en un campo de texto, con hasta 4 decimales (NaN si no es un número). */
+export function parseUsdRate(text: string): number {
+  const clean = text.trim().replace(',', '.');
+  return /^\d+(\.\d*)?$/.test(clean) ? Math.round(Number(clean) * 10000) / 10000 : NaN;
+}
+
+/** «C$ 36.60» o «C$ 36.6243»: conserva los decimales de la tasa. */
+export function formatUsdRate(rate: number): string {
+  const [int, dec = ''] = String(rate).split('.');
+  return `C$ ${int}.${dec.padEnd(2, '0')}`;
+}
+
+/** Equivalente en dólares de un monto en córdobas. */
+export function toUsd(cordobas: number, rate: number): number {
+  return round2(cordobas / rate);
 }
 
 /** Monto en córdobas mostrado como su equivalente en dólares («US$ 20.00»). */
-export function formatAsUsd(cordobas: number): string {
-  return `US$ ${formatNumber(toUsd(cordobas))}`;
+export function formatAsUsd(cordobas: number, rate: number): string {
+  return `US$ ${formatNumber(toUsd(cordobas, rate))}`;
 }
 
-/** Valor en córdobas de los billetes de dólares que hay en un desglose guardado (0 si no hay). */
-export function usdBillsValue(breakdown: unknown): number {
+/** Total en dólares de los billetes de dólares que hay en un desglose guardado (0 si no hay). */
+export function usdBillsTotal(breakdown: unknown): number {
   if (!Array.isArray(breakdown)) return 0;
-  return breakdownTotal((breakdown as Breakdown).filter((e) => isUsdValue(Number(e.value))));
+  return (breakdown as Breakdown).reduce((sum, e) => sum + (usdFace(Number(e.value)) ?? 0) * Number(e.qty), 0);
+}
+
+/**
+ * Cada billete de dólares conserva en la gaveta el valor con que entró. Al contarlos (cierre o retiro) se
+ * les asigna ese valor, para que un cambio de tasa no aparezca como faltante o sobrante. Los que la gaveta
+ * no tiene registrados quedan con el valor con que se contaron.
+ */
+export function withDrawerUsdValues(counted: Breakdown, drawer: Breakdown): Breakdown {
+  const out: Breakdown = [];
+  for (const entry of counted) {
+    const face = usdFace(entry.value);
+    let left = entry.qty;
+    if (face !== null) {
+      const registered = drawer
+        .filter((d) => d.qty > 0 && usdFace(d.value) === face)
+        .sort((a, b) => b.value - a.value);
+      for (const d of registered) {
+        const qty = Math.min(left, d.qty);
+        if (qty > 0) out.push({ value: d.value, qty });
+        left -= qty;
+      }
+    }
+    if (left > 0) out.push({ value: entry.value, qty: left });
+  }
+  return mergeBreakdown([], out, 1);
 }
 
 export function denominationLabel(value: number): string {
-  const bill = USD_BILLS.find((b) => toCents(b.value) === toCents(value));
-  return bill ? `US$ ${bill.usd}` : `C$ ${value}`;
+  const usd = usdFace(value);
+  return usd !== null ? `US$ ${usd}` : `C$ ${value}`;
 }
 
 export interface ChangeResult {

@@ -148,6 +148,8 @@ export interface PosSalePayload {
   received_breakdown: Breakdown;
   change_breakdown: Breakdown;
   cash_rounding?: number;
+  /** Tasa del dólar usada en esta venta (solo si la base ya tiene supabase/tasa_dolar.sql). */
+  usd_rate?: number;
 }
 
 export interface SaleDocument {

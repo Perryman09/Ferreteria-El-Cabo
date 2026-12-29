@@ -13,12 +13,15 @@ import { ID_MAP_SNAPSHOT, getSyncState, pendingSessionOps, reportConnectivity, s
 import { hasAuditSchema, hasUsdBills, readCosts, setSchemaVersion, setUsdBillsReady } from '@/lib/serverSchema';
 import { toLocalDayKey } from '@/lib/dateRange';
 import {
-  USD_BILLS,
+  DEFAULT_USD_RATE,
+  USD_FACES,
   breakdownTotal,
   compactBreakdown,
   isUsdValue,
   lowCoinAlerts,
   mergeBreakdown,
+  usdBillValue,
+  usdRateError,
   type Breakdown,
 } from '@/lib/coinChange';
 import { round2, round3, round6 } from '@/lib/money';
@@ -137,13 +140,16 @@ const DEFAULT_DENOMINATIONS: CurrencyDenominationRow[] = [
   { value: 1, kind: 'coin', label: 'C$ 1', low_threshold: 15, active: true },
 ];
 
-const USD_DENOMINATIONS: CurrencyDenominationRow[] = USD_BILLS.map((b) => ({
-  value: b.value,
-  kind: 'bill',
-  label: `US$ ${b.usd}`,
-  low_threshold: 0,
-  active: true,
-}));
+/** Billetes de dólares valorados en córdobas a la tasa indicada. */
+function usdDenominations(rate: number): CurrencyDenominationRow[] {
+  return USD_FACES.map((usd) => ({
+    value: usdBillValue(usd, rate),
+    kind: 'bill',
+    label: `US$ ${usd}`,
+    low_threshold: 0,
+    active: true,
+  }));
+}
 
 export function isSupportedDenomination(d: Pick<CurrencyDenominationRow, 'value' | 'kind'>): boolean {
   if (Math.abs(d.value - 0.5) < 0.001) return false;
@@ -158,14 +164,19 @@ function normalizeDenomination(d: CurrencyDenominationRow): CurrencyDenomination
   return d;
 }
 
-/** Córdobas vigentes primero y, al final, los billetes de dólares (si la base ya los tiene). */
-export function filterSupportedDenominations(list: CurrencyDenominationRow[]): CurrencyDenominationRow[] {
+/**
+ * Córdobas vigentes primero y, al final, los billetes de dólares (si la base ya los tiene) a la tasa indicada.
+ * Sin tasa se conservan los dólares que ya vienen en la lista.
+ */
+export function filterSupportedDenominations(list: CurrencyDenominationRow[], usdRate?: number): CurrencyDenominationRow[] {
   const supported = list.filter(isSupportedDenomination).map(normalizeDenomination);
   const cordobas = supported.filter((d) => !isUsdValue(d.value));
   if (!useLocalEngine() && !hasUsdBills()) return cordobas;
+  const current = supported.filter((d) => isUsdValue(d.value));
+  if (usdRate === undefined && current.length > 0) return [...cordobas, ...current];
   return [
     ...cordobas,
-    ...USD_DENOMINATIONS.map((usd) => supported.find((d) => Math.abs(d.value - usd.value) < 0.001) ?? usd),
+    ...usdDenominations(usdRate ?? DEFAULT_USD_RATE).map((usd) => supported.find((d) => Math.abs(d.value - usd.value) < 0.001) ?? usd),
   ];
 }
 
@@ -554,7 +565,10 @@ export async function getLocalState(): Promise<LocalStoreState> {
   const existing = await idbGet<LocalStoreState>(LOCAL_STATE_KEY);
   if (existing) {
     let dirty = false;
-    const filtered = filterSupportedDenominations(existing.denominations ?? []);
+    const filtered = filterSupportedDenominations(
+      existing.denominations ?? [],
+      existing.branch.usd_rate ?? DEFAULT_USD_RATE,
+    );
     if (!filtered.some((d) => Math.abs(d.value - 10) < 0.001)) {
       filtered.push({ value: 10, kind: 'bill', label: 'C$ 10', low_threshold: 5, active: true });
       filtered.sort((a, b) => b.value - a.value);
@@ -933,6 +947,7 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
       registers: state.registers.filter((r) => r.active),
       denominations: filterSupportedDenominations(
         state.denominations.filter((d) => d.active).sort((a, b) => b.value - a.value),
+        state.branch.usd_rate ?? DEFAULT_USD_RATE,
       ),
       isLocalMode: true,
     };
@@ -971,16 +986,16 @@ export async function fetchAppContext(): Promise<AppContextData | null> {
       supabase
         .from('currency_denominations')
         .select('value')
-        .in('value', USD_BILLS.map((b) => b.value)),
+        .in('value', USD_FACES.map((usd) => usdBillValue(usd, DEFAULT_USD_RATE))),
     ]);
     if (error) throw error;
     if (!data || typeof data !== 'object') return null;
-    if (!usd.error) setUsdBillsReady((usd.data ?? []).length === USD_BILLS.length);
+    if (!usd.error) setUsdBillsReady((usd.data ?? []).length === USD_FACES.length);
     const raw = data as unknown as Omit<AppContextData, 'isLocalMode'> & { schema_version?: number };
     setSchemaVersion(raw.schema_version);
     const ctx: AppContextData = {
       ...raw,
-      denominations: filterSupportedDenominations(raw.denominations ?? []),
+      denominations: filterSupportedDenominations(raw.denominations ?? [], raw.branch.usd_rate ?? DEFAULT_USD_RATE),
       isLocalMode: false,
     };
     await writeSnap(SNAP.context, ctx);
@@ -2012,6 +2027,7 @@ function executeLocalPosSale(state: LocalStoreState, payload: PosSalePayload): S
     cash_rounding: rounding,
     received_breakdown: payload.received_breakdown as unknown as Json,
     change_breakdown: payload.change_breakdown as unknown as Json,
+    usd_rate: payload.usd_rate ?? state.branch.usd_rate ?? DEFAULT_USD_RATE,
     is_credit: credit > 0,
     due_date: dueDate,
     balance_due: credit,
@@ -2222,7 +2238,7 @@ export async function processPosSale(
   try {
     // Turno abierto sin conexión que aún no sube: la venta se encola detrás de la apertura.
     if (payload.session_id.startsWith('offline-')) throw new Error('offline: turno de caja pendiente de sincronizar');
-    const { data, error } = await supabase.rpc('process_pos_sale', {
+    const { data, error } = await supabase.rpc(payload.usd_rate ? 'process_pos_sale_usd' : 'process_pos_sale', {
       p_payload: payload as unknown as Json,
     });
     if (error) throw error;
@@ -2333,6 +2349,7 @@ export async function processPosSale(
         cash_rounding: round2(offlinePayload.cash_rounding ?? 0),
         received_breakdown: offlinePayload.received_breakdown as unknown as Json,
         change_breakdown: offlinePayload.change_breakdown as unknown as Json,
+        usd_rate: offlinePayload.usd_rate ?? null,
         is_credit: offlinePayload.payments.some((p) => p.method === 'credit'),
         due_date: null,
         balance_due: offlinePayload.payments.filter((p) => p.method === 'credit').reduce((a, b) => a + b.amount, 0),
@@ -5722,7 +5739,10 @@ export async function updateBranchSettings(patch: {
   allow_negative_stock: boolean;
   return_max_days?: number;
   return_max_amount?: number;
+  usd_rate?: number;
 }): Promise<void> {
+  const rateError = patch.usd_rate === undefined ? null : usdRateError(patch.usd_rate);
+  if (rateError) throw new Error(rateError);
   if (useLocalEngine()) {
     const state = await getLocalState();
     assertLocalPerm(state, 'settings.manage');

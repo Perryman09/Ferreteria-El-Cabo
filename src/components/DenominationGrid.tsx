@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Minus, Plus } from 'lucide-react';
 import { formatMoney } from '@/lib/money';
-import { USD_RATE, breakdownTotal, isUsdValue, type Breakdown } from '@/lib/coinChange';
+import { breakdownTotal, formatUsdRate, isUsdValue, usdFace, withDrawerUsdValues, type Breakdown } from '@/lib/coinChange';
 import { isSupportedDenomination } from '@/services/posBackend';
 import type { CurrencyDenominationRow } from '@/types/database';
 
@@ -10,6 +10,8 @@ interface DenominationGridProps {
   counts: Record<string, number>;
   onChange: (next: Record<string, number>) => void;
   availableInDrawer?: Breakdown;
+  /** Cierre o retiro: los dólares contados valen lo que valían al entrar a esta gaveta. */
+  usdFromDrawer?: Breakdown;
   compact?: boolean;
   /** Muestra un campo para escribir directamente el monto total contado (se reparte en denominaciones). */
   showDirectTotal?: boolean;
@@ -39,20 +41,28 @@ export function amountToDenominationCounts(
   return { counts, remainder: remaining / 100 };
 }
 
+/** Clave del conteo: los dólares van por billete y no por valor, para que cambiar la tasa no borre lo contado. */
+function countKey(value: number): string {
+  const usd = usdFace(value);
+  return usd !== null ? `usd-${usd}` : String(value);
+}
+
 export function countsToBreakdown(
   denominations: CurrencyDenominationRow[],
   counts: Record<string, number>,
+  usdFromDrawer?: Breakdown,
 ): Breakdown {
-  return denominations
+  const counted = denominations
     .filter(isSupportedDenomination)
-    .map((d) => ({ value: d.value, qty: Math.max(0, Math.floor(counts[String(d.value)] ?? 0)) }))
+    .map((d) => ({ value: d.value, qty: Math.max(0, Math.floor(counts[countKey(d.value)] ?? 0)) }))
     .filter((e) => e.qty > 0);
+  return usdFromDrawer ? withDrawerUsdValues(counted, usdFromDrawer) : counted;
 }
 
 export function emptyDenominationCounts(denominations: CurrencyDenominationRow[]): Record<string, number> {
   const out: Record<string, number> = {};
   for (const d of denominations.filter(isSupportedDenomination)) {
-    out[String(d.value)] = 0;
+    out[countKey(d.value)] = 0;
   }
   return out;
 }
@@ -62,11 +72,12 @@ export function DenominationGrid({
   counts,
   onChange,
   availableInDrawer,
+  usdFromDrawer,
   compact = false,
   showDirectTotal = false,
 }: DenominationGridProps) {
   const validDenominations = denominations.filter(isSupportedDenomination);
-  const breakdown = countsToBreakdown(validDenominations, counts);
+  const breakdown = countsToBreakdown(validDenominations, counts, usdFromDrawer);
   const total = breakdownTotal(breakdown);
   const [directText, setDirectText] = useState('');
   const [directWarning, setDirectWarning] = useState<string | null>(null);
@@ -75,7 +86,7 @@ export function DenominationGrid({
     const clean = Math.max(0, Math.floor(Number.isFinite(qty) ? qty : 0));
     setDirectText('');
     setDirectWarning(null);
-    onChange({ ...counts, [String(val)]: clean });
+    onChange({ ...counts, [countKey(val)]: clean });
   };
 
   const applyDirectTotal = (raw: string) => {
@@ -101,12 +112,15 @@ export function DenominationGrid({
   };
 
   const usdDenominations = validDenominations.filter((d) => isUsdValue(d.value));
+  const usdRate = Math.max(0, ...usdDenominations.map((d) => d.value)) / 100; // el de US$ 100 conserva los 4 decimales
   const gridClass = `grid gap-2.5 ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4'}`;
 
   const renderCard = (d: CurrencyDenominationRow) => {
-    const key = String(d.value);
+    const key = countKey(d.value);
     const qty = counts[key] ?? 0;
-    const avail = availableInDrawer?.find((a) => a.value === d.value)?.qty;
+    const avail = isUsdValue(d.value)
+      ? availableInDrawer?.reduce((sum, a) => sum + (usdFace(a.value) === usdFace(d.value) ? a.qty : 0), 0)
+      : availableInDrawer?.find((a) => a.value === d.value)?.qty;
     const isLow = avail !== undefined && d.low_threshold > 0 && avail < d.low_threshold;
 
     return (
@@ -206,7 +220,7 @@ export function DenominationGrid({
           <div className="mb-2 mt-3 flex items-baseline justify-between gap-2 text-sm font-bold" style={{ color: 'var(--ink)' }}>
             <span>Billetes de dólares</span>
             <span className="text-xs font-semibold tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-              US$ 1 = {formatMoney(USD_RATE)}
+              US$ 1 = {formatUsdRate(usdRate)}
             </span>
           </div>
           <div className={gridClass}>{usdDenominations.map(renderCard)}</div>

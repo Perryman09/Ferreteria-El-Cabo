@@ -36,6 +36,8 @@ export type BranchRow = {
   /** Límites de devolución para quien no puede anular ventas (faltan en bases sin actualizar). */
   return_max_days?: number;
   return_max_amount?: number;
+  /** Tasa general del dólar, C$ por US$ 1 (falta en bases sin tasa_dolar.sql). */
+  usd_rate?: number;
   created_at: string;
 };
 
@@ -304,6 +306,8 @@ export type SaleRow = {
   cash_rounding: number;
   received_breakdown: Json;
   change_breakdown: Json;
+  /** Tasa del dólar con que se hizo la venta (null en ventas anteriores a tasa_dolar.sql). */
+  usd_rate?: number | null;
   is_credit: boolean;
   due_date: string | null;
   balance_due: number;
@@ -608,6 +612,7 @@ export type Database = {
         Args: { p_action: string; p_entity: string; p_entity_id: string; p_details: Json; p_register_id?: string };
         Returns: undefined;
       };
+      process_pos_sale_usd: { Args: { p_payload: Json }; Returns: Json };
       process_pos_sale: { Args: { p_payload: Json }; Returns: Json };
       sale_document: { Args: { p_sale_id: string }; Returns: Json };
       process_sale_return: { Args: { p_payload: Json }; Returns: Json };

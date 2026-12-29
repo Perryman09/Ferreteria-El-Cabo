@@ -1,13 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
-  USD_BILLS,
+  USD_FACES,
   breakdownTotal,
   denominationLabel,
   greedyCashBreakdown,
   formatAsUsd,
   isUsdValue,
   toUsd,
-  usdBillsValue,
+  usdBillValue,
+  usdBillsTotal,
+  usdFace,
+  usdRateError,
+  withDrawerUsdValues,
   mergeBreakdown,
   planChange,
 } from './coinChange';
@@ -109,26 +113,46 @@ describe('mergeBreakdown', () => {
 
 describe('billetes de dólares', () => {
   it('convierte córdobas a dólares y separa los billetes de dólares recibidos', () => {
-    expect(toUsd(732)).toBe(20);
-    expect(toUsd(500)).toBe(13.66);
-    expect(formatAsUsd(232)).toBe('US$ 6.34');
-    expect(usdBillsValue([{ value: 732, qty: 1 }, { value: 100, qty: 2 }])).toBe(732);
-    expect(usdBillsValue(null)).toBe(0);
+    expect(toUsd(732, 36.6)).toBe(20);
+    expect(toUsd(500, 36.6)).toBe(13.66);
+    expect(formatAsUsd(232, 36.6)).toBe('US$ 6.34');
+    expect(usdBillsTotal([{ value: 732, qty: 1 }, { value: 100, qty: 2 }])).toBe(20);
+    expect(usdBillsTotal(null)).toBe(0);
   });
 
   const usd20 = 732;
 
   it('valen lo que indica la tasa de 36.60 y no chocan con billetes en córdobas', () => {
-    expect(USD_BILLS.map((b) => b.value)).toEqual([3660, 1830, 732, 366, 183, 73.2, 36.6]);
+    expect(USD_FACES.map((usd) => usdBillValue(usd, 36.6))).toEqual([3660, 1830, 732, 366, 183, 73.2, 36.6]);
     expect(denominationLabel(usd20)).toBe('US$ 20');
     expect(denominationLabel(500)).toBe('C$ 500');
   });
 
   it('nunca se usan al repartir un monto ni al sugerir vuelto', () => {
-    const denoms = [1000, 500, 200, 100, 50, 20, 10, 5, 1, ...USD_BILLS.map((b) => b.value)].map((value) => ({ value }));
+    const denoms = [1000, 500, 200, 100, 50, 20, 10, 5, 1, ...USD_FACES.map((usd) => usdBillValue(usd, 36.6))].map((value) => ({ value }));
     const paid = greedyCashBreakdown(usd20, denoms);
     expect(breakdownTotal(paid)).toBe(usd20);
     expect(paid.some((e) => isUsdValue(e.value))).toBe(false);
     expect(planChange(usd20, [{ value: usd20, qty: 1 }]).exact).toBeNull();
+  });
+
+  it('reconoce cada billete con cualquier tasa permitida, sin confundirlo con córdobas', () => {
+    for (let r = 2600; r <= 4900; r++) {
+      const rate = r / 100;
+      if (usdRateError(rate)) continue;
+      for (const usd of USD_FACES) expect(usdFace(usdBillValue(usd, rate))).toBe(usd);
+    }
+    expect(usdRateError(40)).not.toBeNull();
+    expect(usdRateError(25.99)).not.toBeNull();
+    expect(usdRateError(36.6243)).toBeNull();
+    for (const c of [1000, 500, 200, 100, 50, 20, 10, 5, 1, 0.01]) expect(usdFace(c)).toBeNull();
+  });
+
+  it('al contar la gaveta, cada dólar vale lo que valía al entrar', () => {
+    const drawer = [{ value: 740, qty: 1 }, { value: 732, qty: 2 }, { value: 500, qty: 1 }];
+    // Tres billetes de US$ 20 contados con la tasa nueva (38): coincide con lo registrado
+    expect(breakdownTotal(withDrawerUsdValues([{ value: 760, qty: 3 }, { value: 500, qty: 1 }], drawer))).toBe(2704);
+    // Un cuarto billete que la gaveta no tenía registrado queda a la tasa nueva
+    expect(breakdownTotal(withDrawerUsdValues([{ value: 760, qty: 4 }], drawer))).toBe(2204 + 760);
   });
 });

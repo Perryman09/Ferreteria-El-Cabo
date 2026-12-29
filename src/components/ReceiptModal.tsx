@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { FileDown, MessageCircle, Printer, X } from 'lucide-react';
 import { exportToPdf, exportToPdfFile, type PdfExportParams } from '@/lib/exportUtils';
-import { USD_RATE, formatAsUsd, usdBillsValue } from '@/lib/coinChange';
+import { DEFAULT_USD_RATE, formatAsUsd, formatUsdRate, usdBillsTotal } from '@/lib/coinChange';
 import { formatMoney, formatNumber, formatQty, round2 } from '@/lib/money';
 import { saleFolioLabel } from '@/lib/saleFolio';
 import { triggerThermalPrint } from '@/services/hardwareService';
@@ -95,7 +95,8 @@ function saleInvoiceData(doc: SaleDocument, unitOf?: SaleUnitResolver) {
     discount: it.discount,
     importe: round2(it.quantity * it.unit_price),
   }));
-  const usdBills = usdBillsValue(sale.received_breakdown);
+  const usdBills = usdBillsTotal(sale.received_breakdown);
+  const usdRate = sale.usd_rate ?? DEFAULT_USD_RATE;
   const footer = [
     `Atendió: ${cashier_name || '-'}`,
     `Pago: ${paymentSummary}`,
@@ -103,10 +104,10 @@ function saleInvoiceData(doc: SaleDocument, unitOf?: SaleUnitResolver) {
       ? `Efectivo recibido: ${formatMoney(sale.cash_received)} · Cambio: ${formatMoney(Math.round(sale.change_given))}`
       : '',
     sale.cash_received > 0
-      ? `En dólares: recibido ${formatAsUsd(sale.cash_received)}, cambio ${formatAsUsd(Math.round(sale.change_given))}`
+      ? `En dólares: recibido ${formatAsUsd(sale.cash_received, usdRate)}, cambio ${formatAsUsd(Math.round(sale.change_given), usdRate)}`
       : '',
-    usdBills > 0 ? `Billetes en dólares: ${formatAsUsd(usdBills)}` : '',
-    `Tasa de cambio: ${formatMoney(USD_RATE)} por US$ 1`,
+    usdBills > 0 ? `Billetes en dólares: US$ ${formatNumber(usdBills)}` : '',
+    `Tasa de cambio: ${formatUsdRate(usdRate)} por US$ 1`,
     'Precios finales sin IVA.',
     sale.status === 'voided' ? 'VENTA ANULADA.' : '',
   ]
@@ -135,7 +136,7 @@ export function buildSaleInvoicePdfParams(doc: SaleDocument, unitOf?: SaleUnitRe
       { label: 'Subtotal', value: formatMoney(d.subtotal) },
       { label: 'Descuento', value: formatMoney(doc.sale.discount_total) },
       { label: 'TOTAL', value: formatMoney(doc.sale.total), bold: true },
-      { label: 'TOTAL (US$)', value: formatAsUsd(doc.sale.total) },
+      { label: 'TOTAL (US$)', value: formatAsUsd(doc.sale.total, doc.sale.usd_rate ?? DEFAULT_USD_RATE) },
     ],
     footerNote: d.footer,
   };
@@ -246,7 +247,8 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
   const paymentSummary = payments.map((p) => METHOD_LABEL[p.method] ?? p.method).join(' + ') || 'Efectivo';
   const subtotal = sale.total + sale.discount_total;
   const phone = branch.phone?.trim();
-  const usdBills = usdBillsValue(sale.received_breakdown);
+  const usdBills = usdBillsTotal(sale.received_breakdown);
+  const usdRate = sale.usd_rate ?? DEFAULT_USD_RATE;
 
   return (
     <div className="receipt-printable">
@@ -356,7 +358,7 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
       </div>
       <div className="receipt-totals-row">
         <span>TOTAL (US$):</span>
-        <span>{formatAsUsd(sale.total)}</span>
+        <span>{formatAsUsd(sale.total, usdRate)}</span>
       </div>
 
       {payments.length > 1 &&
@@ -375,12 +377,12 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
           </div>
           <div className="receipt-totals-row">
             <span>RECIBIDO (US$):</span>
-            <span>{formatAsUsd(sale.cash_received)}</span>
+            <span>{formatAsUsd(sale.cash_received, usdRate)}</span>
           </div>
           {usdBills > 0 && (
             <div className="receipt-totals-row">
               <span>BILLETES EN DÓLARES:</span>
-              <span>{formatAsUsd(usdBills)}</span>
+              <span>{`US$ ${formatNumber(usdBills)}`}</span>
             </div>
           )}
           <div className="receipt-totals-row">
@@ -389,14 +391,14 @@ export function ReceiptPaper({ doc }: { doc: SaleDocument }) {
           </div>
           <div className="receipt-totals-row">
             <span>CAMBIO (US$):</span>
-            <span>{formatAsUsd(Math.round(sale.change_given))}</span>
+            <span>{formatAsUsd(Math.round(sale.change_given), usdRate)}</span>
           </div>
         </>
       )}
 
       <div className="receipt-totals-row">
         <span>TASA DE CAMBIO:</span>
-        <span>C$ {formatNumber(USD_RATE)}</span>
+        <span>{formatUsdRate(usdRate)}</span>
       </div>
 
       {sale.balance_due > 0 && (

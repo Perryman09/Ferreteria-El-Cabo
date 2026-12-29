@@ -15,6 +15,7 @@ const ACTION_LABELS: Record<string, string> = {
   'cash.deposit': 'Entrada manual de efectivo',
   'cash.withdrawal': 'Retiro manual de efectivo',
   'cash.exchange': 'Cambio de billete en caja',
+  'settings.usd_rate': 'Cambio de la tasa del dólar',
   'cash.drawer_manual_open': 'Apertura manual de gaveta CAJA 3 (Alt+G)',
   'pos.item_removed': 'Eliminación de ítem del carrito POS',
   'pos.cart_cleared': 'Vaciado de carrito POS antes de cobrar',
