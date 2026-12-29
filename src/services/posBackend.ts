@@ -2910,7 +2910,7 @@ export async function updateProductPricing(
   input: { price: number; cost?: number },
 ): Promise<void> {
   const price = Math.max(0, Math.round((input.price || 0) * 100) / 100);
-  const cost = input.cost === undefined ? undefined : Math.max(0, Number((input.cost || 0).toFixed(4)));
+  const cost = input.cost === undefined ? undefined : Math.max(0, Number((input.cost || 0).toFixed(6)));
   if (useLocalEngine()) {
     const state = await getLocalState();
     const copy = structuredClone(state);
@@ -3564,14 +3564,14 @@ export async function registerPurchase(params: {
       if (prod.is_kit) throw new Error(`Los kits no se compran (${prod.name})`);
       if (item.quantity <= 0 || item.factor <= 0 || item.unit_cost < 0) throw new Error(`Datos inválidos en ${prod.name}`);
       const baseQty = round3(item.quantity * item.factor);
-      const baseCost = Number((item.unit_cost / item.factor).toFixed(4));
+      const baseCost = Number((item.unit_cost / item.factor).toFixed(6));
       const lineTotal = round2(item.quantity * item.unit_cost);
       const prevStock = Math.max(0, prod.stock);
       const newCost = !shouldUpdateCost
         ? prod.cost
         : params.cost_method === 'last' || prevStock + baseQty === 0
           ? baseCost
-          : Number(((prevStock * prod.cost + baseQty * baseCost) / (prevStock + baseQty)).toFixed(4));
+          : Number(((prevStock * prod.cost + baseQty * baseCost) / (prevStock + baseQty)).toFixed(6));
 
       copy.purchaseItems.push({
         id: copy.counters.seq++,
@@ -3988,13 +3988,13 @@ export async function updatePurchase(
       const prod = copy.catalog.products.find((p) => p.id === it.product_id)!;
       const r = run.get(it.product_id)!;
       const baseQty = round3(it.quantity * it.factor);
-      const baseCost = Number((it.unit_cost / it.factor).toFixed(4));
+      const baseCost = Number((it.unit_cost / it.factor).toFixed(6));
       const lineTotal = round2(it.quantity * it.unit_cost);
       const newCost = !r.applyCost
         ? prod.cost
         : purchase.cost_method === 'last' || r.stock + baseQty === 0
           ? baseCost
-          : Number(((r.stock * r.cost + baseQty * baseCost) / (r.stock + baseQty)).toFixed(4));
+          : Number(((r.stock * r.cost + baseQty * baseCost) / (r.stock + baseQty)).toFixed(6));
       copy.purchaseItems.push({
         id: copy.counters.seq++,
         purchase_id: purchaseId,

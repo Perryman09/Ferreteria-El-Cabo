@@ -53,6 +53,7 @@ import {
   type Breakdown,
 } from '@/lib/coinChange';
 import { formatMoney, formatNumber, formatQty, parseDecimal, round2, round3 } from '@/lib/money';
+import { soldUnitLabel } from '@/lib/presentationUnit';
 import { computeMarginFromPrice, priceCartLine } from '@/lib/pricing';
 import { getHardwareConfig, kickCashDrawer } from '@/services/hardwareService';
 import {
@@ -65,7 +66,7 @@ import {
   seedDemoHardwareCatalog,
 } from '@/services/posBackend';
 import type { CustomerRow, PaymentMethod } from '@/types/database';
-import type { PosSalePayload } from '@/types/domain';
+import type { CartLine, PosSalePayload } from '@/types/domain';
 import { toErrorMessage } from '@/services/syncEngine';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 
@@ -354,6 +355,16 @@ export function PosPage() {
   }, [catalog.products, searchIndex, selectedCategoryId]);
 
   const activeCategories = useMemo(() => catalog.categories, [catalog.categories]);
+
+  /** Unidad junto a la cantidad: la de la presentación elegida o, sin presentación, la del producto. */
+  const lineUnitLabel = (line: CartLine) => {
+    const item = searchIndex.getById(line.productId);
+    const pres = line.presentationId
+      ? item?.presentations.find((p) => p.id === line.presentationId)
+      : undefined;
+    if (!pres) return line.presentationName ?? line.unitAbbr ?? 'und';
+    return soldUnitLabel(pres, catalog.units, item?.product.base_unit_id ?? null);
+  };
 
   const pricedLines = useMemo(
     () =>
@@ -1790,8 +1801,11 @@ export function PosPage() {
                                 <Plus size={15} strokeWidth={2.5} />
                               </button>
 
-                              <span className="ml-0.5 text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>
-                                {line.unitAbbr ?? 'und'}
+                              <span
+                                className="ml-0.5 max-w-28 break-words text-xs font-semibold"
+                                style={{ color: 'var(--ink-muted)' }}
+                              >
+                                {lineUnitLabel(line)}
                               </span>
                             </div>
 
@@ -2387,7 +2401,7 @@ export function PosPage() {
                             </div>
                           </td>
                           <td className="text-right font-bold tabular-nums">
-                            {formatQty(line.quantity)} {line.unitAbbr ?? 'und'}
+                            {formatQty(line.quantity)} {lineUnitLabel(line)}
                           </td>
                           <td className="text-right font-semibold tabular-nums">
                             {formatMoney(displayPrice(line.unitPrice, line.quantity))}

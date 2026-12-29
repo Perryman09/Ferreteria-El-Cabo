@@ -41,7 +41,7 @@ import { PriceEditModal } from '@/components/PriceEditModal';
 import { useApp } from '@/context/AppContext';
 import { exportToCsv, exportToPdf, exportToXlsx, type ExportColumn } from '@/lib/exportUtils';
 import { ExportMenu, amount2, exportStamp } from '@/components/ui/ExportMenu';
-import { formatMoney, formatQty } from '@/lib/money';
+import { formatCost, formatMoney, formatQty } from '@/lib/money';
 import type { CatalogItem } from '@/lib/search';
 import { deleteProduct, seedDemoHardwareCatalog, setProductsActive } from '@/services/posBackend';
 import { toErrorMessage } from '@/services/syncEngine';
@@ -1070,9 +1070,9 @@ export function ProductsPage() {
                         <td className="text-right align-top tabular-nums">
                           {p.cost > 0 ? (
                             <>
-                              <div className="text-base font-semibold">{formatMoney(purchaseCostWithTax(p))}</div>
+                              <div className="text-base font-semibold">{formatCost(purchaseCostWithTax(p))}</div>
                               <div className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
-                                Sin IVA: {formatMoney(p.cost)}
+                                Sin IVA: {formatCost(p.cost)}
                               </div>
                             </>
                           ) : (

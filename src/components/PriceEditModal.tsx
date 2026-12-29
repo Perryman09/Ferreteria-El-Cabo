@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { CheckCircle2, DollarSign } from 'lucide-react';
 import { LargeModal } from '@/components/ui/LargeModal';
-import { formatMoney, round2 } from '@/lib/money';
-import { suggestPriceFromMargin } from '@/lib/pricing';
+import { formatCost, formatMoney, round2, round6 } from '@/lib/money';
+import { costFromTaxed, costWithTax as withTax, suggestPriceFromMargin } from '@/lib/pricing';
 import { updateProductPricing } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
 
@@ -26,7 +26,7 @@ export function PriceEditModal({ product, purchaseTaxRate, canEditCost, onClose,
   const [saving, setSaving] = useState(false);
 
   const taxFactor = 1 + purchaseTaxRate / 100;
-  const costWithTax = round4(cost * taxFactor);
+  const costWithTax = withTax(cost, purchaseTaxRate);
   const marginOf = (c: number, p: number) => (p > 0 ? round2(((p - c * taxFactor) / p) * 100) : 0);
 
   useEffect(() => {
@@ -41,7 +41,7 @@ export function PriceEditModal({ product, purchaseTaxRate, canEditCost, onClose,
   if (!product) return null;
 
   const handleCost = (next: number) => {
-    const c = Math.max(0, round4(next));
+    const c = Math.max(0, round6(next));
     setCost(c);
     setMarginInput(String(marginOf(c, price)));
   };
@@ -60,14 +60,14 @@ export function PriceEditModal({ product, purchaseTaxRate, canEditCost, onClose,
 
   const margin = marginOf(cost, price);
   const profit = round2(price - costWithTax);
-  const changed = round2(price) !== round2(product.price) || round4(cost) !== round4(product.cost);
+  const changed = round2(price) !== round2(product.price) || round6(cost) !== round6(product.cost);
 
   const save = async () => {
     setSaving(true);
     try {
       await updateProductPricing(product.id, {
         price,
-        cost: canEditCost && round4(cost) !== round4(product.cost) ? cost : undefined,
+        cost: canEditCost && round6(cost) !== round6(product.cost) ? cost : undefined,
       });
       await onSaved(`Precio de "${product.name}" actualizado a ${formatMoney(price)}.`);
     } catch (err) {
@@ -108,9 +108,9 @@ export function PriceEditModal({ product, purchaseTaxRate, canEditCost, onClose,
           <input
             type="number"
             min={0}
-            step="0.01"
+            step="any"
             className="field-input text-right text-base font-semibold tabular-nums"
-            value={round2(cost)}
+            value={round4(cost)}
             disabled={!canEditCost}
             onChange={(e) => handleCost(Number(e.target.value) || 0)}
           />
@@ -120,11 +120,11 @@ export function PriceEditModal({ product, purchaseTaxRate, canEditCost, onClose,
           <input
             type="number"
             min={0}
-            step="0.01"
+            step="any"
             className="field-input text-right text-base font-semibold tabular-nums"
-            value={round2(costWithTax)}
+            value={costWithTax}
             disabled={!canEditCost}
-            onChange={(e) => handleCost((Number(e.target.value) || 0) / taxFactor)}
+            onChange={(e) => handleCost(costFromTaxed(Number(e.target.value), purchaseTaxRate))}
           />
         </div>
         <div>
@@ -176,7 +176,7 @@ export function PriceEditModal({ product, purchaseTaxRate, canEditCost, onClose,
           <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
             Compra actual con IVA
           </div>
-          {formatMoney(round2(product.cost * taxFactor))}
+          {formatCost(withTax(product.cost, purchaseTaxRate))}
         </div>
         <div>
           <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>

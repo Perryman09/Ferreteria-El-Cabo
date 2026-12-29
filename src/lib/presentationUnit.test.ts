@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest';
-import { baseFactor, equivalenceLabel, perBaseFromPerUnit, perUnitFromSaved } from './presentationUnit';
+import { baseFactor, equivalenceLabel, perBaseFromPerUnit, perUnitFromSaved, soldUnitLabel } from './presentationUnit';
 
 const units = [
   { id: 'und', abbreviation: 'und' },
@@ -40,4 +40,11 @@ test('presentación fraccionaria: tubo de 6 m vendido por metro', () => {
   expect(perBaseFromPerUnit(perUnit)).toBe(6);
   expect(perBaseFromPerUnit(2.2046)).toBe(0.4536);
   expect(perBaseFromPerUnit(0)).toBe(0);
+});
+
+test('unidad junto a la cantidad vendida', () => {
+  expect(soldUnitLabel({ name: 'Metro', unit_id: 'm', unit_qty: 1 }, units, 'und')).toBe('m');
+  expect(soldUnitLabel({ name: 'Caja', unit_id: 'und', unit_qty: 12 }, units, 'und')).toBe('Caja');
+  expect(soldUnitLabel({ name: 'Medio kilo', unit_id: 'kg', unit_qty: 0.5 }, units, 'und')).toBe('Medio kilo');
+  expect(soldUnitLabel({ name: 'Caja', unit_id: null, unit_qty: null }, units, 'und')).toBe('Caja');
 });
