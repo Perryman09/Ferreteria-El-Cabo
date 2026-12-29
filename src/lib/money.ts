@@ -25,10 +25,16 @@ export function round6(qty: number): number {
 }
 
 const currencyFmt = new Intl.NumberFormat('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const costFmt = new Intl.NumberFormat('es-NI', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 const qtyFmt = new Intl.NumberFormat('es-NI', { maximumFractionDigits: 3 });
 
 export function formatMoney(amount: number | null | undefined): string {
   return `C$ ${currencyFmt.format(amount ?? 0)}`;
+}
+
+/** Costo de compra: muestra hasta 4 decimales (35.7678) sin recortarlos a centavos. */
+export function formatCost(amount: number | null | undefined): string {
+  return `C$ ${costFmt.format(amount ?? 0)}`;
 }
 
 export function formatNumber(amount: number | null | undefined): string {

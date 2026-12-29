@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, DollarSign, Edit3, Eye, MapPin, Settings2, ShoppingCart, Truck, X } from 'lucide-react';
-import { formatMoney, formatQty } from '@/lib/money';
-import { computeMarginFromPrice } from '@/lib/pricing';
+import { formatCost, formatMoney, formatQty } from '@/lib/money';
+import { computeMarginFromPrice, costWithTax } from '@/lib/pricing';
 import type { CatalogItem } from '@/lib/search';
 import { adjustInventoryStock } from '@/services/posBackend';
 import type { ProductRow } from '@/types/database';
@@ -14,8 +14,7 @@ export const PURCHASE_TAX_RATE = 15;
 
 /** Costo de compra con IVA (misma fórmula en la tabla de Productos y en la ficha de detalle). */
 export function purchaseCostWithTax(p: Pick<ProductRow, 'cost'>): number {
-  const cost = Number.isFinite(p.cost) ? Math.max(0, p.cost) : 0;
-  return Math.round(cost * (1 + PURCHASE_TAX_RATE / 100) * 100) / 100;
+  return costWithTax(Number.isFinite(p.cost) ? p.cost : 0, PURCHASE_TAX_RATE);
 }
 
 /**
@@ -372,9 +371,9 @@ export function ProductDetailModal({
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {canViewCost && (
               <DataCell label="Precio de Compra (con IVA)">
-                <span className="font-bold tabular-nums">{snap1.hasCost ? formatMoney(purchaseCostWithTax(p)) : 'Sin costo'}</span>
+                <span className="font-bold tabular-nums">{snap1.hasCost ? formatCost(purchaseCostWithTax(p)) : 'Sin costo'}</span>
                 <div className="text-xs font-medium tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                  Sin IVA: {formatMoney(p.cost)}
+                  Sin IVA: {formatCost(p.cost)}
                 </div>
               </DataCell>
             )}

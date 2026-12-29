@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
-import { computeMarginFromPrice, suggestPriceFromMargin } from '@/lib/pricing';
+import { computeMarginFromPrice, costFromTaxed, costWithTax, suggestPriceFromMargin } from '@/lib/pricing';
 import { defaultUnit as pickDefaultUnit } from '@/lib/defaultUnit';
 import { formatMoney, formatQty, round2 } from '@/lib/money';
 import { baseFactor, perBaseFromPerUnit, perUnitFromSaved } from '@/lib/presentationUnit';
@@ -36,7 +36,7 @@ type InlineTaxonKind = 'brand' | 'category' | 'subcategory' | 'unit' | null;
 /** IVA aplicado al precio de compra (Nicaragua 15 %). */
 const PURCHASE_TAX_RATE = 15;
 /** El margen de ganancia se calcula sobre el precio de compra con IVA. */
-const withPurchaseTax = (cost: number) => round4((cost || 0) * (1 + PURCHASE_TAX_RATE / 100));
+const withPurchaseTax = (cost: number) => costWithTax(cost, PURCHASE_TAX_RATE);
 
 function round4(n: number): number {
   return Math.round((Number.isFinite(n) ? n : 0) * 10000) / 10000;
@@ -777,10 +777,10 @@ export function ProductFormModal({
                 <input
                   type="number"
                   min={0}
-                  step="0.01"
+                  step="any"
                   disabled={!canEditCost || isKit}
                   className="field-input"
-                  value={round2(effectiveCost)}
+                  value={round4(effectiveCost)}
                   onChange={(e) => handleCostChange(Number(e.target.value))}
                 />
               </div>
@@ -789,11 +789,11 @@ export function ProductFormModal({
                 <input
                   type="number"
                   min={0}
-                  step="0.01"
+                  step="any"
                   disabled={!canEditCost || isKit}
                   className="field-input"
-                  value={round2(effectiveCost * (1 + PURCHASE_TAX_RATE / 100))}
-                  onChange={(e) => handleCostChange(round4(Number(e.target.value) / (1 + PURCHASE_TAX_RATE / 100)))}
+                  value={withPurchaseTax(effectiveCost)}
+                  onChange={(e) => handleCostChange(costFromTaxed(Number(e.target.value), PURCHASE_TAX_RATE))}
                 />
                 <p className="mt-1 text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
                   IVA {PURCHASE_TAX_RATE}% calculado automáticamente
