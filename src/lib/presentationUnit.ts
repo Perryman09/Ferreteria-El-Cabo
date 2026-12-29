@@ -48,3 +48,21 @@ export function equivalenceLabel(
   }
   return `${formatQty(pr.factor)} ${(unit ?? base)?.abbreviation ?? 'und'}`;
 }
+
+/**
+ * Unidad que acompaña a la cantidad vendida de una presentación.
+ * - Equivale a 1 de otra unidad (tubo vendido por metro): la abreviatura de esa unidad, «m».
+ * - Cualquier otra (Caja = 12 und, Media libra = 0.5 lb): su nombre, porque «1 und» o «1 lb»
+ *   diría una cantidad distinta de la que se vende.
+ */
+export function soldUnitLabel(
+  pr: Pick<ProductPresentationRow, 'name' | 'unit_id' | 'unit_qty'>,
+  units: Pick<UnitRow, 'id' | 'abbreviation'>[],
+  baseUnitId: string | null,
+): string {
+  if (pr.unit_id && pr.unit_id !== baseUnitId && pr.unit_qty === 1) {
+    const abbr = units.find((u) => u.id === pr.unit_id)?.abbreviation.trim();
+    if (abbr) return abbr;
+  }
+  return pr.name;
+}
