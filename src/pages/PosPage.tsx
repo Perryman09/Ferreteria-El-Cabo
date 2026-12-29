@@ -19,6 +19,7 @@ import {
   MapPin,
   Minus,
   PauseCircle,
+  Pencil,
   PlayCircle,
   Plus,
   Ruler,
@@ -2460,41 +2461,71 @@ export function PosPage() {
                       Total a pagar
                     </div>
                     <div className="mt-1 text-3xl font-extrabold">{formatMoney(totals.total)}</div>
-                    <div className="mt-1 text-sm font-bold">
-                      {formatAsUsd(totals.total, usdRate)}
-                      {!usdRateEditable && ` · Tasa ${formatUsdRate(usdRate)}`}
-                    </div>
-                    {usdRateEditable && (
-                      <div className="mt-2 flex flex-wrap items-center gap-2 text-sm font-bold">
-                        <label htmlFor="pos-usd-rate">Tasa del dólar C$</label>
-                        <input
-                          id="pos-usd-rate"
-                          type="text"
-                          inputMode="decimal"
-                          autoComplete="off"
-                          disabled={submitting}
-                          value={saleRateInput ?? String(generalUsdRate)}
-                          onFocus={(e) => e.currentTarget.select()}
-                          onChange={(e) => handleSaleRateChange(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') e.preventDefault();
-                          }}
-                          aria-describedby="pos-usd-rate-help"
-                          className="field-input h-9 w-28 text-right text-base font-bold tabular-nums"
-                        />
-                        {saleRateInput !== null && (
-                          <button
-                            type="button"
-                            disabled={submitting}
-                            className="btn min-h-0 px-2.5 py-1.5 text-xs font-bold"
-                            onClick={() => handleSaleRateChange(null)}
+                    <div
+                      className="mt-3 flex flex-wrap items-end justify-between gap-3 border-t pt-3"
+                      style={{ borderColor: 'color-mix(in srgb, var(--hero-ink) 16%, transparent)' }}
+                    >
+                      <div>
+                        <div className="text-xs font-semibold" style={{ color: 'var(--hero-muted)' }}>
+                          En dólares
+                        </div>
+                        <div className="mt-0.5 text-xl font-extrabold">{formatAsUsd(totals.total, usdRate)}</div>
+                      </div>
+                      <div className="text-right">
+                        <label
+                          htmlFor={usdRateEditable ? 'pos-usd-rate' : undefined}
+                          className="block text-xs font-semibold"
+                          style={{ color: 'var(--hero-muted)' }}
+                        >
+                          Tasa del dólar
+                        </label>
+                        {usdRateEditable ? (
+                          <div
+                            className="mt-1 inline-flex h-10 items-center gap-1.5 rounded-xl border px-3 text-base font-bold focus-within:ring-2 focus-within:ring-current"
+                            style={{
+                              backgroundColor: 'color-mix(in srgb, var(--hero-ink) 10%, transparent)',
+                              borderColor: saleRateProblem ? '#fca5a5' : 'color-mix(in srgb, var(--hero-ink) 28%, transparent)',
+                            }}
                           >
-                            Usar {formatUsdRate(generalUsdRate)}
-                          </button>
+                            <span aria-hidden="true">C$</span>
+                            <input
+                              id="pos-usd-rate"
+                              type="text"
+                              inputMode="decimal"
+                              autoComplete="off"
+                              disabled={submitting}
+                              value={saleRateInput ?? formatUsdRate(generalUsdRate).replace('C$ ', '')}
+                              onFocus={(e) => e.currentTarget.select()}
+                              onChange={(e) => handleSaleRateChange(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') e.preventDefault();
+                              }}
+                              aria-invalid={Boolean(saleRateProblem)}
+                              aria-describedby={saleRateInput !== null ? 'pos-usd-rate-help' : undefined}
+                              className="w-20 border-0 bg-transparent p-0 text-right text-base font-bold tabular-nums outline-none"
+                              style={{ color: 'var(--hero-ink)' }}
+                            />
+                            <Pencil size={14} aria-hidden="true" style={{ color: 'var(--hero-muted)' }} />
+                          </div>
+                        ) : (
+                          <div className="mt-0.5 text-base font-bold">{formatUsdRate(usdRate)}</div>
                         )}
-                        <p id="pos-usd-rate-help" className="w-full text-xs font-semibold" style={{ color: 'var(--hero-muted)' }}>
-                          {saleRateProblem ?? 'El cambio vale solo para esta venta.'}
-                        </p>
+                      </div>
+                    </div>
+                    {usdRateEditable && saleRateInput !== null && (
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+                        <span id="pos-usd-rate-help" style={{ color: saleRateProblem ? '#fca5a5' : 'var(--hero-ink)' }}>
+                          {saleRateProblem ?? 'Tasa solo para esta venta'}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={submitting}
+                          className="rounded-lg px-1 py-1 font-bold underline underline-offset-4"
+                          style={{ color: 'var(--hero-ink)' }}
+                          onClick={() => handleSaleRateChange(null)}
+                        >
+                          Volver a {formatUsdRate(generalUsdRate)}
+                        </button>
                       </div>
                     )}
                     {cashPaymentAmount > 0 && cashPaymentAmount !== totals.total && (
